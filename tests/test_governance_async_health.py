@@ -532,14 +532,20 @@ class AsyncF3HealthTests(unittest.IsolatedAsyncioTestCase):
             await service.apply(created["plan_id"], created["plan_hash"])
             self.assertFalse(any(call[0] == "write" for call in fixture.gateway.calls[len(calls):]))
             self.assertEqual((await service.async_health_summary())["execution_tasks"]["verified_successes"], 3)
-            # A persisted unsafe current-writer record still refuses health.
+            # HAMCP-829: a persisted unsafe current-writer record is one
+            # failure row without its text, and the others are still counted.
             plan = fixture.repository.get(created["plan_id"])
             plan.description = "http://synthetic.invalid/mcp/synthetic-private-path"
             plant_stored_record(self, fixture.repository, plan)
+            health = await service.async_health_summary()
+            self.assertEqual(
+                [row["plan_id"] for row in health["projection_failures"]],
+                [plan.plan_id])
+            self.assertEqual(health["execution_tasks"]["verified_successes"], 3)
+            self.assertNotIn("synthetic-private-path", json.dumps(health))
             with self.assertRaises(GovernanceError) as error:
-                await service.async_health_summary()
+                service.get_plan(plan.plan_id)
             self.assertEqual(error.exception.code, ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
-            self.assertIsNone(service._health_cache_key)
         finally:
             await fixture.asyncTearDown()
 
@@ -639,15 +645,19 @@ class CooperativePlanCollectionTests(unittest.IsolatedAsyncioTestCase):
         body = path.read_bytes()
         duplicate = path.with_name("0" * 32 + ".json")
         duplicate.write_bytes(body)
-        with self.assertRaises(GovernanceError):
-            await self.service.async_health_summary()
-        self.assertIsNone(self.service._health_cache_key)
+        # HAMCP-829: a copy under another id is one gap; the plan it holds
+        # is still counted once.
+        copied = await self.service.async_health_summary()
+        self.assertEqual(
+            [row["plan_id"] for row in copied["projection_failures"]], ["0" * 32])
+        self.assertEqual(copied["status"], "degraded")
         duplicate.unlink()
         path.write_text("{")
         before = self.repository.corruption_count
-        with self.assertRaises(GovernanceError) as error:
-            await self.service.async_health_summary()
-        self.assertNotEqual(error.exception.details.get("reason"), "health_snapshot_superseded")
+        corrupt = await self.service.async_health_summary()
+        self.assertEqual(corrupt["status"], "degraded")
+        self.assertIn(
+            created["plan_id"], [row["id"] for row in corrupt["damaged_records"]])
         self.assertEqual(self.repository.corruption_count, before + 1)
         self.assertTrue(tuple(self.repository.quarantine.glob("*.corrupt")))
         result = await self.service.async_health_summary()

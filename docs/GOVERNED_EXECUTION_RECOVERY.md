@@ -26,14 +26,75 @@ approvals, post-intent overlap, terminal parents and settled resources.
 
 ## Stored records that cannot be read at a start
 
-HAMCP-879. When the server starts and cannot read what it stored about governed
-changes (a plan, a task, a step record or the lock store), it opens in a
-restricted mode instead of failing to start. A direct control (fan, power,
-helper value, device configuration) that cannot read its own records leads to
-the same mode. Any other error at a start still stops the start.
+A start that finds a damaged record ends in one of two ways. Either it sets that
+one change aside and all other changes go on, or it opens in a restricted mode
+in which every governed change is refused. Any other error at a start still
+stops the start.
 
-Not every damaged file leads here. A damaged record of a finished change that
-the start does not need opens normally, as before.
+### One change is set aside
+
+HAMCP-777. This happens when the stored plan or task of one change cannot be
+used, and the records that are left prove the full set of locks that the change
+needs. A record cannot be used when it is unreadable, holds another change's
+record, exists only as a quarantine copy, or (a task) has a quarantine copy
+beside it. A plan that holds a value that is now a known secret counts too.
+
+- The change is never sent, continued or approved again. Reading its plan or
+  task answers `change_plan_storage_error` or `execution_task_storage_error`.
+  Its step records stay readable.
+- Its locks stay reserved. Another change or a direct control that needs one of
+  them is refused with a text that names the set-aside change. Everything else
+  works.
+- Audit entries that are still owed are delivered, and a release that was
+  already decided is finished.
+- Five operations give their locks back: an add-on restart, the restart of this
+  add-on, a Home Assistant restart, a reload and a backup.
+  - Sent and never confirmed: the change ends in manual review and its lock is
+    released when the last of three times has passed: 24 hours after it was
+    sent, the end of the time in which its result could still be observed, and
+    the end of the step's last claim.
+  - Ended with a known result, but stopped before its locks were released: they
+    are released when all of them have expired. The result stays as it is.
+  - Both happen only while the stored locks are exactly the ones that the step
+    recorded. If one is missing or differs, all of them stay.
+- The locks of every other unfinished change stay until the whole add-on backup
+  is restored.
+- `get_server_health` answers `degraded` and names the record. The plan list
+  shows the plan as one failure row, with `partial: true`.
+- The damaged file and its quarantine copies are not changed.
+
+### A record is damaged while the server runs
+
+HAMCP-937. This is a known limit: no approved change goes through until the
+add-on is restarted once. Reads work, and health and the plan list name the
+damaged change. After that one restart the change is set aside as described
+above, and new changes work. In a rare case another unfinished change stops
+partway: it shows the steps that are done and asks for a manual check.
+
+A plan or task file with unreadable content moves to quarantine when it is
+read. A direct read of such a plan answers `change_plan_not_found` until the
+next start. A file that holds another change's record stays where it is.
+
+A plan that the disk could not read is not taken for a damaged or a missing
+one, and it is not moved. While it cannot be read, it is not on the approval
+page.
+
+While the disk cannot read a stored plan, health answers and names that plan. If
+its change has not ended, new plans are usually refused. If its change has
+started and has not ended, other approved changes are refused too, from the next
+recovery check on (about every 30 seconds). Once the file can be read, both end
+without a restart: usually after the next recovery check, at the latest after
+about five minutes. Health names the plan as damaged until the next start.
+
+In a rarer fault the disk cannot even look up the file. Then health gives no
+answer, and the list of plans can fail too, until the disk works again.
+
+### The restricted mode
+
+HAMCP-879. Without that proof, for example when a step record, a step list or
+the lock store is damaged, the server opens with governed changes off. A direct
+control (fan, power, helper value, device configuration) that cannot read its
+own records leads to the same mode.
 
 In this mode:
 
@@ -70,10 +131,10 @@ answer is `not_checked`: do not treat it as `drained`.
 The mode lasts until the add-on restarts. An error that has passed since the
 start also leaves governed changes off until then.
 
-What to do:
+### What to do in both cases
 
 1. Restart the add-on once.
-2. If the mode stays, restore the add-on backup from before the damage. Restore
+2. If the state stays, restore the add-on backup from before the damage. Restore
    the whole backup, not one file: the first start that meets a damaged plan or
    task file moves it into the `quarantine` folder, so one restored file does
    not bring back the earlier state.
@@ -82,7 +143,8 @@ What to do:
    add-on starts by itself after a restore.
 
 Never delete a stored record or its quarantine copy. A lock without its plan or
-task stays closed, because nothing can prove that the change has ended.
+task stays closed, because nothing can prove that the change has ended. The one
+exception is the release of the five operations, described above.
 
 After the restore and the start, recovery goes on from the restored records.
 Nothing that was sent is sent again. A change that was sent more than 24 hours

@@ -598,7 +598,7 @@ class ExemptSchemaTests(unittest.TestCase):
 # Every ``.save(`` call in the package: (file, enclosing function, receiver).
 # The two plan writers are marked True; a new caller fails until reviewed.
 SAVE_CALLERS = {
-    ("f3_runtime/repository.py", "ChildExecutionRepository._finish_initialization", "task_repository"): False,
+    ("f3_runtime/repository.py", "ChildExecutionRepository._settle_initialization", "task_repository"): False,
     ("fan/service.py", "FanService._control", "self"): False,
     # HAMCP-641: Core's lovelace save, called only behind the governed gateway;
     # it is not a plan-store writer.
@@ -616,8 +616,9 @@ STORAGE_WRITES = {
     ("ChangePlanRepository.save", "open:x"),
     ("ChangePlanRepository.save", "os.replace"),
     # HAMCP-738 D1a (G7): _quarantine wraps the move with the store's
-    # own-edit refresh; the move itself is in _quarantine_record.
-    ("ChangePlanRepository._quarantine_record", "os.replace"),
+    # own-edit refresh. HAMCP-777: the move itself, for plans and for tasks,
+    # is in move_to_quarantine, which never replaces another copy.
+    ("move_to_quarantine", "os.replace"),
     # HAMCP-213 (H6): restoring a record an older version quarantined links
     # the verified quarantined bytes back without overwriting.
     ("ChangePlanRepository._restore_quarantined_plan", "os.link"),

@@ -963,11 +963,11 @@ class InspectionPathTests(_Lifecycle):
                     self.service._rebuild_projection_failure_index()
                 self.assertTrue(self.service._projection_index_current())
                 self.repository.rebuild_navigation_index()
-                # The cooperative pass refuses a misfiled record outright
-                # (collect_health), and still resolves nothing.
+                # HAMCP-829: the cooperative pass leaves a misfiled record
+                # out as a gap, and still resolves nothing.
                 with self.watched():
-                    with self.assertRaises(ChangePlanStorageError):
-                        await self.service._projection_rebuild_pass()
+                    self.assertTrue(await self.service._projection_rebuild_pass())
+                self.assertIn(misfiled.stem, self.repository.unlisted_plan_ids())
                 misfiled.rename(prior)
                 self.repository.rebuild_navigation_index()
                 with self.watched():
@@ -1047,7 +1047,8 @@ class CapturedValuesScanTests(_Lifecycle):
         for walk in ("rebuild", "pass"):
             with self.subTest(walk=walk):
                 await self.assert_scans_use_captured_values(
-                    walk, "_projection_failure_for_plan", "_index_projection"
+                    walk, "_projection_failure_for_plan",
+                    "_projection_failure_or_gap",
                 )
 
     async def test_projection_check_scans_with_the_values_it_is_given(self):

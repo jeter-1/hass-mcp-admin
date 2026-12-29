@@ -703,25 +703,26 @@ class ExpiredBlockerTests(ObservingFixture):
         await self.call(first)
         self.clock.advance(31)
         sites = []
-        original = DurableLockStore.holder_blocks.__func__
+        original = DurableLockStore.holder_blocks
 
-        def spy(cls, holder, mode, now):
+        def spy(store, holder, mode, now):
             import inspect
             sites.append(inspect.stack()[1].function)
-            return original(cls, holder, mode, now)
+            return original(store, holder, mode, now)
 
-        with patch.object(DurableLockStore, "holder_blocks", classmethod(spy)):
+        with patch.object(DurableLockStore, "holder_blocks", spy):
             receipt = await self.call(self.request())
         self.assertEqual(receipt["terminal_outcome"], "lock_conflict", receipt)
         self.assertIn("mutate", sites)  # acquisition
         self.assertIn("_blocking_tasks", sites)  # receipt hints
         # The predicate is the acquisition rule: every documented combination.
         holder = next(item for item in self.owned(first.task_id) if item.mode == "shared")
+        blocks = self.service.locks.holder_blocks
         for expired in (False, True):
             instant = (datetime.fromisoformat(holder.lease_expires_at)
                        + timedelta(seconds=1 if expired else -1))
-            self.assertIs(DurableLockStore.holder_blocks(holder, "shared", instant), expired)
-            self.assertTrue(DurableLockStore.holder_blocks(holder, "exclusive", instant))
+            self.assertIs(blocks(holder, "shared", instant), expired)
+            self.assertTrue(blocks(holder, "exclusive", instant))
 
 
 class HoldReleaseExactlyOnceTests(ObservingFixture):

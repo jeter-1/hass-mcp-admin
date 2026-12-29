@@ -40,6 +40,7 @@ from ..f3.persistence import (
     trim_plan,
     trimmed_events,
 )
+from ..governance.storage import NOTHING_SET_ASIDE
 from ..governance.task_models import ExecutionTask
 from ..governance.task_storage import ExecutionTaskRepository, listed_names
 from ..logging_config import get_logger, log_event
@@ -250,6 +251,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
         metrics = kwargs.pop("metrics", None)
         event_sink = kwargs.pop("event_sink", None)
         fault_hook = kwargs.pop("fault_hook", None)
+        set_aside = kwargs.pop("set_aside", NOTHING_SET_ASIDE)
         if kwargs or not 1 <= retention_days <= 365:
             raise ValueError("child repository options are invalid")
         from ..f3.observability import ExecutorMetrics, null_event_sink
@@ -275,6 +277,12 @@ class ChildExecutionRepository(DurableExecutionRepository):
         self.metrics = metrics or ExecutorMetrics()
         self.event_sink = event_sink or null_event_sink
         self._fault_hook = fault_hook
+        # HAMCP-777: the files of a set-aside change. No listing contains
+        # them; each can still be read by its id.
+        self._unlisted = frozenset(
+            {f"{task_id}.manifest.json" for task_id in set_aside.task_ids}
+            | {self._record_name(step_id) for step_id in set_aside.step_ids}
+        )
         self._thread_lock = threading.RLock()
         self._health_generation = 0
         self._navigation_logger = get_logger("f3_recovery_navigation")
@@ -305,19 +313,26 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 )
         return tuple(sorted(values))
 
-    def _listed_paths(self, pattern: str, limit: int) -> tuple[Path, ...]:
-        """HAMCP-878: as above, but a listing that fails is an error.
+    def _listed_paths(
+        self, pattern: str, limit: int, *, strict: bool = False
+    ) -> tuple[Path, ...]:
+        """The files that are not set aside; the bound counts every file.
 
-        ``glob`` answers "no files" then. Asked inside a transaction, which
-        turns the ``OSError`` into an ``ExecutionStorageError``.
+        ``strict`` (HAMCP-878): a listing that fails is an error; ``glob``
+        answers "no files" then. The transaction or the caller turns the
+        ``OSError`` into an ``ExecutionStorageError``.
         """
 
-        names = listed_names(self.root, pattern)
-        if len(names) > limit:
-            raise ExecutionStorageError(
-                "F3 execution namespace exceeds its reviewed bound"
-            )
-        return tuple(self.root / name for name in names)
+        if strict:
+            names = listed_names(self.root, pattern)
+            if len(names) > limit:
+                raise ExecutionStorageError(
+                    "F3 execution namespace exceeds its reviewed bound"
+                )
+            paths = tuple(self.root / name for name in names)
+        else:
+            paths = self._bounded_paths(pattern, limit)
+        return tuple(path for path in paths if path.name not in self._unlisted)
 
     @contextmanager
     def _exclusive_transaction(self):
@@ -892,6 +907,9 @@ class ChildExecutionRepository(DurableExecutionRepository):
         }
         manifest["manifest_hash"] = canonical_hash(manifest)
         with self._exclusive_transaction():
+            # HAMCP-913: the one journal file is about to be replaced. First
+            # finish what an interrupted initialization left in it.
+            self._settle_initialization(task_repository)
             existing_task = task_repository.get_for_plan(task.plan_id)
             if existing_task is not None and existing_task.task_id != task.task_id:
                 raise ExecutionStorageError(
@@ -904,11 +922,24 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 return
             self._bounded_paths("*.manifest.json", MAX_F3_PUBLIC_TASKS - 1)
             self._atomic_write(self.initialization_path, manifest)
-            self._finish_initialization(manifest, task_repository)
+            self._settle_initialization(task_repository)
+            self._remove_initialization_journal()
 
-    def _finish_initialization(
-        self, manifest: dict[str, Any], task_repository: ExecutionTaskRepository
-    ) -> None:
+    def _settle_initialization(self, task_repository: ExecutionTaskRepository) -> bool:
+        """Finish the initialization the journal names; ``False`` without one.
+
+        HAMCP-913. The caller holds the transaction and decides about the
+        journal file itself. A task that is stored already is never written
+        again: it may have moved on since. Everything is read and compared
+        before the first write, so a refusal changes no file.
+        """
+
+        try:
+            manifest = json.loads(self.initialization_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError) as exc:
+            raise ExecutionRecordCorrupt("F3 initialization journal is corrupt") from exc
         try:
             base = dict(manifest)
             digest = base.pop("manifest_hash")
@@ -922,16 +953,35 @@ class ChildExecutionRepository(DurableExecutionRepository):
                     raise ValueError
         except (KeyError, TypeError, ValueError):
             raise ExecutionRecordCorrupt("F3 initialization journal is corrupt") from None
-        task_repository.save(task)
+        finished = self.manifest_for_task(task.task_id, locked=True)
+        if finished is not None:
+            if finished["manifest_hash"] != digest:
+                raise ExecutionRecordCorrupt("F3 sequence authority changed")
+            return True
+        # Raises on a quarantined, doubled or unreadable task of this plan.
+        stored = task_repository.plan_task_for_inspection(task.plan_id)
+        if stored is not None:
+            task_repository.require_continuation(task, stored)
+        # That look passes over a folder it cannot list; this one does not.
+        if not task_repository.proven_to_hold_only(task.plan_id, stored):
+            raise ExecutionStorageError("F3 task files cannot be listed")
+        missing = []
         for declaration in declarations:
             existing = self._raw_envelope(declaration["child_id"])
             if existing is None:
-                self._atomic_write(
-                    self._path(declaration["child_id"]), self._new_envelope(declaration)
-                )
+                missing.append(declaration)
             elif existing["declaration"] != declaration:
                 raise ExecutionRecordCorrupt("F3 child declaration changed")
+        if stored is None:
+            task_repository.save(task)
+        for declaration in missing:
+            self._atomic_write(
+                self._path(declaration["child_id"]), self._new_envelope(declaration)
+            )
         self._atomic_write(self.root / f"{task.task_id}.manifest.json", manifest)
+        return True
+
+    def _remove_initialization_journal(self) -> None:
         try:
             self.initialization_path.unlink(missing_ok=True)
             directory_fd = os.open(self.root, os.O_RDONLY)
@@ -944,21 +994,30 @@ class ChildExecutionRepository(DurableExecutionRepository):
 
     def recover_initialization(self, task_repository: ExecutionTaskRepository) -> bool:
         with self._exclusive_transaction():
-            try:
-                manifest = json.loads(self.initialization_path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
+            if not self._settle_initialization(task_repository):
                 return False
-            except (OSError, json.JSONDecodeError) as exc:
-                raise ExecutionRecordCorrupt("F3 initialization journal is corrupt") from exc
-            self._finish_initialization(manifest, task_repository)
+            try:
+                self._remove_initialization_journal()
+            except ExecutionStorageError:
+                # The work itself is done. The next journal replaces this one,
+                # and until then every start finds it finished.
+                pass
             return True
 
-    def manifest_task_ids(self) -> frozenset[str]:
-        """The parent task of every manifest, from the file names alone."""
+    def manifest_task_ids(self, *, strict: bool = False) -> frozenset[str]:
+        """The parent task of every manifest, from the file names alone.
 
+        ``strict``: a folder that cannot be listed is an error (HAMCP-777).
+        """
+
+        try:
+            paths = self._listed_paths(
+                "*.manifest.json", MAX_F3_PUBLIC_TASKS, strict=strict
+            )
+        except OSError as exc:
+            raise ExecutionStorageError("F3 manifests cannot be listed") from exc
         return frozenset(
-            path.name.removesuffix(".manifest.json")
-            for path in self._bounded_paths("*.manifest.json", MAX_F3_PUBLIC_TASKS)
+            path.name.removesuffix(".manifest.json") for path in paths
         )
 
     def manifest_for_task(
@@ -986,7 +1045,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
     def list(self) -> tuple[ExecutionRecord, ...]:
         with self._exclusive_transaction():
             records = []
-            for path in self._bounded_paths(
+            for path in self._listed_paths(
                 "*.child.json", MAX_F3_CHILD_EXECUTIONS
             ):
                 try:
@@ -1010,19 +1069,21 @@ class ChildExecutionRepository(DurableExecutionRepository):
     ) -> tuple[dict[str, Any], ...]:
         """Return every authority declaration, including pre-claim children.
 
-        ``strict``: a folder that cannot be listed is an error (HAMCP-878).
+        ``strict``: a folder that cannot be listed, or a listed manifest that
+        is gone when it is read, is an error (HAMCP-878).
         """
 
-        listed = self._listed_paths if strict else self._bounded_paths
         with self._exclusive_transaction():
             values: list[dict[str, Any]] = []
-            for path in listed(
-                "*.manifest.json", MAX_F3_PUBLIC_TASKS
+            for path in self._listed_paths(
+                "*.manifest.json", MAX_F3_PUBLIC_TASKS, strict=strict
             ):
                 public_task_id = path.name.removesuffix(".manifest.json")
                 manifest = self.manifest_for_task(public_task_id, locked=True)
                 if manifest is not None:
                     values.extend(dict(item) for item in manifest["declarations"])
+                elif strict:
+                    raise ExecutionRecordCorrupt("F3 manifest is missing")
             return tuple(
                 sorted(
                     values,
@@ -1045,7 +1106,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
         with self._exclusive_transaction():
             found = []
             for path in self._listed_paths(
-                "*.child.json", MAX_F3_CHILD_EXECUTIONS
+                "*.child.json", MAX_F3_CHILD_EXECUTIONS, strict=True
             ):
                 if path.name not in named:
                     envelope = self._envelope_at(path)
@@ -1389,7 +1450,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
         stop = should_stop or (lambda: False)
         with self._exclusive_transaction():
             cursor = self._read_recovery_cursor_unlocked()
-            paths = self._bounded_paths(
+            paths = self._listed_paths(
                 "*.manifest.json", MAX_F3_PUBLIC_TASKS
             )
             if cursor is not None and paths:
@@ -1775,6 +1836,8 @@ class ChildExecutionRepository(DurableExecutionRepository):
             for entry in entries:
                 await yield_to_due_work()
                 fence.check()
+                if entry.name in self._unlisted:
+                    continue
                 path = Path(entry.path)
                 if entry.name.endswith(".child.json"):
                     if len(envelopes) >= MAX_F3_CHILD_EXECUTIONS:
@@ -1818,7 +1881,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
 
     def health(self) -> dict[str, Any]:
         records = self.list()
-        manifest_paths = self._bounded_paths(
+        manifest_paths = self._listed_paths(
             "*.manifest.json", MAX_F3_PUBLIC_TASKS
         )
         declarations = sum(

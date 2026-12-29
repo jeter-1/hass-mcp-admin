@@ -26,68 +26,14 @@ from unittest.mock import patch
 from tests import test_hamcp797_restored_plans as restored
 from tests import test_hamcp878_changed_or_unlisted_records as changed
 from tests import test_hamcp878_records_a_lock_needs as needed
+from tests.hamcp878_fixtures import GONE, MIDDLE, OPENING, CutOff, FailedListing
 
 from ha_mcp_engineering.f3_runtime.repository import (
     ChildExecutionRepository,
+    ExecutionRecordCorrupt,
     ExecutionStorageError,
 )
 from ha_mcp_engineering.governance.task_storage import ExecutionTaskStorageError
-
-OPENING, MIDDLE, GONE = "at opening", "in the middle", "folder gone"
-
-
-class CutOff:
-    """One name of a real listing, and then the error; closed like a real one."""
-
-    def __init__(self, listing, error):
-        self.listing, self.error, self.given = listing, error, 0
-
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        entry = next(self.listing, None) if not self.given else None
-        self.given += 1
-        if entry is None:
-            raise self.error()
-        return entry
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.close()
-
-    def close(self):
-        self.listing.close()
-
-
-class FailedListing:
-    """``os.scandir`` that fails for one folder, after ``good`` good listings.
-
-    ``bad`` says how often; without it each later listing fails too.
-    """
-
-    def __init__(self, folder, how, good=0, bad=None):
-        self.folder, self.how, self.good = os.fspath(folder), how, good
-        self.bad = bad
-        self.scandir = os.scandir
-        self.listings = self.failed = 0
-
-    def __call__(self, path="."):
-        if os.fspath(path) != self.folder:
-            return self.scandir(path)
-        self.listings += 1
-        if self.listings <= self.good or self.failed == self.bad:
-            return self.scandir(path)
-        if self.how == MIDDLE:
-            return CutOff(self.scandir(path), self.error)
-        raise self.error()
-
-    def error(self):
-        self.failed += 1
-        number = errno.ENOENT if self.how == GONE else errno.EIO
-        return OSError(number, os.strerror(number), self.folder)
 
 
 class FailedRead:
@@ -413,6 +359,32 @@ class NothingIsProvenTests(_Listing, changed._Ended):
         for path, content in files.items():
             path.write_bytes(content)
 
+    async def test_a_list_of_steps_that_is_gone_when_it_is_read(self):
+        """Listed, and nobody can say which steps it named."""
+
+        children = self.runtime.children
+        with self.subTest("a list that names no known change"):
+            path = children.root / "gone.manifest.json"
+            path.symlink_to(path.with_name("missing"))
+            self.nothing_removed()
+            path.unlink()
+        with self.subTest("its own list, and its step files are missing too"):
+            self.put_back()
+            path = children.root / f"{self.task_path.stem.split('.')[1]}.manifest.json"
+            declared = children.all_declarations()
+            files = {path: path.read_bytes()} | {
+                step: step.read_bytes() for step in (
+                    children._path(item["child_id"]) for item in declared
+                    if item["plan_id"] == self.plan)}
+            self.assertLess(1, len(files))
+            for file in files:
+                file.unlink()
+            path.symlink_to(path.with_name("missing"))
+            self.nothing_removed()
+            path.unlink()
+            for file, content in files.items():
+                file.write_bytes(content)
+
     async def test_a_step_file_that_is_gone_when_it_is_read(self):
         """Listed, in no list of steps, and nobody can say whose it was."""
 
@@ -717,6 +689,13 @@ class StrictListingTests(unittest.TestCase):
                 with self.assertRaises(ExecutionStorageError):
                     self.children.undeclared_children(())
                 self.assertEqual((), self.children.all_declarations())
+
+    def test_a_list_that_is_gone_is_an_error_only_for_the_clean_up(self):
+        path = self.children.root / "gone.manifest.json"
+        path.symlink_to(path.with_name("missing"))
+        with self.assertRaises(ExecutionRecordCorrupt):
+            self.children.all_declarations(strict=True)
+        self.assertEqual((), self.children.all_declarations())
 
 
 if __name__ == "__main__":

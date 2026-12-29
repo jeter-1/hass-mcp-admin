@@ -153,6 +153,7 @@ from .physical_effects import (
 from . import configuration_rollback_eligibility as inverse_eligibility
 from .projection_diagnostics import (
     PROJECTION_FAILURE_CATEGORY_MODEL,
+    UnreadablePlan,
     projection_failure_identification,
 )
 from . import record_acknowledgement as acknowledgement_ledger
@@ -217,6 +218,7 @@ from .storage import (
     PlanContentRefused,
     PlanHealthSnapshotSuperseded,
     PlanRecordEvidence,
+    fence_follows,
     is_terminal_plan,
     plan_output_registry,
 )
@@ -622,6 +624,19 @@ PLAN_PROJECTION_FAILURE_CODES = frozenset(
         ErrorCode.APPROVAL_PRINCIPAL_MISMATCH,
         ErrorCode.APPROVAL_SEQUENCE_FAILURE,
     }
+)
+
+
+MAX_HEALTH_DAMAGED_RECORDS = 10
+# HAMCP-879: what health and the approval page say while governed changes are
+# off or a record cannot be used. The backup sentences are one fixed rule; keep the wording.
+STORAGE_REFUSAL_NEXT_STEP = (
+    "Restart the add-on once. If this stays, restore the add-on backup from "
+    "before the damage: the whole backup, not one file. Restore an add-on "
+    "backup only when more than 24 hours have passed since that backup "
+    "finished. If not, stop the add-on and wait before you restore. The "
+    "add-on starts by itself after a restore. Keep every stored record and "
+    "its quarantine copy."
 )
 
 
@@ -1415,6 +1430,8 @@ class ChangeGovernanceService:
             restore_quarantined()
         self.repository.recover_incomplete(self._timestamp())
         self._projection_failure_index: dict[str, ErrorCode] = {}
+        # HAMCP-777: set by the runtime after its survey of the store.
+        self.missing_records: tuple[Any, ...] = ()
         self._historical_policy_projection_index: dict[
             str, HistoricalPolicyProjectionMatch
         ] = {}
@@ -1560,6 +1577,62 @@ class ChangeGovernanceService:
                 raise
             return exc.code
 
+    def _is_plan_gap(self, plan_id: str, exc: GovernanceError) -> bool:
+        """HAMCP-830: whether this storage error belongs to one plan only.
+
+        True when the plan's own record, or its task, is one the store noted
+        as unusable, or when the plan holds what may not be stored. Any other
+        storage error, such as an ambiguous ownership, is the store's own and
+        still fails the whole read.
+        """
+
+        if exc.code == ErrorCode.CHANGE_PLAN_STORAGE_ERROR:
+            return (
+                getattr(exc, UNSAFE_PERSISTED_PLAN_MARKER, False) is True
+                or self.repository.is_unlisted(plan_id)
+            )
+        if exc.code == ErrorCode.EXECUTION_TASK_STORAGE_ERROR:
+            return self.task_repository.is_unlisted(plan_id)
+        return False
+
+    def _storage_gaps(self) -> dict[str, ErrorCode]:
+        """HAMCP-830: the plans that a list or health cannot show, by id."""
+
+        gaps = {
+            plan_id: ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+            for plan_id in self.task_repository.unlisted_plan_ids()
+            if self.repository.is_listed(plan_id)
+        }
+        gaps.update(dict.fromkeys(
+            self.repository.unlisted_plan_ids(),
+            ErrorCode.CHANGE_PLAN_STORAGE_ERROR,
+        ))
+        return gaps
+
+    def unsafe_plan_ids(self) -> tuple[str, ...]:
+        """The readable plans that hold what may not be stored."""
+
+        return tuple(sorted(
+            plan_id for plan_id, code in self._projection_failure_index.items()
+            if code == ErrorCode.CHANGE_PLAN_STORAGE_ERROR
+        ))
+
+    def _projection_failure_or_gap(
+        self,
+        plan: ChangePlan,
+        values: tuple[str, ...],
+        *,
+        inspection: bool = True,
+    ) -> ErrorCode | None:
+        try:
+            return self._projection_failure_for_plan(
+                plan, values, inspection=inspection
+            )
+        except GovernanceError as exc:
+            if not self._is_plan_gap(plan.plan_id, exc):
+                raise
+            return exc.code
+
     def _index_projection(
         self,
         plan: ChangePlan,
@@ -1569,7 +1642,7 @@ class ChangeGovernanceService:
     ) -> None:
         # HAMCP-768 D1h (H4): validation only. This path never resolves or
         # persists a lifecycle transition.
-        error = self._projection_failure_for_plan(
+        error = self._projection_failure_or_gap(
             plan, ctx.values, inspection=False
         )
         if error is not None:
@@ -1624,6 +1697,8 @@ class ChangeGovernanceService:
 
         The failed plan ids are reported only while the index is current; a
         stale index returns None so callers disclose it instead of scanning.
+        A plan with a storage code is not among them: such a caller reads it
+        and counts it as what it is.
         """
 
         # HAMCP-768 D1h (M6): the one currency predicate.
@@ -1631,7 +1706,12 @@ class ChangeGovernanceService:
         return {
             "current": current,
             "failure_plan_ids": (
-                frozenset(self._projection_failure_index) if current else None
+                frozenset(
+                    plan_id
+                    for plan_id, code in self._projection_failure_index.items()
+                    if code in PLAN_PROJECTION_FAILURE_CODES
+                )
+                if current else None
             ),
         }
 
@@ -7158,13 +7238,13 @@ class ChangeGovernanceService:
         plan.policy_decision = evaluate_change_policy(plan)
         self._bind_new_plan_policy(plan)
         self._require_strict_new_plan(plan)
+        self._supersede_prior(plan)
         self._record(
             plan,
             "change_plan_created" if valid else "change_plan_validation_failed",
             "success" if valid else "failure",
             error_code=None if valid else failure_code.value,
         )
-        self._supersede_prior(plan)
         if not valid:
             raise GovernanceError(
                 failure_code,
@@ -7598,8 +7678,8 @@ class ChangeGovernanceService:
             artifact_payload_sha256,
         ):
             raise GovernanceError(ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
-        self._record(plan, "dashboard_update_plan_created", "success")
         self._supersede_prior(plan)
+        self._record(plan, "dashboard_update_plan_created", "success")
         return self._public(plan)
 
     async def create_configuration_plan(
@@ -10250,8 +10330,8 @@ class ChangeGovernanceService:
         if _rollback_context is not None:
             plan = self.f3_runtime.persist_rollback_plan(plan, _rollback_context)
         else:
-            self._record(plan, "change_plan_created", "success")
             self._supersede_prior(plan)
+            self._record(plan, "change_plan_created", "success")
         return self._public(plan)
 
     def _supersede_prior(self, new_plan: ChangePlan) -> None:
@@ -10262,6 +10342,10 @@ class ChangeGovernanceService:
             raise GovernanceError(
                 ErrorCode.CHANGE_PLAN_STORAGE_ERROR
             ) from exc
+        # HAMCP-937: every older plan is read and judged before the first one
+        # is closed. One that cannot be read refuses the new plan, and must
+        # not cost a healthy plan its approval as well. No ``await`` between.
+        replaced: list[ChangePlan] = []
         for plan_id in plan_ids:
             try:
                 plan = self._load(plan_id)
@@ -10295,6 +10379,8 @@ class ChangeGovernanceService:
                         # must not prevent creation of a replacement plan.
                         continue
                     raise
+            replaced.append(plan)
+        for plan in replaced:
             self._resolve_lifecycle(plan)
             if is_terminal_plan(plan):
                 continue
@@ -11380,14 +11466,37 @@ class ChangeGovernanceService:
                     ),
                 )
             except GovernanceError as exc:
-                if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
+                if (
+                    exc.code not in PLAN_PROJECTION_FAILURE_CODES
+                    and not self._is_plan_gap(plan.plan_id, exc)
+                ):
                     raise
                 failures.append((plan, exc.code))
                 continue
             resolved.append(plan)
+        resolved, failures = self._with_storage_gaps(resolved, failures)
         return resolved, sorted(
             failures,
             key=lambda item: item[0].plan_id,
+        )
+
+    def _with_storage_gaps(
+        self,
+        resolved: list[ChangePlan],
+        failures: list[tuple[ChangePlan, ErrorCode]],
+    ) -> tuple[list[ChangePlan], list[tuple[ChangePlan, ErrorCode]]]:
+        """HAMCP-830: each plan with an unusable record as one failure."""
+
+        gaps = self._storage_gaps()
+        if not gaps:
+            return resolved, failures
+        named = {plan.plan_id for plan, _code in failures}
+        return (
+            [plan for plan in resolved if plan.plan_id not in gaps],
+            failures + [
+                (UnreadablePlan(plan_id), code)
+                for plan_id, code in gaps.items() if plan_id not in named
+            ],
         )
 
     def _resolved_plan_ids(
@@ -11396,11 +11505,16 @@ class ChangeGovernanceService:
         *,
         validate_policy: bool = True,
         ctx: ValidationContext | None = None,
+        gaps: bool = False,
     ) -> tuple[
         list[ChangePlan],
         list[tuple[ChangePlan, ErrorCode]],
     ]:
-        """Reload and validate only navigation-selected plan authorities."""
+        """Reload and validate only navigation-selected plan authorities.
+
+        HAMCP-830: with ``gaps`` a plan that cannot be used is one failure
+        and the others are still returned.
+        """
 
         resolved: list[ChangePlan] = []
         failures: list[tuple[ChangePlan, ErrorCode]] = []
@@ -11423,7 +11537,10 @@ class ChangeGovernanceService:
                 )
             except GovernanceError as exc:
                 if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
-                    raise
+                    if not gaps or not self._is_plan_gap(plan_id, exc):
+                        raise
+                    failures.append((UnreadablePlan(plan_id), exc.code))
+                    continue
                 try:
                     failed_plan = self.repository.get(plan_id)
                 except ChangePlanStorageError:
@@ -11469,7 +11586,7 @@ class ChangeGovernanceService:
 
         try:
             plans, candidate_failures = self._resolved_plan_ids(
-                (plan_id,), ctx=ctx
+                (plan_id,), ctx=ctx, gaps=True
             )
         except GovernanceError as exc:
             if rebuilding and exc.code == ErrorCode.CHANGE_PLAN_NOT_FOUND:
@@ -11482,7 +11599,10 @@ class ChangeGovernanceService:
         try:
             effective_status = self._effective_plan_status(plan)
         except GovernanceError as exc:
-            if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
+            if (
+                exc.code not in PLAN_PROJECTION_FAILURE_CODES
+                and not self._is_plan_gap(plan.plan_id, exc)
+            ):
                 raise
             failures.append((plan, exc.code))
             return None
@@ -11501,7 +11621,10 @@ class ChangeGovernanceService:
         try:
             return (yield from self._summary_steps(plan))
         except GovernanceError as exc:
-            if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
+            if (
+                exc.code not in PLAN_PROJECTION_FAILURE_CODES
+                and not self._is_plan_gap(plan.plan_id, exc)
+            ):
                 raise
             failures.append((plan, exc.code))
             return None
@@ -11822,7 +11945,9 @@ class ChangeGovernanceService:
                 own_bumps=own_bumps, rebuilding=rebuilding,
             )
         moved = len(moved_ids)
-        indexed_failures = dict(self._projection_failure_index)
+        indexed_failures = {
+            **self._projection_failure_index, **self._storage_gaps(),
+        }
         for plan, error in failures:
             indexed_failures[plan.plan_id] = error
         # HAMCP-633: the failures belong to the result set, not to a page, so
@@ -12202,7 +12327,7 @@ class ChangeGovernanceService:
         plan_metrics = self.repository.navigation_metrics()
         reviews: list[dict[str, Any]] = []
         candidate_ids = self.repository.approval_candidate_ids()
-        plans, _failures = self._resolved_plan_ids(candidate_ids)
+        plans, _failures = self._resolved_plan_ids(candidate_ids, gaps=True)
         for plan in plans:
             calculated = self.plan_hash(plan)
             if not self._active_challenge_matches(plan, calculated):
@@ -15473,7 +15598,7 @@ class ChangeGovernanceService:
         bounded = False
         candidate_ids = self.repository.recovery_candidate_ids()
         candidates, _failures = self._resolved_plan_ids(
-            candidate_ids
+            candidate_ids, gaps=True
         )
         for candidate in candidates:
             restart_candidate = self._restart_reconciliation_candidate(
@@ -19734,9 +19859,10 @@ class ChangeGovernanceService:
             plan_ids = sorted(
                 plan.plan_id
                 for plan in self.repository.read_all_for_inspection()
-                if self._projection_failure_for_plan(plan, ctx.values)
+                if self._projection_failure_or_gap(plan, ctx.values)
                 is not None
             )
+        plan_ids = sorted({*plan_ids, *self._storage_gaps()})
         try:
             task_ids = sorted(self.task_repository.manual_review_task_ids())
             task_index_status = "ok"
@@ -20196,7 +20322,8 @@ class ChangeGovernanceService:
                     plans = await self.repository.collect_health(
                         checkpoint=fence.check,
                         watch=lambda path: fence.watch(path, code=ErrorCode.CHANGE_PLAN_STORAGE_ERROR),
-                        evidence=evidence, reuse_terminal=not deep)
+                        evidence=evidence, reuse_terminal=not deep,
+                        moved=fence_follows(fence, 0))
                 except (GovernanceError, ChangePlanStorageError):
                     raise
                 except Exception as exc:
@@ -20206,7 +20333,8 @@ class ChangeGovernanceService:
                     task_evidence: dict[str, PlanRecordEvidence] = {}
                     tasks = await self.task_repository.collect_health(
                         checkpoint=fence.check, watch=fence.watch,
-                        evidence=task_evidence, reuse_terminal=not deep)
+                        evidence=task_evidence, reuse_terminal=not deep,
+                        moved=fence_follows(fence, 1))
                 except (GovernanceError, ExecutionTaskStorageError):
                     raise
                 except Exception as exc:
@@ -20230,7 +20358,9 @@ class ChangeGovernanceService:
                     completed.exception() if not completed.cancelled() else None
                 ))
                 try:
-                    phases["worker_elapsed_ms"] = await asyncio.shield(job)
+                    phases["worker_elapsed_ms"], unsafe = (
+                        await asyncio.shield(job)
+                    )
                 except Exception:
                     # A failed scan proves nothing about any cached verdict.
                     self._safety_verdict_invalidate()
@@ -20244,7 +20374,7 @@ class ChangeGovernanceService:
                         self._health_validation_job = None
                 # D1h checkpoint (a): no verdict is stored under a moved context.
                 self._require_context(ctx)
-                self._safety_verdict_store(plans, pending, verdict_run)
+                self._safety_verdict_store(plans, pending, verdict_run, unsafe)
                 phases["validation_wait_ms"] = (time.monotonic() - phase_started) * 1000.0
                 # Detect in-place movement before the owner can persist expiry.
                 await fence.verify_files()
@@ -20272,12 +20402,22 @@ class ChangeGovernanceService:
                     "actionable_hits": 0, "actionable_misses": 0,
                 }
                 deferred = 0
+                gaps = self._storage_gaps()
                 for plan in plans:
                     await asyncio.sleep(0)
                     # D1h checkpoint (c): before this plan's memo and lifecycle.
                     self._require_context(ctx)
                     fence.check()
                     self._require_health_generations(plan_generation, task_generation)
+                    # HAMCP-829: its task is unusable, or the plan is unsafe.
+                    gap = gaps.get(plan.plan_id) or (
+                        ErrorCode.CHANGE_PLAN_STORAGE_ERROR
+                        if plan.plan_id in unsafe else None
+                    )
+                    if gap is not None:
+                        self._health_projection_memo.pop(plan.plan_id, None)
+                        failures.append((plan, gap))
+                        continue
                     proof = _health_record_proof(evidence.get(plan.plan_id))
                     key = (
                         (proof, plan_tasks.get(plan.plan_id, ("absent",)), context)
@@ -20320,7 +20460,10 @@ class ChangeGovernanceService:
                                     ),
                                 )
                             except GovernanceError as exc:
-                                if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
+                                if (
+                                    exc.code not in PLAN_PROJECTION_FAILURE_CODES
+                                    and not self._is_plan_gap(plan.plan_id, exc)
+                                ):
                                     raise
                                 code = exc.code
                             else:
@@ -20355,6 +20498,7 @@ class ChangeGovernanceService:
                     incremental["projection_invalidations"] += 1
                 phases["projection_ms"] = (time.monotonic() - phase_started) * 1000.0
                 phase_started = time.monotonic()
+                resolved, failures = self._with_storage_gaps(resolved, failures)
                 failures.sort(key=lambda item: item[0].plan_id)
                 if warmup:
                     return self._historical_validation_finish(
@@ -20782,14 +20926,15 @@ class ChangeGovernanceService:
             tuple[ChangePlan, tuple[str, tuple[int, int, int], str, bytes] | None]
         ],
         run: dict[str, Any],
+        unsafe: frozenset[str] = frozenset(),
     ) -> None:
-        """Record verdicts only after the worker proved every pending record safe."""
+        """Record a verdict for each pending record the worker proved safe."""
         seen = {plan.plan_id for plan in plans}
         stale = [plan_id for plan_id in self._safety_verdict_cache if plan_id not in seen]
         for plan_id in stale:
             del self._safety_verdict_cache[plan_id]
         for plan, proof in pending:
-            if proof is None:
+            if proof is None or plan.plan_id in unsafe:
                 self._safety_verdict_cache.pop(plan.plan_id, None)
             else:
                 self._safety_verdict_cache[plan.plan_id] = proof
@@ -20861,6 +21006,7 @@ class ChangeGovernanceService:
             "corruption_count"
         ]
         summary["total_plans"] = storage["total_plans"]
+        summary.update(self._damaged_record_health())
         execution = summary["execution_tasks"]
         if execution["storage_status"] == "error":
             # A failed history read must not be hidden by healthy navigation.
@@ -21709,6 +21855,61 @@ class ChangeGovernanceService:
         )
         return result
 
+    def _damaged_record_health(self) -> dict[str, Any]:
+        """HAMCP-829: the records that cannot be used, by kind and id only.
+
+        Nothing when there is none. ``missing_records`` are the unfinished
+        changes of which the start found a half gone (HAMCP-777).
+        """
+
+        plans, tasks = self.repository, self.task_repository
+        damaged = {("change_plan", plan_id) for plan_id in (
+            *plans.set_aside.bad_plans, *plans.unusable_plan_ids(),
+        )} | {
+            ("execution_task", task_id) for task_id in tasks.set_aside.bad_tasks
+        } | {
+            ("execution_task", "" if named is None else named[1])
+            for named in tasks.unusable_records()
+        }
+        rows = [
+            {
+                "kind": kind,
+                "id": (
+                    record_inspection.screened_record_id(
+                        record_id, self.sensitive_values
+                    )
+                    or record_inspection.UNRECOGNIZED
+                ),
+                "state": "unusable",
+            }
+            for kind, record_id in sorted(damaged)
+        ] + [
+            {
+                "kind": "change_plan",
+                "id": (
+                    record_inspection.screened_record_id(
+                        item.plan_id, self.sensitive_values
+                    )
+                    or record_inspection.UNRECOGNIZED
+                ),
+                "state": (
+                    "plan_and_task_missing"
+                    if item.plan_missing and item.task_missing
+                    else "plan_missing" if item.plan_missing
+                    else "task_missing"
+                ),
+            }
+            for item in self.missing_records
+        ]
+        if not rows:
+            return {}
+        return {
+            "status": "degraded",
+            "damaged_records": rows[:MAX_HEALTH_DAMAGED_RECORDS],
+            "damaged_record_count": len(rows),
+            "damaged_records_next_step": STORAGE_REFUSAL_NEXT_STEP,
+        }
+
     def _build_health_summary(
         self, *, include_provider_health: bool = True,
         resolved_history: tuple[
@@ -21729,8 +21930,18 @@ class ChangeGovernanceService:
         # non-actionable without hiding otherwise healthy plan accounting.
         # HAMCP-768 D1h: a caller's resolved history comes with the context
         # it was validated under; otherwise this build captures its own.
+        listed_tasks = collected_tasks
+        listed_generation = self.task_repository.generation
+        listing_failure: ExecutionTaskStorageError | None = None
         if resolved_history is None:
             ctx = self._capture_validation_context()
+            # HAMCP-829: the tasks first, because a task that is found
+            # unusable here makes its plan one failure below.
+            try:
+                listed_tasks = self.task_repository.list()
+                listed_generation = self.task_repository.generation
+            except ExecutionTaskStorageError as exc:
+                listing_failure = exc
             try:
                 plans, projection_failures = (
                     self._resolved_plans_with_projection_failures(ctx=ctx)
@@ -21753,6 +21964,7 @@ class ChangeGovernanceService:
         self._projection_failure_index = {
             plan.plan_id: error_code
             for plan, error_code in projection_failures
+            if not isinstance(plan, UnreadablePlan)
         }
         self._historical_policy_projection_index = {
             plan.plan_id: match
@@ -21774,7 +21986,16 @@ class ChangeGovernanceService:
         )
         storage = self.repository.health(**({"validated": True} if collected_tasks is not None else {}))
         try:
-            tasks = self.task_repository.list() if collected_tasks is None else collected_tasks
+            if listing_failure is not None:
+                raise listing_failure
+            tasks = (
+                self.task_repository.list()
+                if listed_tasks is None or (
+                    collected_tasks is None
+                    and self.task_repository.generation != listed_generation
+                )
+                else listed_tasks
+            )
             # Bind to the captured task list before health/navigation can
             # observe a newer writer generation. The final check rejects it.
             task_generation = self.task_repository.generation
@@ -23067,14 +23288,22 @@ def _health_record_proof(
 
 def _validate_health_records(
     plans: list[ChangePlan], sensitive_values: tuple[str, ...]
-) -> float:
-    """No repository, provider, audit, lifecycle or cache access in this worker.
+) -> tuple[float, frozenset[str]]:
+    """The elapsed time and the ids of the unsafe plans (HAMCP-829).
+
+    No repository, provider, audit, lifecycle or cache access in this worker.
 
     The segment memo (HAMCP-171 D5) is created for, and dies with, this one
     job: it only reuses the pure scan of an identical string segment.
     """
     started = time.monotonic()
     memo = SegmentMemo(sensitive_values)
+    unsafe: set[str] = set()
     for plan in plans:
-        _require_safe_persisted_plan(plan, sensitive_values, segment_memo=memo)
-    return (time.monotonic() - started) * 1000.0
+        try:
+            _require_safe_persisted_plan(
+                plan, sensitive_values, segment_memo=memo
+            )
+        except GovernanceError:
+            unsafe.add(plan.plan_id)
+    return (time.monotonic() - started) * 1000.0, frozenset(unsafe)

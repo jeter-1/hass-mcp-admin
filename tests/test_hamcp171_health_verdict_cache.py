@@ -175,31 +175,34 @@ class VerdictCacheTests(ConfigurationPlanTestCase):
     async def test_same_stat_tamper_is_detected_with_warm_cache(self):
         await self.warm()
         self.overwrite_same_stat(self.path(self.plan_ids[0]), BENIGN, UNSAFE_EDIT)
-        with self.assertRaises(GovernanceError) as error:
+        # HAMCP-829: the unsafe plan is one failure row, each time; it is
+        # never cached as safe, and the others keep their verdicts.
+        for _ in range(2):
             await self.health()
+            self.assert_one_failure(self.plan_ids[0])
+            self.assertNotIn(self.plan_ids[0], self.service._safety_verdict_cache)
+            self.assertEqual(
+                set(self.service._safety_verdict_cache), set(self.plan_ids[1:]))
+        # Authoritative reads never consult the health cache.
+        with self.assertRaises(GovernanceError) as error:
+            self.service._load(self.plan_ids[0])
         self.assertEqual(error.exception.code, ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
         self.assertEqual(error.exception.details, UNSAFE_REASON)
-        # A failed scan discards every cached verdict.
-        self.assertEqual(self.service._safety_verdict_cache, {})
+
+    def assert_one_failure(self, plan_id):
         self.assertEqual(
-            self.service._safety_verdict_totals["invalidations"], 1
-        )
-        # The refusal repeats; nothing was cached as safe.
-        with self.assertRaises(GovernanceError):
-            await self.health()
-        # Authoritative reads never consult the health cache.
-        with self.assertRaises(GovernanceError):
-            self.service._load(self.plan_ids[0])
+            [row["plan_id"] for row in self.last_result["projection_failures"]],
+            [plan_id])
+        self.assertEqual(self.last_result["total_plans"], len(self.plan_ids))
+        self.assertNotIn(UNSAFE_EDIT.decode(), json.dumps(self.last_result))
 
     async def test_tamper_is_detected_without_cache_and_on_deep_rescan(self):
         await self.warm()
         self.overwrite_same_stat(self.path(self.plan_ids[2]), BENIGN, UNSAFE_EDIT)
-        with self.assertRaises(GovernanceError) as deep:
-            await self.health(deep_storage_audit=True)
-        self.assertEqual(deep.exception.details, UNSAFE_REASON)
-        with self.assertRaises(GovernanceError) as cold:
-            await self.health(self.fresh_service())
-        self.assertEqual(cold.exception.details, UNSAFE_REASON)
+        await self.health(deep_storage_audit=True)
+        self.assert_one_failure(self.plan_ids[2])
+        await self.health(self.fresh_service())
+        self.assert_one_failure(self.plan_ids[2])
 
     async def test_inode_change_misses(self):
         await self.warm()
@@ -366,20 +369,18 @@ class VerdictCacheTests(ConfigurationPlanTestCase):
                 path = self.path(self.plan_ids[index])
                 path.write_bytes(damage(path.read_bytes()))
                 before = self.repository.corruption_count
-                with self.assertRaises(GovernanceError) as error:
-                    await self.health(**kwargs)
-                self.assertEqual(
-                    error.exception.code, ErrorCode.CHANGE_PLAN_STORAGE_ERROR
-                )
-                self.assertNotEqual(
-                    error.exception.details.get("reason"), "health_snapshot_superseded"
-                )
+                await self.health(**kwargs)
+                self.assertEqual(self.last_result["status"], "degraded")
+                self.assertIn(
+                    self.plan_ids[index],
+                    [row["id"] for row in self.last_result["damaged_records"]])
                 self.assertEqual(self.repository.corruption_count, before + 1)
                 self.assertFalse(path.exists())
-                self.assertEqual(self.service._safety_verdict_cache, {})
-        # The surviving record validates fresh after the invalidation.
+                self.assertNotIn(
+                    self.plan_ids[index], self.service._safety_verdict_cache)
+        # The surviving record keeps its own verdict.
         run = (await self.health())["last_run"]
-        self.assertEqual((run["hits"], run["misses"]), (0, 1))
+        self.assertEqual((run["hits"], run["misses"]), (1, 0))
 
     # ----- lifetime --------------------------------------------------------
 
@@ -472,10 +473,10 @@ class VerdictCacheTests(ConfigurationPlanTestCase):
         original = self.service._safety_verdict_store
         stored = {}
 
-        def store_then_cancel(plans, pending, run):
+        def store_then_cancel(plans, pending, run, unsafe):
             # Cancel at the real fence await after the successful worker;
             # do not add an artificial yield to production code.
-            original(plans, pending, run)
+            original(plans, pending, run, unsafe)
             stored.update(self.service._safety_verdict_cache)
             asyncio.current_task().cancel()
 

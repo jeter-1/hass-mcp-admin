@@ -583,13 +583,22 @@ class VanishedCandidateTests(_Store):
         self.assertEqual(page["projection_index"]["status"], "rebuilding")
         self.assertEqual(page["projection_index"]["vanished_candidates"], 1)
 
-    async def test_a_corrupt_candidate_still_fails_as_before(self) -> None:
+    async def test_a_corrupt_candidate_is_one_failure_row(self) -> None:
         victim = _plan_id(1)
         (self.root / f"{victim}.json").write_text("{", encoding="utf-8")
         _bump_directory(self.root)
+        # HAMCP-830: the others are listed; the damaged one stays refused.
+        page = self.page(limit=5)
+        self.assertTrue(page["partial"])
+        self.assertEqual(
+            [(row["plan_id"], row["error_code"])
+             for row in page["projection_failures"]],
+            [(victim, ErrorCode.CHANGE_PLAN_STORAGE_ERROR.value)])
+        self.assertNotIn(victim, [row["plan_id"] for row in page["plans"]])
+        # Its file is in quarantine now, so no read finds it.
         with self.assertRaises(GovernanceError) as caught:
-            self.page(limit=5)
-        self.assertEqual(caught.exception.code, ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
+            self.service.get_plan(victim)
+        self.assertEqual(caught.exception.code, ErrorCode.CHANGE_PLAN_NOT_FOUND)
 
 
 class NavigationCurrencyTests(_Store):

@@ -354,8 +354,6 @@ class ConfigurationPlanTestCase(unittest.IsolatedAsyncioTestCase):
                 "get",
                 lambda: self.service.get_plan(created["plan_id"]),
             ),
-            ("list", self.service.list_plans),
-            ("review-list", self.service.pending_external_reviews),
             (
                 "approval-request",
                 lambda: self.service.approve(
@@ -370,6 +368,23 @@ class ConfigurationPlanTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assert_secret_free_storage_error(
                     raised, raw_secret
                 )
+
+        # HAMCP-830: a list no longer fails as a whole. It leaves this plan
+        # out and names it by id and code only; the plan itself stays refused.
+        with self.subTest(surface="list"):
+            page = self.service.list_plans()
+            self.assertEqual(page["plans"], [])
+            self.assertTrue(page["partial"])
+            self.assertEqual(
+                page["projection_failures"],
+                [{
+                    "plan_id": created["plan_id"],
+                    "error_code": ErrorCode.CHANGE_PLAN_STORAGE_ERROR.value,
+                }],
+            )
+            self.assertNotIn(raw_secret, json.dumps(page))
+        with self.subTest(surface="review-list"):
+            self.assertEqual(self.service.pending_external_reviews(), [])
 
         async_surfaces = (
             (
