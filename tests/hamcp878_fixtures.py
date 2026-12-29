@@ -46,12 +46,10 @@ class FailedListing:
     """``os.scandir`` that fails for one folder, after ``good`` good listings.
 
     ``bad`` says how often; without it each later listing fails too.
-    ``number`` is the error of a folder that is there.
     """
 
-    def __init__(self, folder, how, good=0, bad=None, number=errno.EIO):
+    def __init__(self, folder, how, good=0, bad=None):
         self.folder, self.how, self.good = os.fspath(folder), how, good
-        self.number = number
         self.bad = bad
         self.scandir = os.scandir
         self.listings = self.failed = 0
@@ -68,5 +66,5 @@ class FailedListing:
 
     def error(self):
         self.failed += 1
-        number = errno.ENOENT if self.how == GONE else self.number
+        number = errno.ENOENT if self.how == GONE else errno.EIO
         return OSError(number, os.strerror(number), self.folder)

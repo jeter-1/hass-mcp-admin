@@ -1,5 +1,5 @@
-"""HAMCP-900: the page of one stored record never says that a record does not
-exist when the server could not look."""
+"""HAMCP-900: the page of one stored record says that a record does not exist
+only when the lookup itself answered "not found"."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ MARKER = "synthetic-private-detail"
 
 class RecordPageTests(Hamcp253IngressCase):
     async def test_an_absent_record_is_still_not_found(self):
-        app = self.mount_with_runtime()
+        app = self.mount()
         async with ingress_client(app) as client:
             for kind in ("change_plan", "execution_task"):
                 with self.subTest(kind=kind):
@@ -35,7 +35,7 @@ class RecordPageTests(Hamcp253IngressCase):
 
     async def test_a_lookup_that_failed_does_not_say_absent(self):
         (plan_id,) = await self.projection_failed_plans()
-        app = self.mount_with_runtime()
+        app = self.mount()
         failures = (
             OSError(MARKER),
             RuntimeError(MARKER),

@@ -91,8 +91,8 @@ class ReleaseTests(_Stored):
         if action == audit.ADMIN:
             self.readback_verifies()
             with writes_fail(self.runtime.locks, how):
-                answer = await self.release(self.runtime, declaration)
-            self.assertEqual("hold_release_decided", answer["status"])
+                with self.assertRaises(LockStorageError):
+                    await self.release(self.runtime, declaration)
         else:
             self.clock.advance(hours=25)
         await self.failing_sweeps(how)

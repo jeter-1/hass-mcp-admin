@@ -193,11 +193,7 @@ def filled(text: str) -> SimpleNamespace:
         pending_external_review=lambda _plan: review,
         issue_external_csrf=csrf, decide_external_approval=decide,
         f3_runtime=SimpleNamespace(
-            reconciliation_page=lambda: {
-                "items": [child, {**child, "normalized_outcome": None}], "more": False,
-            },
-            reconciliation_item=lambda _child: child,
-            hold_release_offer=lambda _child: {"offered": False, "reason": "no_hold"},
+            reconciliation_items=lambda: [child, {**child, "normalized_outcome": None}],
             reconcile_child=reconcile,
         ),
         stuck_governance_records=lambda: {
