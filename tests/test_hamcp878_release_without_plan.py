@@ -638,7 +638,12 @@ class SingleGuardTests(_Script):
             self.service.task_repository, "plan_task_for_inspection",
             return_value=object(),
         ):
-            self.assert_not_offered(child_id, "parent_active")
+            # The folder does not hold this task's file.
+            self.assert_not_offered(child_id, "records_unreadable")
+            with patch.object(
+                self.f3, "_stored_records_are_alone", return_value=True
+            ):
+                self.assert_not_offered(child_id, "parent_active")
 
     async def test_one_row_of_two_is_no_hold(self):
         child_id = await self.held_by_two_keys()

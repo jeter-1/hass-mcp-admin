@@ -49,6 +49,7 @@ from tests import test_typed_helper_value as helpers
 from tests import test_typed_power as power
 from tests.hamcp069b_fixtures import AdmittingCore
 from tests.hamcp878_fixtures import (
+    DAMAGED,
     GONE,
     MIDDLE,
     OPENING,
@@ -460,7 +461,28 @@ class DamagedRecordStartTests(_Served):
             damage(_one(self.root, f"{self.sent_plan}.json"))
             self.lose_manifest(self.sent_task)
 
+        def file(suffix, data):
+            return lambda: _one(self.root, suffix).write_bytes(data)
+
+        def steps(data):
+            def damage():
+                for path in self.root.rglob("*.child.json"):
+                    path.write_bytes(data)
+            return damage
+
+        # HAMCP-878: text that is no UTF-8, or nested too deep for the reader.
+        unread = {}
+        for how in ("bad encoding", "nested too deep"):
+            data = DAMAGED[how]
+            unread.update({
+                f"step records, {how}": (steps(data), TASK, None, {}),
+                f"manifest, {how}": (
+                    file(f"{self.sent_task}.manifest.json", data), TASK, None, {}),
+                f"lock store, {how}": (
+                    file("state.json", data), TASK, ("lock_store", None), {}),
+            })
         return {
+            **unread,
             "task corrupt": (
                 lambda: self.damage_task(self.sent_task),
                 TASK, ("execution_task", self.sent_task), {}),

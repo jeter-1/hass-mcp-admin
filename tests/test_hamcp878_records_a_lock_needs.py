@@ -638,7 +638,10 @@ class CleanUpAtTheStartTests(damaged._Served):
             with self.subTest(damage=name):
                 self.restore()
                 damage()
-                rows = self.lock_rows() if name != "lock store corrupt" else None
+                # These files cannot be read as rows at all.
+                unreadable = name == "lock store corrupt" or name.startswith(
+                    "lock store, ")
+                rows = None if unreadable else self.lock_rows()
 
                 async def probe():
                     self.assertIsNone(application.GOVERNANCE.service)

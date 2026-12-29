@@ -18,7 +18,9 @@ from unittest.mock import patch
 from tests import test_hamcp797_missing_plan_undo as undo
 from tests import test_hamcp878_release_page as pages
 from tests import test_hamcp878_release_without_plan as release
-from tests.hamcp878_fixtures import GONE, MIDDLE, OPENING, FailedListing
+from tests.hamcp878_fixtures import (
+    DAMAGED, GONE, MIDDLE, OPENING, FailedListing)
+from tests.test_hamcp937_passing_read_error import out_of_reach
 
 from ha_mcp_engineering.approval_web import _HOLD_REFUSALS
 from ha_mcp_engineering.f3_runtime import runtime as runtime_module
@@ -71,6 +73,8 @@ class _Records(release._Script):
     def folders(self):
         plans, tasks = self.service.repository, self.service.task_repository
         return {
+            "plan folder": (plans.root, "plan"),
+            "operational plan folder": (plans.operational_root, "plan"),
             "plan quarantine": (plans.quarantine, "plan"),
             "operational plan quarantine": (plans.operational_quarantine, "plan"),
             "task folder": (tasks.root, "task"),
@@ -119,6 +123,8 @@ class AbsenceTests(_Records):
         folders = self.folders()
         plan, task = self.plan_id, self.task_id
         for record, place, name in (
+            ("plan", "plan folder", f"{plan}.json"),
+            ("plan", "operational plan folder", f"{plan}.json"),
             ("plan", "plan quarantine", f"{plan}.7.corrupt"),
             ("plan", "operational plan quarantine", f"{plan}.7.corrupt"),
             ("task", "task folder", f"{OTHER_ID}.{task}.json"),
@@ -139,6 +145,29 @@ class AbsenceTests(_Records):
                 finally:
                     path.unlink()
 
+    async def test_a_link_that_leads_nowhere_is_a_name(self):
+        """A lookup takes a plan behind such a link for missing."""
+
+        await self.ready()
+        self.only("task")
+        offer = self.offer(self.child_id)
+        plans = self.service.repository
+        for folder in (plans.root, plans.operational_root):
+            link = folder / f"{self.plan_id}.json"
+            for name, target in (("dangling", "gone.json"), ("looping", link.name)):
+                with self.subTest(folder=folder.name, link=name):
+                    link.symlink_to(target)
+                    try:
+                        self.assertIsNone(plans.read_for_inspection(self.plan_id))
+                        self.assertFalse(self.f3.absence_is_proven(
+                            "change_plan", self.plan_id))
+                        self.assert_refused(offer, "records_unreadable")
+                    finally:
+                        link.unlink()
+                    self.assertEqual(offer, self.offer(self.child_id))
+        self.assertEqual(("released", None), self.press(self.child_id, offer))
+        self.assert_released(self.child_id)
+
     async def test_names_of_other_records_do_not_matter(self):
         await self.ready()
         self.only()
@@ -153,6 +182,216 @@ class AbsenceTests(_Records):
             self.f3, "absence_is_proven", side_effect=AssertionError
         ):
             self.assert_not_offered(self.child_id, "records_exist")
+
+
+class SurvivingTaskTests(_Records):
+    """The task is still there: it must be the only one, and undamaged."""
+
+    def names(self):
+        """Every kind of name that makes the stored task doubtful."""
+
+        root, quarantine = (self.service.task_repository.root,
+                            self.service.task_repository.quarantine)
+        plan, task = self.plan_id, self.task_id
+        return {
+            "a copy of it": quarantine / f"{plan}.{task}.7.corrupt",
+            "a copy, another plan": quarantine / f"{OTHER_ID}.{task}.7.corrupt",
+            "a copy, another task": quarantine / f"{plan}.{OTHER_ID}.7.corrupt",
+            "a second task": root / f"{plan}.{OTHER_ID}.json",
+            "a second plan": root / f"{OTHER_ID}.{task}.json",
+        }
+
+    async def each_proof(self):
+        """A verified hold, and one that is 24 hours old; the plan is gone."""
+
+        for timed in (False, True):
+            await self.asyncTearDown()
+            await self.asyncSetUp()
+            await self.ready(timed)
+            self.only("task")
+            offer = self.offer(self.child_id)
+            self.assertEqual(
+                "unconfirmed_24h" if timed else "verified", offer["proof"])
+            yield timed, offer
+
+    async def test_a_copy_that_appears_after_the_page(self):
+        async for timed, offer in self.each_proof():
+            for name, path in self.names().items():
+                with self.subTest(timed=timed, name=name):
+                    path.write_bytes(self.task_data)
+                    try:
+                        self.assert_refused(offer, "records_unreadable")
+                    finally:
+                        path.unlink()
+                    self.assertEqual(offer, self.offer(self.child_id))
+            # The task alone, as declared: the same button works.
+            self.assertEqual(("released", None), self.press(self.child_id, offer))
+            self.assert_released(self.child_id)
+
+    async def test_a_folder_that_cannot_be_listed(self):
+        async for timed, offer in self.each_proof():
+            tasks = self.service.task_repository
+            for folder in (tasks.root, tasks.quarantine):
+                for how, number in FAILURES:
+                    with self.subTest(
+                        timed=timed, folder=folder.name, how=how,
+                        error=errno.errorcode[number],
+                    ):
+                        listing = FailedListing(folder, how, number=number)
+                        with patch("os.scandir", listing):
+                            self.assert_refused(offer, "records_unreadable")
+                        self.assertTrue(listing.failed)
+                        self.assertEqual(offer, self.offer(self.child_id))
+            self.assertEqual(("released", None), self.press(self.child_id, offer))
+            self.assert_released(self.child_id)
+
+    async def test_each_of_its_own_listings_can_fail(self):
+        """The lookup itself worked; only the later look at the names fails."""
+
+        await self.ready()
+        self.only("task")
+        offer, tasks = self.offer(self.child_id), self.service.task_repository
+        real, asked = runtime_module.listed_names, []
+
+        def counted(folder, pattern):
+            if folder in (tasks.root, tasks.quarantine):
+                asked.append((folder, pattern))
+            return real(folder, pattern)
+
+        with patch.object(runtime_module, "listed_names", counted):
+            self.offer(self.child_id)
+        self.assertEqual({
+            (tasks.root, f"{self.plan_id}.*.json"),
+            (tasks.root, f"*.{self.task_id}.json"),
+            (tasks.quarantine, f"{self.plan_id}.*.corrupt"),
+            (tasks.quarantine, f"*.{self.task_id}.*.corrupt"),
+        }, set(asked))
+        for place in set(asked):
+            def failing(folder, pattern, bad=place):
+                if (folder, pattern) == bad:
+                    raise OSError(errno.EIO, "synthetic")
+                return real(folder, pattern)
+
+            with self.subTest(pattern=place[1]), patch.object(
+                runtime_module, "listed_names", failing
+            ):
+                self.assert_refused(offer, "records_unreadable")
+
+    async def test_the_task_goes_away_while_it_is_looked_at(self):
+        await self.ready()
+        self.only("task")
+        offer = self.offer(self.child_id)
+        self.only()
+        with patch.object(
+            self.f3, "_missing_sources", return_value=frozenset({"plan"})
+        ):
+            self.assert_refused(offer, "records_unreadable")
+
+
+class SurvivingPlanTests(_Records):
+    """The plan is still there: its name is in one plan folder only."""
+
+    async def each_proof(self):
+        """A verified hold, and one that is 24 hours old; the task is gone."""
+
+        for timed in (False, True):
+            await self.asyncTearDown()
+            await self.asyncSetUp()
+            await self.ready(timed)
+            self.only("plan")
+            offer = self.offer(self.child_id)
+            self.assertEqual(
+                "unconfirmed_24h" if timed else "verified", offer["proof"])
+            yield timed, offer
+
+    def folder_pair(self):
+        """The folder that holds the plan, and the other plan folder."""
+
+        plans = self.service.repository
+        other, = {plans.root, plans.operational_root} - {self.plan.parent}
+        return self.plan.parent, other
+
+    async def test_a_second_name_that_appears_after_the_page(self):
+        async for timed, offer in self.each_proof():
+            _own, other = self.folder_pair()
+            name = f"{self.plan_id}.json"
+            for kind, put in (
+                ("a file", lambda path: path.write_bytes(self.plan_data)),
+                ("a link to nowhere", lambda path: path.symlink_to("gone.json")),
+                ("a link to itself", lambda path: path.symlink_to(name)),
+            ):
+                with self.subTest(timed=timed, kind=kind):
+                    put(other / name)
+                    try:
+                        self.assert_refused(offer, "records_unreadable")
+                    finally:
+                        (other / name).unlink()
+                    self.assertEqual(offer, self.offer(self.child_id))
+            self.assertEqual(("released", None), self.press(self.child_id, offer))
+            self.assert_released(self.child_id)
+
+    async def test_the_link_in_either_folder(self):
+        """The plan itself is in the other one of the two folders."""
+
+        await self.ready()
+        self.only("plan")
+        offer, name = self.offer(self.child_id), f"{self.plan_id}.json"
+        plans = self.service.repository
+        for folder, other in (
+            (plans.root, plans.operational_root),
+            (plans.operational_root, plans.root),
+        ):
+            self.only()
+            (other / name).write_bytes(self.plan_data)
+            (folder / name).symlink_to("gone.json")
+            with self.subTest(link_in=folder.name):
+                # Which folder the lookup answers from is not what counts.
+                with patch.object(
+                    self.f3, "_missing_sources", return_value=frozenset({"task"})
+                ):
+                    self.assert_refused(offer, "records_unreadable")
+            (folder / name).unlink()
+            (other / name).unlink()
+        self.only("plan")
+        self.assertEqual(offer, self.offer(self.child_id))
+
+    async def test_a_plan_folder_that_cannot_be_listed(self):
+        async for timed, offer in self.each_proof():
+            for folder in self.folder_pair():
+                for how, number in FAILURES:
+                    with self.subTest(
+                        timed=timed, folder=folder.name, how=how,
+                        error=errno.errorcode[number],
+                    ):
+                        listing = FailedListing(folder, how, number=number)
+                        with patch("os.scandir", listing):
+                            self.assert_refused(offer, "records_unreadable")
+                        self.assertTrue(listing.failed)
+                        self.assertEqual(offer, self.offer(self.child_id))
+            self.assertEqual(("released", None), self.press(self.child_id, offer))
+            self.assert_released(self.child_id)
+
+    async def test_the_plan_goes_away_while_it_is_looked_at(self):
+        await self.ready()
+        self.only("plan")
+        offer = self.offer(self.child_id)
+        self.only()
+        with patch.object(
+            self.f3, "_missing_sources", return_value=frozenset({"task"})
+        ):
+            self.assert_refused(offer, "records_unreadable")
+
+    async def test_a_copy_in_quarantine_does_not_matter(self):
+        """Documented: a start uses the live plan beside such a copy too."""
+
+        await self.ready()
+        self.only("plan")
+        offer, plans = self.offer(self.child_id), self.service.repository
+        for folder in (plans.quarantine, plans.operational_quarantine):
+            (folder / f"{self.plan_id}.7.corrupt").write_bytes(self.plan_data)
+        self.assertEqual(offer, self.offer(self.child_id))
+        self.assertEqual(("released", None), self.press(self.child_id, offer))
+        self.assert_released(self.child_id)
 
 
 class ForeignRecordTests(_Records):
@@ -297,6 +536,61 @@ class RecordPageTests(pages._Panel, _Records):
                             503, await self.looked_up(client, *records[record]))
                     self.assertTrue(listing.failed)
 
+    async def test_a_link_that_leads_nowhere(self):
+        await self.ready()
+        self.only()
+        client, record = self.panel(), ("change_plan", self.plan_id)
+        plans = self.service.repository
+        for folder in (plans.root, plans.operational_root):
+            link = folder / f"{self.plan_id}.json"
+            for name, target in (("dangling", "gone.json"), ("looping", link.name)):
+                with self.subTest(folder=folder.name, link=name):
+                    link.symlink_to(target)
+                    try:
+                        self.assertEqual(
+                            503, await self.looked_up(client, *record))
+                    finally:
+                        link.unlink()
+                    self.assertEqual(404, await self.looked_up(client, *record))
+
+    async def test_a_plan_file_that_cannot_be_looked_up(self):
+        await self.ready()
+        self.only()
+        client, record = self.panel(), ("change_plan", self.plan_id)
+        offer = self.offer(self.child_id)
+        plans = self.service.repository
+        for folder in (plans.root, plans.operational_root):
+            with self.subTest(folder=folder.name), out_of_reach(
+                folder / f"{self.plan_id}.json", OSError(errno.EIO, "synthetic")
+            ) as (_reads, looks):
+                self.assertEqual(503, await self.looked_up(client, *record))
+                self.assert_refused(offer, "records_unreadable")
+                self.assertTrue(looks)
+        self.assertEqual(404, await self.looked_up(client, *record))
+
+    async def test_a_copy_that_appears_between_the_page_and_the_click(self):
+        await self.ready()
+        self.only("task")
+        client = self.panel()
+        _page, found = await self.show(client, self.child_id)
+        copy = (self.service.task_repository.quarantine
+                / f"{self.plan_id}.{self.task_id}.7.corrupt")
+        copy.write_bytes(self.task_data)
+        before = self.store_bytes()
+        answer = await self.send(client, self.child_id, found[pages.ACTION])
+        self.assertEqual(409, answer.status_code)
+        self.assertIn(_HOLD_REFUSALS["records_unreadable"], answer.text)
+        self.assertEqual(before, self.store_bytes())
+        self.assertEqual([], self.decisions())
+        page, found = await self.show(client, self.child_id)
+        self.assertNotIn(pages.ACTION, found)
+        self.assertIn(_HOLD_REFUSALS["records_unreadable"], page)
+        copy.unlink()
+        _page, found = await self.show(client, self.child_id)
+        answer = await self.send(client, self.child_id, found[pages.ACTION])
+        self.assertIn("<h1>Lock released</h1>", answer.text)
+        self.assert_released(self.child_id)
+
     async def test_without_the_runtime_nothing_is_proven(self):
         await self.ready()
         self.only()
@@ -347,6 +641,13 @@ class UnreadableStepTests(pages._Panel, _Records):
         return self.f3.children._path(child_id)
 
     async def test_the_other_holds_stay_listed(self):
+        for name, damaged in DAMAGED.items():
+            with self.subTest(damage=name):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                await self.others_stay_listed(damaged)
+
+    async def others_stay_listed(self, damaged):
         other = await self.two_holds()
         healthy = self.f3.reconciliation_item(other)
         path = self.step_file(self.child_id)
@@ -359,7 +660,7 @@ class UnreadableStepTests(pages._Panel, _Records):
                  for item in self.f3.reconciliation_page()["items"]})
         path.write_bytes(data)
         self.f3._readiness_faults.clear()
-        path.write_text("{")
+        path.write_bytes(damaged)
         before = self.store_bytes()
         page = self.f3.reconciliation_page()
         items = {item["child_id"]: item for item in page["items"]}
@@ -384,15 +685,34 @@ class UnreadableStepTests(pages._Panel, _Records):
 
     async def test_everybody_else_still_stops(self):
         await self.two_holds()
-        self.step_file(self.child_id).write_text("{")
-        for name, call in (
-            ("the items of health", self.f3.reconciliation_items),
-            ("the steps", self.f3._run_reconciliation_steps),
-        ):
-            with self.subTest(name), self.assertRaises(
-                runtime_module.ExecutionRecordCorrupt
+        for damage, damaged in DAMAGED.items():
+            self.step_file(self.child_id).write_bytes(damaged)
+            for name, call in (
+                ("the items of health", self.f3.reconciliation_items),
+                ("the steps", self.f3._run_reconciliation_steps),
             ):
-                call()
+                with self.subTest(name, damage=damage), self.assertRaises(
+                    runtime_module.ExecutionRecordCorrupt
+                ):
+                    call()
+
+    async def test_a_damaged_list_of_steps_offers_nothing(self):
+        """The file that names the steps of the change."""
+
+        await self.ready()
+        self.only("plan")
+        offer = self.offer(self.child_id)
+        path = self.f3.children.root / f"{self.task_id}.manifest.json"
+        data = path.read_bytes()
+        for damage, damaged in DAMAGED.items():
+            with self.subTest(damage=damage):
+                path.write_bytes(damaged)
+                with self.assertRaises(runtime_module.ExecutionRecordCorrupt):
+                    self.f3.children.manifest_for_task(self.task_id)
+                self.assert_refused(offer, "records_unreadable")
+                path.write_bytes(data)
+                self.assertEqual(offer, self.offer(self.child_id))
+        self.assertEqual(("released", None), self.press(self.child_id, offer))
 
     async def test_a_damaged_step_without_a_hold_stops_the_list(self):
         await self.two_holds()
@@ -401,6 +721,68 @@ class UnreadableStepTests(pages._Panel, _Records):
         self.step_file(declaration["child_id"]).write_text("{")
         with self.assertRaises(runtime_module.ExecutionRecordCorrupt):
             self.f3.reconciliation_page()
+
+    async def test_a_step_that_breaks_after_its_first_read(self):
+        """HAMCP-900: a failed second read is not "no such record"."""
+
+        task_id = await self._dispatch_script_observing(failed_reads=50)
+        (declaration,) = self.f3.children.declarations_for_task(task_id)
+        child_id, steps = declaration["child_id"], self.f3.children
+        path, first = self.step_file(child_id), steps.get
+        data, client = path.read_bytes(), self.panel()
+        own = f"/f3/{child_id}"
+        self.assertEqual(200, (await client.get(own)).status_code)
+
+        def broken(then):
+            """The first read works; then something happens to the file."""
+
+            def read(name):
+                found = first(name)
+                then()
+                return found
+            return patch.object(steps, "get", read)
+
+        def broken_disk():
+            path.unlink()
+            path.mkdir()  # Reading a folder is an error of the disk.
+
+        for name, then in {
+            **{name: (lambda bad=bad: path.write_bytes(bad))
+               for name, bad in DAMAGED.items()},
+            "an error of the disk": broken_disk,
+        }.items():
+            with self.subTest(name):
+                self.f3._readiness_faults.clear()
+                with broken(then), self.assertRaises(
+                    runtime_module.ExecutionStorageError
+                ):
+                    self.f3.reconciliation_item(child_id)
+                self.assertEqual(
+                    ["reconciliation"], list(self.f3._readiness_faults))
+                if path.is_dir():
+                    path.rmdir()
+                path.write_bytes(data)
+                # No page says that there is no such record.
+                with broken(then), self.assertRaises(
+                    runtime_module.ExecutionStorageError
+                ):
+                    await client.get(own)
+                if path.is_dir():
+                    path.rmdir()
+                path.write_bytes(data)
+        with self.subTest("it is gone, but its folder cannot be listed"):
+            listing = FailedListing(steps.root, OPENING)
+            with broken(path.unlink), patch("os.scandir", listing), \
+                    self.assertRaises(runtime_module.ExecutionStorageError):
+                self.f3.reconciliation_item(child_id)
+            self.assertTrue(listing.failed)
+            path.write_bytes(data)
+        with self.subTest("it is gone"):
+            with broken(path.unlink):
+                self.assertIsNone(self.f3.reconciliation_item(child_id))
+            answer = await client.get(own)
+            self.assertEqual(404, answer.status_code)
+            self.assertIn("No unresolved record exists.", answer.text)
 
     async def _dispatch_script_step(self):
         """One more finished step, of another change, that holds nothing."""

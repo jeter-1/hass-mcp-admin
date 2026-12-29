@@ -8,6 +8,14 @@ import os
 OPENING, MIDDLE, GONE = "at opening", "in the middle", "folder gone"
 
 
+# What a damaged JSON file can hold; each one stops its reader differently.
+DAMAGED = {
+    "not JSON": b"{",
+    "bad encoding": b"\xff\xfe",
+    "nested too deep": b"[" * 100_000,
+}
+
+
 class CutOff:
     """One name of a real listing, and then the error; closed like a real one."""
 

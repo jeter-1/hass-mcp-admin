@@ -8207,13 +8207,15 @@ class F3RuntimeIntegration:
 
         The lookups use ``Path.glob``, which takes a folder that cannot be
         listed for an empty one. Here that proves nothing, and neither does a
-        name that is there after all. The start makes these folders, so one
-        that is gone proves nothing either.
+        name that is there after all, also a link that leads nowhere. The
+        start makes these folders, so one that is gone proves nothing either.
         """
 
         plans, tasks = self.service.repository, self.service.task_repository
         if kind == "change_plan":
             places = [
+                (plans.root, f"{record_id}.json"),
+                (plans.operational_root, f"{record_id}.json"),
                 (plans.quarantine, f"{record_id}.*.corrupt"),
                 (plans.operational_quarantine, f"{record_id}.*.corrupt"),
             ]
@@ -8229,6 +8231,42 @@ class F3RuntimeIntegration:
                 ]
         try:
             return not any(listed_names(*place) for place in places)
+        except OSError:
+            return False
+
+    def _stored_records_are_alone(
+        self, declaration: dict[str, Any], missing: frozenset[str]
+    ) -> bool:
+        """HAMCP-878: each record that is still stored is there exactly once.
+
+        A plan has one name in the two plan folders; a copy of it in quarantine
+        does not matter, as for a start. The task's file is the only one for
+        this task and this plan, and there is no damaged copy: with one a start
+        takes the change for damaged. A folder that cannot be listed proves
+        nothing.
+        """
+
+        plans, tasks = self.service.repository, self.service.task_repository
+        plan_id, task_id = declaration["plan_id"], declaration["public_task_id"]
+        plan_name, task_name = f"{plan_id}.json", f"{plan_id}.{task_id}.json"
+        try:
+            if "plan" not in missing and [
+                *listed_names(plans.root, plan_name),
+                *listed_names(plans.operational_root, plan_name),
+            ] != [plan_name]:
+                return False
+            return "task" in missing or (
+                all(
+                    listed_names(tasks.root, pattern) == [task_name]
+                    for pattern in (f"{plan_id}.*.json", f"*.{task_id}.json")
+                )
+                and not any(
+                    listed_names(tasks.quarantine, pattern)
+                    for pattern in (
+                        f"{plan_id}.*.corrupt", f"*.{task_id}.*.corrupt"
+                    )
+                )
+            )
         except OSError:
             return False
 
@@ -10999,6 +11037,18 @@ class F3RuntimeIntegration:
         try:
             declaration = self.children.declaration(child_id)
         except ExecutionRecordCorrupt:
+            # The same error means a record that is not there and one that
+            # broke after the read above. Only a name that is gone is absent.
+            try:
+                stored = listed_names(
+                    self.children.root, self.children._record_name(child_id)
+                )
+            except OSError as exc:
+                raise ExecutionStorageError(
+                    "F3 child records cannot be listed"
+                ) from exc
+            if stored:
+                raise
             return None
         if (
             declaration["public_task_id"]
@@ -11415,6 +11465,21 @@ class F3RuntimeIntegration:
                 )
             ):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE)
+            # HAMCP-878: the stores find a file by its name. Both records must
+            # be the declared ones, and each be there exactly once, before
+            # anything is read or decided.
+            try:
+                differ = self._surviving_records_differ(declaration, frozenset())
+            except ChangePlanStorageError as exc:
+                raise GovernanceError(ErrorCode.CHANGE_PLAN_STORAGE_ERROR) from exc
+            except ExecutionTaskStorageError as exc:
+                raise GovernanceError(
+                    ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+                ) from exc
+            if differ or not self._stored_records_are_alone(
+                declaration, frozenset()
+            ):
+                raise GovernanceError(ErrorCode.EXECUTION_TASK_INVALID_STATE)
             # HAMCP-797 (R220-07): bound to the record this request named, and
             # then to the generation that storing the summary returns.
             summary, bound = await self._read_only_reconciliation(
@@ -11596,7 +11661,7 @@ class F3RuntimeIntegration:
             and not self.absence_is_proven(
                 "execution_task", task_id, plan_id=plan_id
             )
-        ):
+        ) or not self._stored_records_are_alone(declaration, missing):
             return "records_unreadable"
         record = self.children.get(child_id)
         runtime = self.children.runtime(child_id)

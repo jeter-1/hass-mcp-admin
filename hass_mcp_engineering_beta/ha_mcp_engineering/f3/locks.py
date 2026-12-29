@@ -309,6 +309,9 @@ class DurableLockStore:
             return self._empty_state()
         except OSError as exc:
             raise LockStorageError("durable lock state read failed") from exc
+        except ValueError as exc:  # Text that is no UTF-8.
+            self.metrics.increment("corrupted_records")
+            raise LockRecordCorrupt("durable lock state is corrupt") from exc
         try:
             state = json.loads(raw)
             if not isinstance(state, dict):
@@ -338,7 +341,7 @@ class DurableLockStore:
                 "next_generation": next_generation,
                 "records": records,
             }
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        except (KeyError, TypeError, ValueError, RecursionError) as exc:
             self.metrics.increment("corrupted_records")
             raise LockRecordCorrupt("durable lock state is corrupt") from exc
 

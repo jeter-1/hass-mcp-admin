@@ -12,6 +12,7 @@ Every failure of the disk here is synthetic.
 from __future__ import annotations
 
 from datetime import datetime
+import errno
 import json
 from pathlib import Path
 import unittest
@@ -23,14 +24,20 @@ from tests import test_hamcp777_release_is_stored as stored
 from tests import test_hamcp797_release_audit as audit
 from tests import test_hamcp878_release_page as pages
 from tests.approval_identity_support import admin_verifier
+from tests.hamcp878_fixtures import (
+    DAMAGED, GONE, MIDDLE, OPENING, FailedListing)
 
 from ha_mcp_engineering.approval_web import create_approval_application
+from ha_mcp_engineering.errors import ErrorCode
 from ha_mcp_engineering.f3_runtime import runtime as runtime_module
+from ha_mcp_engineering.governance.storage import ChangePlanStorageError
+from ha_mcp_engineering.governance.task_storage import ExecutionTaskStorageError
 
 ACTION = "release_hold_after_verified_resolution"
 DECIDED = "hold_release_decided"
 RELEASED = "hold_released_after_verified_resolution"
 STORAGE = stored.LockStorageError
+OTHER_ID = "0123456789abcdef" * 2
 
 
 class _Decided(stored._Stored):
@@ -174,6 +181,44 @@ class DecidedReleaseTests(_Decided):
         self.assertEqual(1, len(self.entries(DECIDED)))
         await self.finished(declaration)
 
+    def damaged_after_the_decision(self, damaged):
+        """The lock file breaks once the decision is stored."""
+
+        let_go = self.runtime._release_decided_hold
+
+        def lost(*arguments):
+            self.lock_file().write_bytes(damaged)
+            return let_go(*arguments)
+
+        return patch.object(self.runtime, "_release_decided_hold", lost)
+
+    async def test_a_lock_file_that_is_damaged_after_the_decision(self):
+        for name, damaged in DAMAGED.items():
+            with self.subTest(damage=name):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                declaration = await self.ready()
+                good, rows = self.lock_file().read_bytes(), self.rows()
+                with self.damaged_after_the_decision(damaged):
+                    answer = await self.release(self.runtime, declaration)
+                self.assertEqual(
+                    {"status": DECIDED, "child_id": declaration["child_id"]}, answer)
+                self.assertEqual(damaged, self.lock_file().read_bytes())
+                facts = self.facts(declaration)
+                self.assertEqual(
+                    audit.ADMIN, facts["hold_release_authority"]["reason_code"])
+                self.assertTrue(facts["selective_hold_tokens"])
+                self.assertEqual([DECIDED], self.actions())
+                self.assertEqual(1, len(self.entries(DECIDED)))
+                self.assertEqual([], self.reasons())
+                self.clock.advance(minutes=20)
+                with self.assertRaises(stored.DurableLockError):
+                    await self.runtime.recover_once("periodic")
+                self.assertEqual([], self.reasons())
+                self.lock_file().write_bytes(good)
+                self.assertEqual(rows, self.rows())
+                await self.finished(declaration)
+
     async def test_a_second_press_decides_nothing_again(self):
         declaration = await self.ready()
         with stored.writes_fail(self.runtime.locks, stored.FAILURES[0]):
@@ -206,7 +251,230 @@ class DecidedReleaseTests(_Decided):
         self.assertEqual([False], self.owed())
 
 
-class DecidedReleasePageTests(_Decided):
+class _Changed(_Decided):
+    """A stored record is no longer the one that this step names."""
+
+    async def ready(self):
+        declaration = await super().ready()
+        self.asked = []
+        verified = self.lifecycle.verify_reload
+
+        async def counted(target):
+            self.asked.append(target)
+            return await verified(target)
+
+        self.lifecycle.verify_reload = counted
+        return declaration
+
+    def record_files(self, declaration):
+        plan_id, task_id = declaration["plan_id"], declaration["public_task_id"]
+        plans, tasks = self.service.repository, self.service.task_repository
+        (plan,) = (path for path in (
+            plans.root / f"{plan_id}.json", plans.operational_root / f"{plan_id}.json"
+        ) if path.exists())
+        return {"plan": plan, "task": tasks.root / f"{plan_id}.{task_id}.json"}
+
+    def changes(self, declaration):
+        """By name: the file, and valid other content for it."""
+
+        files = self.record_files(declaration)
+        task = files["task"].read_text()
+        plan = json.loads(files["plan"].read_text())
+        return {
+            "the task of a changed plan": (files["task"], task.replace(
+                json.loads(task)["plan_hash"], "e" * 64)),
+            "a changed plan": (files["plan"], json.dumps(
+                {**plan, "expires_at": "2031-01-01T00:00:00+00:00"})),
+        }
+
+    # A real second file is found by the ordinary read of the store itself.
+    STORE_ALREADY_REFUSES = {
+        "the plan in both folders": ErrorCode.CHANGE_PLAN_STORAGE_ERROR,
+        "a second file, another plan": ErrorCode.EXECUTION_TASK_STORAGE_ERROR,
+    }
+
+    def other_names(self, declaration):
+        """By name: a place beside the good records, and what to put there."""
+
+        files = self.record_files(declaration)
+        plan, task = declaration["plan_id"], declaration["public_task_id"]
+        plans, tasks = self.service.repository, self.service.task_repository
+        other_folder, = {plans.root, plans.operational_root} - {files["plan"].parent}
+
+        def copy(path):
+            path.write_bytes(files[
+                "plan" if path.parent == other_folder else "task"].read_bytes())
+
+        link, away = other_folder / f"{plan}.json", tasks.quarantine
+        return {
+            "the plan in both folders": (link, copy),
+            "a link to nowhere": (link, lambda path: path.symlink_to("gone.json")),
+            "a link to itself": (link, lambda path: path.symlink_to(link.name)),
+            "a copy of the task": (away / f"{plan}.{task}.7.corrupt", copy),
+            "a copy, another task": (away / f"{plan}.{OTHER_ID}.7.corrupt", copy),
+            "a copy, another plan": (away / f"{OTHER_ID}.{task}.7.corrupt", copy),
+            "a second task": (tasks.root / f"{plan}.{OTHER_ID}.json", copy),
+            "a second file, another plan": (
+                tasks.root / f"{OTHER_ID}.{task}.json", copy),
+        }
+
+    def assert_nothing_happened(self, declaration, before):
+        self.assertEqual([], self.asked)
+        self.assertEqual(before, (self.facts(declaration), self.rows()))
+        self.assertIsNone(before[0]["hold_release_authority"])
+        self.assertEqual([], self.reasons())
+        self.assertEqual([], self.actions())
+        self.assertEqual([], self.entries(DECIDED))
+        self.assertEqual([], self.entries(RELEASED))
+
+
+class ChangedRecordTests(_Changed):
+    async def test_a_record_that_is_not_the_declared_one(self):
+        declaration = await self.ready()
+        before = self.facts(declaration), self.rows()
+        for name, (path, text) in self.changes(declaration).items():
+            data = path.read_bytes()
+            with self.subTest(name):
+                path.write_text(text)
+                try:
+                    with self.assertRaises(audit.GovernanceError) as caught:
+                        await self.release(self.runtime, declaration)
+                    # The ordinary read of a plan already finds this change.
+                    self.assertEqual(
+                        ErrorCode.POLICY_SNAPSHOT_MISMATCH
+                        if name == "a changed plan"
+                        else ErrorCode.EXECUTION_TASK_INVALID_STATE,
+                        caught.exception.code)
+                    self.assert_nothing_happened(declaration, before)
+                finally:
+                    path.write_bytes(data)
+        answer = await self.release(self.runtime, declaration)
+        self.assertEqual(RELEASED, answer["status"])
+        self.assertEqual(1, len(self.asked))
+        self.assert_finished(declaration, audit.ADMIN)
+
+    async def test_a_plan_that_changes_after_the_ordinary_read(self):
+        declaration = await self.ready()
+        before = self.facts(declaration), self.rows()
+        path, text = self.changes(declaration)["a changed plan"]
+        data, load = path.read_bytes(), self.service._load_for_projection
+
+        def load_then_change(plan_id):
+            plan = load(plan_id)
+            path.write_text(text)
+            return plan
+
+        with patch.object(self.service, "_load_for_projection", load_then_change):
+            with self.assertRaises(audit.GovernanceError) as caught:
+                await self.release(self.runtime, declaration)
+        self.assertEqual(
+            ErrorCode.EXECUTION_TASK_INVALID_STATE, caught.exception.code)
+        self.assert_nothing_happened(declaration, before)
+        path.write_bytes(data)
+        answer = await self.release(self.runtime, declaration)
+        self.assertEqual(RELEASED, answer["status"])
+
+    async def test_a_record_that_cannot_be_read_at_the_comparison(self):
+        """Refused with the code of the store, not a bare server error."""
+
+        declaration = await self.ready()
+        before = self.facts(declaration), self.rows()
+        for store, error, code in (
+            (self.service.repository, ChangePlanStorageError,
+             ErrorCode.CHANGE_PLAN_STORAGE_ERROR),
+            (self.service.task_repository, ExecutionTaskStorageError,
+             ErrorCode.EXECUTION_TASK_STORAGE_ERROR),
+        ):
+            for how in ({"side_effect": error("synthetic")}, {"return_value": None}):
+                with self.subTest(code=code.value, how=list(how)), patch.object(
+                    store, "read_for_inspection", **how
+                ):
+                    with self.assertRaises(audit.GovernanceError) as caught:
+                        await self.release(self.runtime, declaration)
+                    self.assertEqual(code, caught.exception.code)
+                    self.assert_nothing_happened(declaration, before)
+
+    async def test_a_record_that_is_not_there_exactly_once(self):
+        declaration = await self.ready()
+        before = self.facts(declaration), self.rows()
+        for name, (path, put) in self.other_names(declaration).items():
+            with self.subTest(name):
+                put(path)
+                try:
+                    with self.assertRaises(audit.GovernanceError) as caught:
+                        await self.release(self.runtime, declaration)
+                    self.assertEqual(
+                        self.STORE_ALREADY_REFUSES.get(
+                            name, ErrorCode.EXECUTION_TASK_INVALID_STATE),
+                        caught.exception.code)
+                    self.assert_nothing_happened(declaration, before)
+                finally:
+                    path.unlink()
+        answer = await self.release(self.runtime, declaration)
+        self.assertEqual(RELEASED, answer["status"])
+        self.assertEqual(1, len(self.asked))
+        self.assert_finished(declaration, audit.ADMIN)
+
+    async def test_a_folder_that_cannot_be_listed(self):
+        """Only the look at the names fails: refused, no bare server error."""
+
+        declaration = await self.ready()
+        before = self.facts(declaration), self.rows()
+        plans, tasks = self.service.repository, self.service.task_repository
+        alone = self.runtime._stored_records_are_alone
+        for folder in (
+            plans.root, plans.operational_root, tasks.root, tasks.quarantine
+        ):
+            for how, number in (
+                (OPENING, errno.EIO), (MIDDLE, errno.EACCES), (GONE, errno.ENOENT)
+            ):
+                listing = FailedListing(folder, how, number=number)
+
+                def failing(*arguments):
+                    with patch("os.scandir", listing):
+                        return alone(*arguments)
+
+                with self.subTest(folder=folder.name, how=how), patch.object(
+                    self.runtime, "_stored_records_are_alone", failing
+                ):
+                    with self.assertRaises(audit.GovernanceError) as caught:
+                        await self.release(self.runtime, declaration)
+                    self.assertEqual(
+                        ErrorCode.EXECUTION_TASK_INVALID_STATE,
+                        caught.exception.code)
+                    self.assertTrue(listing.failed)
+                    self.assert_nothing_happened(declaration, before)
+        answer = await self.release(self.runtime, declaration)
+        self.assertEqual(RELEASED, answer["status"])
+
+    async def test_a_copy_of_the_plan_in_quarantine_does_not_matter(self):
+        declaration = await self.ready()
+        data = self.record_files(declaration)["plan"].read_bytes()
+        plans = self.service.repository
+        for folder in (plans.quarantine, plans.operational_quarantine):
+            (folder / f"{declaration['plan_id']}.7.corrupt").write_bytes(data)
+        answer = await self.release(self.runtime, declaration)
+        self.assertEqual(RELEASED, answer["status"])
+        self.assert_finished(declaration, audit.ADMIN)
+
+    async def test_keeping_the_hold_compares_nothing(self):
+        declaration = await self.ready()
+        path, text = self.changes(declaration)["the task of a changed plan"]
+        path.write_text(text)
+        state = self.facts(declaration)
+        answer = await self.runtime.reconcile_child(
+            child_id=declaration["child_id"], action="retain_hold",
+            record_generation=state["record_generation"],
+            prepared_hash=declaration["prepared_operation_hash"],
+            hold_generation_binding=",".join(
+                f"{item['key']}:{item['generation']}"
+                for item in state["selective_hold_tokens"]),
+            authorized_principal=pages.release.PRINCIPAL)
+        self.assertEqual("hold_retained", answer["status"])
+        self.assertTrue(self.rows())
+
+
+class DecidedReleasePageTests(_Changed):
     def panel(self):
         app = create_approval_application(
             pages._Shim(self.service), administrator_verifier=admin_verifier())
@@ -252,6 +520,75 @@ class DecidedReleasePageTests(_Decided):
                 self.assertNotIn(child_id, (await client.get("/f3")).text)
                 self.assertEqual(
                     404, (await client.get(f"/f3/{child_id}")).status_code)
+
+    async def test_a_record_changed_between_the_page_and_the_click(self):
+        for name in ("the task of a changed plan", "a changed plan"):
+            with self.subTest(name):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                declaration = await self.ready()
+                client, child_id = self.panel(), declaration["child_id"]
+                form = pages.forms(
+                    (await client.get(f"/f3/{child_id}")).text)[ACTION]
+                before = self.facts(declaration), self.rows()
+                path, text = self.changes(declaration)[name]
+                data = path.read_bytes()
+                path.write_text(text)
+                answer = await client.post(f"/f3/{child_id}/reconcile", data=form)
+                self.assertEqual(409, answer.status_code)
+                self.assertNotIn(RELEASED, answer.text)
+                self.assert_nothing_happened(declaration, before)
+                path.write_bytes(data)
+                form = pages.forms(
+                    (await client.get(f"/f3/{child_id}")).text)[ACTION]
+                answer = await client.post(f"/f3/{child_id}/reconcile", data=form)
+                self.assertEqual(200, answer.status_code)
+                self.assertIn(RELEASED, answer.text)
+                self.assert_finished(declaration, audit.ADMIN)
+
+    async def test_a_name_that_appears_between_the_page_and_the_click(self):
+        declaration = await self.ready()
+        client, child_id = self.panel(), declaration["child_id"]
+        before = self.facts(declaration), self.rows()
+        for name, (path, put) in self.other_names(declaration).items():
+            with self.subTest(name):
+                form = pages.forms(
+                    (await client.get(f"/f3/{child_id}")).text)[ACTION]
+                put(path)
+                try:
+                    answer = await client.post(
+                        f"/f3/{child_id}/reconcile", data=form)
+                finally:
+                    path.unlink()
+                self.assertEqual(409, answer.status_code)
+                self.assertNotIn(RELEASED, answer.text)
+                self.assert_nothing_happened(declaration, before)
+        form = pages.forms((await client.get(f"/f3/{child_id}")).text)[ACTION]
+        answer = await client.post(f"/f3/{child_id}/reconcile", data=form)
+        self.assertEqual(200, answer.status_code)
+        self.assertIn(RELEASED, answer.text)
+        self.assert_finished(declaration, audit.ADMIN)
+
+    async def test_the_page_after_a_lock_file_was_damaged(self):
+        """The answer is written although the list cannot be read."""
+
+        for name, damaged in DAMAGED.items():
+            with self.subTest(damage=name):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                declaration = await self.ready()
+                client, child_id = self.panel(), declaration["child_id"]
+                form = pages.forms(
+                    (await client.get(f"/f3/{child_id}")).text)[ACTION]
+                good = self.lock_file().read_bytes()
+                with DecidedReleaseTests.damaged_after_the_decision(self, damaged):
+                    answer = await client.post(
+                        f"/f3/{child_id}/reconcile", data=form)
+                self.assertEqual(200, answer.status_code)
+                self.assertIn("<h1>Lock release not finished</h1>", answer.text)
+                self.assertNotIn("invalid or stale", answer.text)
+                self.lock_file().write_bytes(good)
+                await self.finished(declaration)
 
     async def test_its_own_page_is_there_when_the_list_ends_before_it(self):
         declaration, client, _text = await self.pressed(stored.FAILURES[0])
