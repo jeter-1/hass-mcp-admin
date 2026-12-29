@@ -7,6 +7,7 @@ synthetic; nothing here talks to a Home Assistant.
 
 from __future__ import annotations
 
+import copy
 from datetime import datetime, timedelta
 import json
 import shutil
@@ -224,6 +225,54 @@ class ThreeStepTests(interrupted._Interrupted):
             self.created["plan_id"], self.created["plan_hash"])
         self.assertEqual("succeeded_verified", result["task_state"])
         self.assertEqual(3, len(self.sent()))
+
+    async def assert_both_damaged_and_no_lock_needed(self):
+        """Neither record can say that the change ended; its steps can."""
+
+        damaged = self.created["plan_id"]
+        for path in self.files():
+            path.write_text("{", encoding="utf-8")
+        try:
+            self.start_with_a_survey()
+        except ExecutionTaskStorageError as exc:
+            self.fail(f"the start refused: {exc}")
+        aside = self.runtime.locks.set_aside_locks()
+        self.assertEqual(
+            {damaged}, {step.plan_id for step in aside.steps.values()})
+        self.assertEqual((), aside.reservations)
+
+        await self.runtime.recover_once("startup")
+        before = len(self.sent())
+        self.created = await self.create_hvac_plan()
+        await self.approve(self.created)
+        result = await self.service.apply(
+            self.created["plan_id"], self.created["plan_hash"])
+        self.assertEqual("succeeded_verified", result["task_state"])
+        self.assertEqual(before + 3, len(self.sent()))
+
+    async def test_a_change_with_all_steps_done_needs_no_lock(self):
+        self.created = await self.create_hvac_plan()
+        await self.approve(self.created)
+        as_before = copy.deepcopy(self.gateway.configs)
+        await self.service.apply(
+            self.created["plan_id"], self.created["plan_hash"])
+        self.assertEqual(
+            ["succeeded_verified"] * 3,
+            [record.normalized_outcome for record in self.records()])
+        self.gateway.configs = as_before
+        await self.assert_both_damaged_and_no_lock_needed()
+
+    async def test_a_change_with_a_failed_step_needs_no_lock(self):
+        """Its later steps have no record and never will."""
+
+        await self.stopped_before(0)
+        await self.passes(
+            interrupted.ORDERS[0], 25 * 3600 * interrupted.SECOND)
+        first, *later = self.records()
+        self.assertTrue(first.terminal)
+        self.assertNotEqual("succeeded_verified", first.normalized_outcome)
+        self.assertEqual([None, None], later)
+        await self.assert_both_damaged_and_no_lock_needed()
 
     async def test_a_lock_without_a_row_belongs_to_the_step_that_is_open(self):
         """The first step that has not ended, not the last one of the change."""

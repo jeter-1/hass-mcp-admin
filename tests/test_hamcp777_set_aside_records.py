@@ -195,6 +195,20 @@ class RepeatedSurveyTests(StoreCase):
         with self.assertRaises(ChangePlanStorageError):
             plans.get(out)
 
+    def test_a_plan_that_came_back_is_listed_without_another_read(self):
+        """The index has it at once; no later change of the folder is needed."""
+
+        used, back = self.plan(), self.plan()
+        plans = ChangePlanRepository(self.root, set_aside=SetAsideRecords(
+            plan_ids=frozenset({back}), bad_plans=frozenset({back})
+        ))
+        self.assertFalse(plans.is_listed(back))
+        plans.replace_set_aside(SetAsideRecords())
+        self.assertTrue(plans.is_listed(back))
+        self.assertTrue(plans.is_listed(used))
+        self.assertEqual({used, back}, set(plans.navigation_plan_ids()))
+        self.assertFalse(plans._navigation_stale())
+
     def test_a_plan_that_is_newly_left_out_goes_without_a_second_scan(self):
         used, out = self.plan(), self.plan()
         plans = ChangePlanRepository(self.root)
@@ -389,6 +403,19 @@ class OtherIdentityTests(StoreCase):
             ExecutionTaskRepository(self.root)
         self.assertEqual(before, self.files())
 
+    def test_health_refuses_a_file_name_that_names_no_task(self):
+        """Its record is whole, but nobody can say whose file it is."""
+
+        tasks = ExecutionTaskRepository(self.root)
+        item = self.task(tasks)
+        self.task_file(item).rename(self.tasks_root / "note.json")
+        before = self.files()
+        with self.assertRaisesRegex(
+            ExecutionTaskStorageError, "path is not canonical"
+        ):
+            health(tasks)
+        self.assertEqual(before, self.files())
+
     def test_a_reader_that_only_looks_notes_it_and_moves_nothing(self):
         plan_id, plans = self.plan(), ChangePlanRepository(self.root)
         tasks = ExecutionTaskRepository(self.root)
@@ -486,6 +513,82 @@ class RememberedRecordTests(StoreCase):
             tasks.unusable_records(), ((item.plan_id, item.task_id),)
         )
 
+    def test_a_task_that_can_be_read_again_is_listed_again(self):
+        """Its file did not change, so only a new read can tell."""
+
+        tasks = ExecutionTaskRepository(self.root)
+        item, other = self.task(tasks), self.task(tasks)
+        real = storage_module._read_record_text
+
+        def listed():
+            return {task.task_id for task in tasks.indexed_tasks()}
+
+        def refuse(real):
+            def read(path, *args, **kwargs):
+                if path == self.task_file(item):
+                    raise OSError(errno.EIO, "synthetic")
+                return real(path, *args, **kwargs)
+            return read
+
+        with mock.patch.object(
+            Path, "read_text", refuse(Path.read_text)
+        ), mock.patch.object(
+            Path, "read_bytes", refuse(Path.read_bytes)
+        ), mock.patch.object(
+            storage_module, "_read_record_text", refuse(real)
+        ):
+            tasks.rebuild_navigation_index()
+            self.assertEqual({other.task_id}, listed())
+        self.assertEqual({item.task_id, other.task_id}, listed())
+
+    def test_a_task_file_that_was_replaced_is_listed_again(self):
+        """Written in place: the folder says nothing, only the file does."""
+
+        tasks = ExecutionTaskRepository(self.root)
+        item, other = self.task(tasks), self.task(tasks)
+        path = self.task_file(item)
+        good = path.read_bytes()
+        path.write_bytes(b"{broken")
+        with self.deny_move(path):
+            tasks.rebuild_navigation_index()
+            rebuilt = tasks.index_rebuild_count
+            self.assertEqual(
+                [other.task_id],
+                [task.task_id for task in tasks.indexed_tasks()])
+            self.assertEqual(rebuilt, tasks.index_rebuild_count)
+            path.write_bytes(good)
+            self.assertEqual(
+                {item.task_id, other.task_id},
+                {task.task_id for task in tasks.indexed_tasks()})
+
+    def test_a_file_that_comes_or_goes_during_a_save_is_seen(self):
+        """The save notes the folder's stamp after it; the names still tell."""
+
+        for change in ("comes", "goes"):
+            with self.subTest(file=change):
+                tasks = ExecutionTaskRepository(self.root)
+                kept, saved, coming = self.task(tasks), new_task(), new_task()
+
+                def meanwhile(point):
+                    if point != "after_task_replace":
+                        return
+                    if change == "comes":
+                        self.task_file(coming).write_bytes(
+                            canonical(coming.to_dict()))
+                    else:
+                        self.task_file(kept).unlink()
+
+                before = {row.task_id for row in tasks.select_listed()}
+                with mock.patch.object(tasks, "_inject", meanwhile):
+                    tasks.save(saved)
+                self.assertEqual(
+                    tasks._observed_directory_token, tasks._directory_token())
+                self.assertEqual(
+                    before | {saved.task_id, coming.task_id}
+                    if change == "comes"
+                    else before - {kept.task_id} | {saved.task_id},
+                    {row.task_id for row in tasks.select_listed()})
+
     def test_an_inspection_of_a_bad_record_does_not_note_it(self):
         """Only a reader that could change something notes a bad record."""
 
@@ -579,6 +682,55 @@ class QuarantineTests(StoreCase):
                 self.assertFalse(path.exists())
                 self.assertEqual(store.corruption_count, 1)
                 self.assertEqual(store.quarantine_outcomes["moved"], 1)
+
+    def test_reading_a_record_that_stays_again_changes_nothing(self):
+        """Else each read of it would make the next health start over."""
+
+        for store, path in self.stores():
+            with self.subTest(store=type(store).__name__):
+                path.write_bytes(b"{broken")
+                record = path.stem.rpartition(".")[2]
+
+                def counters():
+                    return (store.generation, store.quarantine_generation,
+                            store.index_invalidation_count)
+
+                def refused():
+                    with self.assertRaises(
+                        (ChangePlanStorageError, ExecutionTaskStorageError)):
+                        store.get(record)
+
+                with self.deny_move(path):
+                    refused()
+                    store.rebuild_navigation_index()
+                    before = counters()
+                    for _ in range(3):
+                        refused()
+                    self.assertEqual(before, counters())
+                self.assertEqual(b"{broken", path.read_bytes())
+
+    def test_health_moves_no_record_that_changed_after_its_read(self):
+        for store, path in self.stores():
+            with self.subTest(store=type(store).__name__):
+                good, real = path.read_bytes(), store._load
+                path.write_bytes(b"{broken")
+
+                def load(which, *args, **kwargs):
+                    try:
+                        return real(which, *args, **kwargs)
+                    finally:
+                        if which == path:
+                            path.write_bytes(good)
+
+                with mock.patch.object(store, "_load", load):
+                    with self.assertRaisesRegex(
+                        (ChangePlanStorageError, ExecutionTaskStorageError),
+                        "health_snapshot_superseded",
+                    ):
+                        health(store)
+                self.assertEqual(good, path.read_bytes())
+                self.assertEqual(0, store.quarantine_outcomes["moved"])
+                self.assertEqual(1, len(health(store)))
 
     def test_a_record_that_comes_back_damaged_counts_again(self):
         for store, path in self.stores():
