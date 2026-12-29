@@ -643,6 +643,39 @@ class UnreadFilesTests(records.StoreCase):
                 self.assertEqual(
                     {good, back}, {plan.plan_id for plan in plans.list()})
 
+    def test_a_plan_that_came_back_is_kept_when_neither_place_can_be_seen(self):
+        """A plan has two possible files. "Not found" for none of them."""
+
+        for number in PASSING:
+            with self.subTest(error=errno.errorcode[number]):
+                self.setUp()
+                good, back = self.plan(), self.plan()
+                plans = ChangePlanRepository(
+                    self.root, set_aside=records.SetAsideRecords(
+                        plan_ids=frozenset({back}),
+                        bad_plans=frozenset({back})))
+                self.assertEqual((good,), plans.navigation_plan_ids(limit=10))
+                rebuilds = plans.index_rebuild_count
+                error = OSError(number, "made up")
+                other = plans.operational_root / f"{back}.json"
+                with (
+                    out_of_reach(other, error),
+                    out_of_reach(self.plan_file(back), error),
+                ):
+                    plans.replace_set_aside(records.SetAsideRecords())
+                    # Not "gone": it counts as one that may be open.
+                    self.assertEqual((back,), plans.active_plan_ids())
+                    self.assertEqual(rebuilds + 1, plans.index_rebuild_count)
+                    self.assertEqual(
+                        (good,), plans.navigation_plan_ids(limit=10))
+                    with self.assertRaises((OSError, ChangePlanStorageError)):
+                        plans.get(back)
+                    self.assertEqual(good, plans.get(good).plan_id)
+                # Readable again: found without a restart.
+                self.assertEqual(
+                    {good, back}, set(plans.navigation_plan_ids(limit=10)))
+                self.assertEqual(back, plans.get(back).plan_id)
+
     def test_the_start_goes_on(self):
         bad = self.plan()
         plans = self.start_without(bad)
