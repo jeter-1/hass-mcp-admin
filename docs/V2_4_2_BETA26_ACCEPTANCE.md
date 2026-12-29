@@ -53,7 +53,7 @@ purpose needs, after its file list has been checked (D171b).
 | H3 | HAMCP-652 (part), HAMCP-898, HAMCP-897 (rest), HAMCP-826, HAMCP-559, HAMCP-470 | Delete the ha-mcp transport and its providers | landed (#837) |
 | H4 | HAMCP-652 (rest), HAMCP-465, HAMCP-467, HAMCP-468, HAMCP-899 | Delete the ha-mcp policy, registry, options and CI lanes | landed (#838) |
 | F1a | HAMCP-879 | A start with a damaged stored record | landed (#830) |
-| F1b | HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833 | Other changes go on beside a damaged one | planned; not landed |
+| F1b | HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833, HAMCP-913 | Other changes go on beside a damaged one | landed (#839) |
 | F2a | HAMCP-878, HAMCP-880, HAMCP-892 | Locks that cannot be cleared | landed (#833) |
 | F2b | Record page | Page for damaged and set-aside records | planned; not landed |
 | F3 | HAMCP-882, HAMCP-883, HAMCP-911, HAMCP-912 | Crash and missing-record outcomes; a change with several steps after a restart | landed (#836) |
@@ -176,7 +176,16 @@ The rest of ha-mcp (unit H4):
 - `list_capabilities`: `call_service` and `reload_domain` have `provider: null` and
   `routing: "unavailable"`.
 
-**Open:** the reads for F1b and F2b follow when those units land.
+One damaged record (unit F1b):
+
+- `get_server_health` with `detail="compact"`: `governance.status` is not `degraded`, and
+  `damaged_records`, `damaged_record_count` and `damaged_records_next_step` are
+  absent. If they are there, stop and record it; do not delete or change a file.
+- `list_change_plans` shows no row for a plan that could not be read.
+- Nothing is damaged on purpose on the live system. The proof for a damaged record is
+  offline (#839).
+
+**Open:** the reads for F2b follow when that unit lands.
 
 ### 4.3 Live steps, with ha-mcp still installed
 

@@ -234,27 +234,61 @@ of each one.
 
 ### Damaged stored records (unit F1a: HAMCP-879)
 
-- **The server starts anyway.** Before, one damaged plan or task record could stop
-  the add-on from starting. Now it starts with governed changes and new direct
-  control writes off. Reads work.
-- **Health names the damage** (up to ten records) and the next step.
+- **The server starts anyway.** Before, one damaged stored record could stop the
+  add-on from starting. Now it starts, and reads work.
+- **One damaged plan or task** usually blocks only its own change; see the next item.
+  Governed changes and new direct control writes are all off only when the server
+  cannot prove which locks the damaged change needs, for example when a list of steps
+  (manifest), a step record or the lock store is damaged, or when a record folder
+  cannot be listed. The rest of this item is about that state.
+- **Health names the damage** (up to ten records) and the next step. When a folder
+  cannot be listed, it says that records may be missing from its list.
 - **What to do.** Restart the add-on once. If the state stays, restore the whole
   add-on backup from before the damage, not one file. The rule for restoring is
   under [Before you upgrade](#before-you-upgrade).
 - **Never delete a stored record or its quarantine copy.** The server can then
   open as if nothing were missing.
 - **While this state lasts,** old records are not cleaned up, and notifications of a
-  watched automation trace are not sent. A storage error that has already passed
-  also leaves changes off until the next restart.
+  watched automation trace are not sent. A storage error at the start that has
+  already passed also leaves changes off until the next restart.
 - **After a restore,** a change that was sent more than 24 hours ago and never
   confirmed ends in a manual check. Its locks are released and nothing is sent
   again.
 
-### Other changes go on beside a damaged one (unit F1b: HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833)
+### Other changes go on beside a damaged one (unit F1b: HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833, HAMCP-913)
 
-**Open: waits for F1b.** Until then one damaged record turns governed changes off
-for everything. A record that is damaged while the server runs has its own limit,
-which the owner accepted (D217b), under [Recovery and stored records](#recovery-and-stored-records).
+- **Only the damaged change is set aside.** This happens at the start, when the plan
+  or the task of one change cannot be used and the other records prove which locks it
+  needs. The change is never sent, continued or approved again. Reading its plan or
+  its task is refused. All other changes go on.
+- **What counts as damaged:** a file that cannot be read, a file that holds the
+  record of another change, and a record of which only a quarantine copy is left. (A
+  copy of a plan that can be read again is put back first.) A task with a quarantine
+  copy is not used either, even when its live file is good. An unfinished plan that
+  holds the access secret or the Home Assistant token counts too.
+- **Its locks stay reserved.** A new change or a direct control that needs one of them
+  is refused. The refusal of a change names the damaged change and the way back.
+- **When the locks end.** For a backup, a reload, an add-on restart and a Home Assistant
+  restart they end 24 hours after the send, or later when the time to check the
+  result or the claim of the step runs longer. When the result was already stored,
+  they end within minutes. Both hold only while the stored locks are exactly the ones
+  that the step recorded. For every other change, for every undo and for a step that
+  was never sent, they stay until the backup is restored.
+- **Health shows it.** `governance.status` is `degraded`, `damaged_records` names up to
+  ten records, `damaged_record_count` counts them all, and
+  `damaged_records_next_step` says what to do. The plan list shows a damaged plan as a
+  failure and says `partial: true`.
+- **The way back** is the whole add-on backup from before the damage. One file put back
+  does not help. Never delete a stored record or its quarantine copy. The rule for
+  restoring is under [Before you upgrade](#before-you-upgrade).
+- **One bad file no longer fails the whole answer** of health or of the plan list
+  (HAMCP-829, HAMCP-830).
+- **A file that holds the record of another change** is refused and stays where it is
+  (HAMCP-833). A damaged file never replaces an older quarantine copy.
+- **An interrupted set-up of a change** is finished at the next change or the next
+  start, before anything else is set up (HAMCP-913).
+- **A record that is damaged while the server runs** has its own limit, which the owner
+  accepted (D217b), under [Recovery and stored records](#recovery-and-stored-records).
 
 ### Locks that outlive their plan (unit F2a: HAMCP-878, HAMCP-880, HAMCP-892)
 
@@ -382,7 +416,7 @@ accepts.
 - **A stop in the middle of a change** has its own limits (HAMCP-934, HAMCP-932 and
   HAMCP-935), under
   [Changes with several steps after a restart](#changes-with-several-steps-after-a-restart-unit-f3-hamcp-882-hamcp-883-hamcp-911-hamcp-912).
-- **Open: waits for F1b. A stored record that goes bad while the server runs (HAMCP-937).**
+- **A stored record that goes bad while the server runs (HAMCP-937).**
   There are two cases. The owner accepted the second one as a known limit of this
   release (D217b); a fix is considered for a later release.
   - **The disk cannot read the file.** While the disk cannot read a stored plan, health answers and names that plan. If its change has not ended, new plans are usually refused. If its change has started and has not ended, other approved changes are refused too, from the next recovery check on (about every 30 seconds). Once the file can be read, both end without a restart: usually after the next recovery check, at the latest after about five minutes. Health names the plan as damaged until the next start.
@@ -407,12 +441,36 @@ accepts.
   version does not start then, or it starts and can write into another plan's
   record. Restore the whole add-on backup, even if this version later shows no
   fault.
-- **When a damaged plan cannot be moved to quarantine, its file is deleted**, as
-  before. Then no copy is left, and its old task record may go too.
+- **Three rare states** need the whole add-on backup from before the damage. Nothing
+  is sent in any of them.
+  - **A damaged task whose plan file is gone too.** While the server runs, health
+    names the task. After the next start all governed changes and new direct control
+    writes are off.
+  - **A change with several steps that stopped after its approval and before its first
+    step took a lock, and whose plan is then damaged.** After the next start all
+    governed changes and new direct control writes are off.
+  - **An approval that runs out while the task of its change is damaged.** The change
+    stays set aside, and its locks stay reserved, also after restarts. A new change to
+    the same target ends with `failed_pre_dispatch` and `lock_conflict`. Changes that
+    need none of its locks work.
+- **A set-aside change and a disk error together can stop all changes (HAMCP-943).**
+  When a new change is refused because another one holds its lock, and a second
+  reading of the lock file then fails, further changes are refused until the add-on is
+  restarted.
+- **Applying a finished change again when its task is damaged (HAMCP-939)** answers
+  `internal_server_error` without a reason. Nothing is sent.
+- **A Home Assistant restart can go ahead** beside the damaged plan of a finished change
+  when the damage came while the server ran.
+- **One page of the plan list can miss rows** when the server first meets a damaged plan
+  on that page. The page says `partial: true`, and the next page has the rows.
+- **A plan from before the credential fix of an older version (HAMCP-542) is still
+  removed at the start,** and one of these that is damaged is deleted when it cannot be
+  moved to quarantine. Any other damaged file that cannot be moved stays where it is.
 - **The list of finished changes has an end (HAMCP-919).** Finished lists of steps
   are never removed. At 1,024 the server refuses new governed changes.
-- **A stored plan with a configured secret inside** can still keep governance from
-  opening, as before. Health may not name that plan, because its file can be read.
+- **An unfinished plan with the access secret or the Home Assistant token inside** is
+  set aside at the start. When its locks cannot be proven, all governed changes stay
+  off, and health may not name that plan, because its file can be read.
 
 ### Add-on restart
 
@@ -576,4 +634,10 @@ after a restore.
 downgrade", has the steps and what an older version does with a restart that was
 planned here.
 
-**Open: waits for F1b.** What a set-aside record is and how to see one.
+A set-aside record is the plan or the task of a change that the server no longer uses
+because it is damaged; see
+[Other changes go on beside a damaged one](#other-changes-go-on-beside-a-damaged-one-unit-f1b-hamcp-777-hamcp-829-hamcp-830-hamcp-833-hamcp-913).
+Health names it in `governance.damaged_records`, and `status` in
+`downgrade_inventory` then stays `pending`, also when its change finished long ago.
+After a start with governed changes off it is `not_checked`. If a damaged record was
+found at any time, or if you are not sure, use the backup.

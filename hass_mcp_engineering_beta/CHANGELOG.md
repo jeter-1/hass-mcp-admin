@@ -75,9 +75,19 @@ this entry with its Evidence, release CI, catalog and rollback.
   `plan_contains_text_like_a_redaction_marker`. Stored records keep the earlier
   verdict and are hidden on the way out. `config_hash` of an automation, script or
   scene is `redacted` whenever its reply hides text.
-- A stored plan or task record that cannot be read no longer stops the start. The
-  server opens with governed changes and new direct control writes off, and health
-  names the record and the next step (HAMCP-879).
+- A stored record that cannot be read no longer stops the start (HAMCP-879). One
+  damaged plan or task sets only its own change aside: it is never sent again and
+  keeps its locks, and other changes go on (HAMCP-777). When its locks cannot be
+  proven, the server opens with governed changes and new direct control writes off.
+  In both cases health names the record and the next step.
+- One damaged record no longer fails the whole answer of health or of the plan list;
+  health is `degraded` and adds `damaged_records`, `damaged_record_count` and
+  `damaged_records_next_step` (HAMCP-829, HAMCP-830). A file that holds the record of
+  another change is refused (HAMCP-833). An interrupted set-up of a change is finished
+  at the next change or start (HAMCP-913).
+- Known limit, accepted by the owner (D217b): when a stored plan is damaged while the
+  server runs, no further change is made until the add-on is restarted once
+  (HAMCP-937). The release notes have the details.
 - A plan and its task are no longer removed after 90 days while a lock, a hold, an
   unfinished step or an owed audit entry needs them (HAMCP-878, HAMCP-892). A
   backup, reload or restart that stopped before it was sent gives its lock back
@@ -105,7 +115,7 @@ this entry with its Evidence, release CI, catalog and rollback.
   next start, with the audit event `f3_plan_result_corrected` (HAMCP-883). The locks of
   a step whose record disappears during a send stay (HAMCP-882). A step that is refused
   because its approval or plan has ended says so (HAMCP-912).
-- Open until their units land: HAMCP-777, HAMCP-829, HAMCP-830 and HAMCP-833 (F1b); the record page (F2b).
+- Open until its unit lands: the record page (F2b).
 
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 
