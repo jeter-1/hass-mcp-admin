@@ -134,6 +134,35 @@ def _copy_beside_the_live_file(path, _root):
     shutil.copy(path, quarantine / f"{path.stem}.1700000000.corrupt")
 
 
+class LostRecordTests(OneDamagedRecordTests):
+    """A sent change of which the plan, the task or both are cleanly gone."""
+
+    test_a_sent_change = test_a_finished_change = None
+
+    async def test_health_names_what_is_gone(self):
+        locks = self.lock_rows()
+        self.assertTrue(locks)
+        for gone, state in (
+            (("plan",), "plan_missing"),
+            (("task",), "task_missing"),
+            (("plan", "task"), "plan_and_task_missing"),
+        ):
+            with self.subTest(gone=gone):
+                self.restore()
+                for path in [self.path_of("sent", which) for which in gone]:
+                    path.unlink()
+                await self.served(self.open_probe)
+                self.assertEqual("degraded", self.summary["status"])
+                self.assertEqual(
+                    [{"kind": "change_plan", "id": self.sent_plan,
+                      "state": state}],
+                    self.summary["damaged_records"])
+                self.assertEqual(locks, self.lock_rows())
+                self.assertEqual([], [
+                    item for item in self.ha_requests
+                    if not item.startswith("GET ")])
+
+
 class FinishedJournalTests(starts._Served):
     """HAMCP-913: the manifest was stored, but its journal was not removed.
 

@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -30,6 +31,9 @@ from ha_mcp_engineering.governance.service import (  # noqa: E402
 )
 from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
     ExecutionTaskStorageError,
+)
+from ha_mcp_engineering.handoff.provider import (  # noqa: E402
+    EngineeringHandoffProvider,
 )
 
 PLAN_ERROR = ErrorCode.CHANGE_PLAN_STORAGE_ERROR.value
@@ -264,6 +268,12 @@ class SecretKnownLaterTests(_BadRecord):
 
     SECRET = "local_test_addon"
 
+    @staticmethod
+    def handoff(service):
+        return EngineeringHandoffProvider(
+            governance=SimpleNamespace(require=lambda: service),
+            incident=None, dependency_index=None, rest_client=None, health=None)
+
     async def test_it_is_one_row_without_its_text(self):
         await self.make()
         self.lifecycle.mode = "ok"
@@ -303,6 +313,17 @@ class SecretKnownLaterTests(_BadRecord):
                         [self.plan_id],
                         [item["plan_id"] for item in found[2]["plans"]])
                     self.assertIs(True, found[2]["partial"])
+                # Not a failed projection: the handoff summary reads this plan
+                # itself and says that it is withheld.
+                self.assertEqual(
+                    {"current": True, "failure_plan_ids": frozenset()},
+                    service.projection_index_status())
+                self.assertEqual((plan["plan_id"],), service.unsafe_plan_ids())
+                (_, coverage, read_ids) = self.handoff(service)._governance_read(
+                    {"change_plan_ids": [plan["plan_id"]]})
+                self.assertEqual(
+                    ["withheld_unsafe_record"], coverage.coverage_limitations)
+                self.assertEqual({plan["plan_id"]}, read_ids)
                 downgrade = (await service.f3_runtime.async_health())[
                     "downgrade_inventory"]
                 # The open change, and the plan that cannot be used.
