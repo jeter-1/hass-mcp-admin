@@ -35,6 +35,7 @@ from ha_mcp_engineering.governance.storage import (  # noqa: E402
     SetAsideRecords,
     move_to_quarantine,
 )
+from ha_mcp_engineering.governance.task_models import ExecutionTask  # noqa: E402
 from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
     ExecutionTaskRepository,
     ExecutionTaskStorageError,
@@ -255,6 +256,21 @@ class SetAsideTaskTests(StoreCase):
             self.tasks.get(self.used.task_id).task_id, self.used.task_id
         )
 
+    def test_its_id_alone_is_refused_when_its_file_is_gone(self):
+        """No file is left that would lead from the task to its plan."""
+
+        self.task_file(self.out).unlink()
+        for name, use in {
+            "get": self.tasks.get,
+            "inspect": self.tasks.read_for_inspection,
+        }.items():
+            with self.subTest(use=name):
+                with self.assertRaisesRegex(
+                    ExecutionTaskStorageError, "set aside"
+                ):
+                    use(self.out.task_id)
+                self.assertIsNone(use(uuid.uuid4().hex))
+
     def test_a_task_the_survey_knows_only_by_its_plan(self):
         # The task file is whole and only the plan is damaged.
         tasks = ExecutionTaskRepository(self.root, set_aside=SetAsideRecords(
@@ -315,6 +331,63 @@ class OtherIdentityTests(StoreCase):
                 self.assertIn(
                     (named.plan_id, named.task_id), tasks.unusable_records()
                 )
+
+    def test_two_tasks_that_share_one_thing_only(self):
+        """Each of the three is owned once; one that is shared is enough."""
+
+        for shared in ("nothing", "task_id", "plan_id", "idempotency_key"):
+            with self.subTest(shared=shared):
+                self.root = self.root / shared
+                self.root.mkdir()
+                tasks = ExecutionTaskRepository(self.root)
+                first, second = self.task(tasks), self.task(tasks)
+                path = self.task_file(second)
+                if shared != "nothing":
+                    raw = path.read_text(encoding="utf-8").replace(
+                        getattr(second, shared), getattr(first, shared)
+                    )
+                    path.unlink()
+                    second = ExecutionTask.from_dict(json.loads(raw))
+                    self.assertFalse(self.task_file(second).exists())
+                    self.task_file(second).write_text(raw, encoding="utf-8")
+                self.assertEqual(
+                    [] if shared == "nothing" else [shared],
+                    [
+                        name for name in ("task_id", "plan_id", "idempotency_key")
+                        if getattr(first, name) == getattr(second, name)
+                    ],
+                )
+                before = self.files()
+                self.assertEqual(2, len(before))
+                if shared == "nothing":
+                    store = ExecutionTaskRepository(self.root)
+                    self.assertEqual(
+                        2, store.rebuild_navigation_index()["indexed_records"]
+                    )
+                    continue
+                with self.assertRaisesRegex(
+                    ExecutionTaskStorageError, "ownership is ambiguous"
+                ):
+                    ExecutionTaskRepository(self.root)
+                self.assertEqual(before, self.files())
+
+    def test_a_copy_under_a_name_that_names_no_task(self):
+        """Only a copy whose name names a task is passed over."""
+
+        tasks = ExecutionTaskRepository(self.root)
+        item, named = self.task(tasks), self.task(tasks)
+        raw = self.task_file(item).read_bytes()
+        self.task_file(named).write_bytes(raw)
+        store = ExecutionTaskRepository(self.root)
+        self.assertEqual(1, store.rebuild_navigation_index()["indexed_records"])
+        self.task_file(named).unlink()
+        (self.tasks_root / "copy.json").write_bytes(raw)
+        before = self.files()
+        with self.assertRaisesRegex(
+            ExecutionTaskStorageError, "ownership is ambiguous"
+        ):
+            ExecutionTaskRepository(self.root)
+        self.assertEqual(before, self.files())
 
     def test_a_reader_that_only_looks_notes_it_and_moves_nothing(self):
         plan_id, plans = self.plan(), ChangePlanRepository(self.root)

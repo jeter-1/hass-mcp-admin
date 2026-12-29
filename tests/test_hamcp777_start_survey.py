@@ -33,6 +33,11 @@ from ha_mcp_engineering.governance.storage import (  # noqa: E402
     NOTHING_SET_ASIDE,
     OPERATIONAL_NAMESPACE,
 )
+from ha_mcp_engineering.governance.task_models import (  # noqa: E402
+    TERMINAL_TASK_STATES,
+    ExecutionTask,
+    ExecutionTaskState,
+)
 from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
     ExecutionTaskRepository,
     ExecutionTaskStorageError,
@@ -172,6 +177,40 @@ class NamedChangeTests(SurveyCase):
                 self.assertIsNone(change.task)
                 self.assertEqual(self.bad.plan_id, change.plan.plan_id)
                 self.assertEqual(self.bad.task_id, change.task_id)
+
+    def test_the_task_file_holds_the_whole_task_of_another_change(self):
+        """It is a good record, but it says nothing about this change."""
+
+        ended = self.change()
+        ended.append_event(
+            "cancelled", ended.updated_at,
+            new_state=ExecutionTaskState.CANCELLED_PRE_DISPATCH,
+        )
+        self.repository.save(ended)
+        plan = self.plan_file(self.bad.plan_id)
+        good = plan.read_bytes()
+        for other, terminal in ((self.good, False), (ended, True)):
+            raw = self.task_file(other).read_bytes()
+            self.assertEqual(
+                terminal,
+                ExecutionTask.from_dict(json.loads(raw)).state
+                in TERMINAL_TASK_STATES,
+            )
+            for plan_too in (False, True):
+                with self.subTest(other_ended=terminal, plan_too=plan_too):
+                    self.task_file(self.bad).write_bytes(raw)
+                    plan.write_bytes(b"{" if plan_too else good)
+                    survey = self.survey()
+                    self.assertEqual({self.bad.plan_id}, set(survey.changes))
+                    self.assertEqual({self.bad.task_id}, survey.records.bad_tasks)
+                    change = survey.changes[self.bad.plan_id]
+                    self.assertEqual(
+                        (plan_too, True), (change.plan_bad, change.task_bad)
+                    )
+                    self.assertIsNone(change.task)
+                    self.assertEqual(self.bad.task_id, change.task_id)
+                    if plan_too:
+                        self.assertFalse(change.readable_half_ended)
 
     def test_both_records_are_damaged(self):
         self.plan_file(self.bad.plan_id).write_text("{", encoding="utf-8")
