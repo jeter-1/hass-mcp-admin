@@ -30,7 +30,10 @@ from ha_mcp_engineering.f3.operational_adapter import (
     OperationalAdministrationAdapter,
 )
 from ha_mcp_engineering.f3_runtime import runtime as runtime_module
-from ha_mcp_engineering.f3_runtime.repository import ChildExecutionRepository
+from ha_mcp_engineering.f3_runtime.repository import (
+    ChildExecutionRepository,
+    ExecutionRecordCorrupt,
+)
 from ha_mcp_engineering.f3_runtime.runtime import (
     F3RuntimeIntegration,
     RuntimeLockStore,
@@ -990,6 +993,36 @@ class CoreRestartTests(_Lifecycle):
                         sorted(row.key for row in
                                service.f3_runtime.locks.expired_records(
                                    now=self.ended_at + timedelta(minutes=30))))
+
+    async def test_a_file_that_an_ended_step_no_longer_needs_stops_no_check(self):
+        """Its rows are gone, so its file is not read again to end it."""
+
+        await self.make_ended("succeeded_verified")
+        self.source = self.damaged_copy(None)
+        service = self.start(self.source)
+        for minutes in (0, 20, 40):
+            await self.sweep(service, self.ended_at + timedelta(minutes=minutes))
+        self.assertEqual([], self.rows(service))
+
+        service = self.start(self.damaged_copy("plan"))
+        runtime = service.f3_runtime
+        aside = runtime.locks.set_aside_locks()
+        self.assertTrue(aside.steps[self.child_id].ends_after_send)
+        self.assertEqual(frozenset(), aside.proven_owners)
+        self.assertTrue(self.step(service).terminal)
+
+        _corrupt(runtime.children._path(self.child_id), None)
+        with self.assertRaises(ExecutionRecordCorrupt):
+            self.step(service)
+        with patch.object(
+                runtime, "_end_timed_set_aside_steps",
+                wraps=runtime._end_timed_set_aside_steps) as ending:
+            for hours in (1, 25, 30):
+                await self.sweep(service, self.sent_at + timedelta(hours=hours))
+        self.assertEqual(3, ending.call_count)
+        self.assertEqual([], self.rows(service))
+        self.assertEqual(self.sent, self.sends())
+        self.assertTrue(runtime.readiness_state()["execution_ready"])
 
     def create(self, service):
         return service.create_home_assistant_restart_plan()

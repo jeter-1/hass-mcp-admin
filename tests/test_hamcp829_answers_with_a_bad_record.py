@@ -343,6 +343,8 @@ class OneBadRecordTests(_BadRecord):
         self.assertEqual(1, health["execution_tasks"]["record_count"])
         self.assertEqual(
             1, health["execution_tasks"]["storage"]["corruption_count"])
+        self.assertEqual(0, health["execution_tasks"]["nonterminal_tasks"])
+        self.assertEqual(1, health["execution_tasks"]["tasks_created"])
 
 
 class SecretKnownLaterTests(_BadRecord):
