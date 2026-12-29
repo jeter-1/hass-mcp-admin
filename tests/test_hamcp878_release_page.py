@@ -22,7 +22,6 @@ from tests.test_hamcp937_passing_read_error import out_of_reach
 
 from ha_mcp_engineering.approval_web import (
     _HOLD_REFUSALS, create_approval_application)
-from ha_mcp_engineering.f3.locks import LockStorageError
 from ha_mcp_engineering.f3_runtime import runtime as runtime_module
 
 ACTION = "release_hold_without_plan"
@@ -221,7 +220,7 @@ class ReleasePageTests(_Panel, release._Script):
 
                 def fails(stage):
                     if stage == "after_state_replace":
-                        raise LockStorageError("synthetic")
+                        raise release.LockStorageError("synthetic")
 
                 with patch.object(self.f3.locks, "_fault_hook", fails):
                     answer = await self.send(client, child_id, found[ACTION])
