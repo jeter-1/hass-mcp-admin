@@ -470,17 +470,20 @@ accepts.
 - **A lock whose plan is already gone cannot be released by an administrator**
   (HAMCP-878). Some of these locks end by themselves, for example that of a backup, a
   reload or a restart 24 hours after a send that was never confirmed. Every other one
-  stays. The way back is the whole add-on backup from before the loss. The release of
-  such a lock is planned for 2.22.0. Never delete a stored record to get rid of a lock.
-- **Some rare damage still stops the start:** the record of a direct control (fan, power,
-  helper value, device configuration) with a bad encoding or nested too deep, and a list
-  of steps (manifest) that is valid JSON but not an object. The way back is the whole
-  add-on backup from before the damage.
+  stays. The way back is the whole add-on backup from before the loss, by the rule under
+  [Before you upgrade](#before-you-upgrade). The release of such a lock is planned for
+  2.22.0. Never delete a stored record to get rid of a lock.
+- **Some rare damage still stops the start, as in 2.4.2-beta.25:** the record of a direct
+  control (fan, power, helper value, device configuration) with a bad encoding or nested
+  too deep, and a list of steps (manifest) that is valid JSON but not an object. The way
+  back is the whole add-on backup from before the damage, by the rule under
+  [Before you upgrade](#before-you-upgrade).
 - **Open: waits for F2b (#840).** These limits come with that unit:
   - **The page of one stored record** can still say that no such record exists when the
     folder of the records cannot be listed (HAMCP-920).
   - **A press on the page of a held change (`/f3/<step>`)** whose step record or lock file
-    has a bad encoding gives a bare server error (500). It does not say what was done.
+    is damaged or cannot be read gives a bare server error (500). It does not say what
+    was done.
   - **The release page of a direct control** answers 409 instead of 400 when the lock file
     has a bad encoding.
   - **Checking an earlier configuration change again** (`reverify_configuration_task`)
