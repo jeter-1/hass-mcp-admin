@@ -26,7 +26,7 @@ from tests import test_hamcp797_missing_plan_passes as passes
 from tests import test_hamcp797_missing_plan_undo as undo
 from tests import test_hamcp797_timed_hold_each_operation as timed
 from tests import test_hamcp797_unpromoted_hold as unpromoted
-from tests.test_hamcp937_passing_read_error import out_of_reach
+from tests.test_hamcp937_passing_read_error import out_of_reach, unreadable
 
 from ha_mcp_engineering.errors import GovernanceError
 from ha_mcp_engineering.f3.locks import (
@@ -1148,7 +1148,7 @@ class OldResultTests(FailureTests):
     async def test_a_change_in_doubt_owes_nothing(self):
         await self.as_after_released(self.in_doubt, self.RETRIES)
 
-    async def cleanup_mark_on_a_hold(self):
+    async def cleanup_mark_on_a_hold(self, gone="plan"):
         """The one way to it: two stops of the process, and "read again"."""
 
         task_id = await self._dispatch_helper_observing(failed_reads=50)
@@ -1168,7 +1168,10 @@ class OldResultTests(FailureTests):
                 record_generation=state["record_generation"],
                 prepared_hash=declaration["prepared_operation_hash"],
                 hold_generation_binding="", authorized_principal=PRINCIPAL)
-        self.plan_path(parent.plan_id).unlink()
+        if gone == "plan":
+            self.plan_path(parent.plan_id).unlink()
+        else:
+            self.task_path(task_id).unlink()
         self._compose()
         self.clock[0] += timedelta(hours=24)
         self.assertEqual(self.CLEANUP, self.result(child_id))
@@ -1202,6 +1205,96 @@ class OldResultTests(FailureTests):
                 self.assertNotEqual(self.CLEANUP, self.result(child_id))
                 self.assertEqual([], self.f3.reconciliation_page()["items"])
                 self.assertEqual(sent, self.traffic())
+
+    # The next full pass writes the step's last audit entry as well.
+    OWED = {"audit_tail_undelivered": 1, "parent_cleanup_pending": 1}
+
+    async def released_without_its_task(self, first, **options):
+        """The plan is there and can be read; only the task is gone."""
+
+        child_id = await self.cleanup_mark_on_a_hold(gone="task")
+        self.assertEqual(["task"], self.offer(child_id)["missing_records"])
+        _child, status, hold = await self.fails(
+            first, child_id=child_id, **options)
+        self.assertEqual("gone_unconfirmed", status)
+        self.assertEqual(self.CLEANUP, self.result(child_id))
+        self.assertEqual({}, dict(self.f3._readiness_faults))
+        return child_id, hold
+
+    async def assert_the_cleanup_ended(self, child_id):
+        self.assert_released(child_id)
+        self.assertNotEqual(self.CLEANUP, self.result(child_id))
+        seen = await self.seen(child_id)
+        self.assertEqual(({}, []), (seen["pending"], seen["listed"]))
+
+    async def test_without_its_task_the_next_pass_ends_the_cleanup(self):
+        child_id, _hold = await self.released_without_its_task(
+            "after_state_replace")
+        sent = self.traffic()
+        seen = await self.seen(child_id)
+        self.assertEqual(self.OWED, seen["pending"])
+        self.assertEqual([], seen["rows"])
+        await self.recover()
+        await self.assert_the_cleanup_ended(child_id)
+        await self.restart()
+        await self.assert_the_cleanup_ended(child_id)
+        self.assertEqual(sent, self.traffic())
+
+    async def test_without_its_task_the_cleanup_waits_for_the_plan(self):
+        """A pass that cannot read the plan, or cannot even look at it."""
+
+        for broken in (unreadable, out_of_reach):
+            with self.subTest(plan=broken.__name__):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                child_id, _hold = await self.released_without_its_task(
+                    "after_state_replace")
+                plan = self.plan_path(
+                    self.f3.children.declaration(child_id)["plan_id"])
+                locks = Path(self.f3.locks.state_path)
+                sent, stored = self.traffic(), locks.read_bytes()
+                with broken(plan, OSError(errno.EIO, "made up")):
+                    try:
+                        await self.recover()
+                    except OSError:
+                        # The look stops the whole pass; the next one is due.
+                        self.assertIs(out_of_reach, broken)
+                    self.assertEqual(self.CLEANUP, self.result(child_id))
+                    self.assertEqual(
+                        [] if broken is unreadable else ["recovery_pass"],
+                        self.f3.readiness_state()["faults"])
+                self.assertEqual(stored, locks.read_bytes())
+                self.assertEqual(sent, self.traffic())
+                seen = await self.seen(child_id)
+                self.assertEqual(
+                    {"parent_cleanup_pending": 1}
+                    if broken is unreadable else self.OWED, seen["pending"])
+                self.clock[0] += timedelta(seconds=300)
+                await self.recover()
+                await self.assert_the_cleanup_ended(child_id)
+                self.assertTrue(self.f3.readiness_state()["execution_ready"])
+                self.assertEqual(sent, self.traffic())
+
+    async def test_without_its_task_no_pass_releases_the_old_rows(self):
+        child_id, hold = await self.released_without_its_task(
+            "the folder is not synced", power_cut=True)
+        await self.restart()
+        self.assertEqual(hold, self.own_rows(child_id))
+        self.assertTrue(self.offer(child_id)["offered"])
+        sent = self.traffic()
+        for wait in (0, 300, 24 * 3600, 7 * 24 * 3600):
+            for again in (self.recover, self.restart):
+                with self.subTest(wait=wait, again=again.__name__):
+                    self.clock[0] += timedelta(seconds=wait)
+                    await again()
+                    self.assertEqual(hold, self.own_rows(child_id))
+                    self.assertTrue(self.offer(child_id)["offered"])
+        self.assertEqual(1, len(self.decisions()))
+        self.assertEqual(
+            ("released", None), self.press(child_id, self.offer(child_id)))
+        await self.recover()
+        self.assert_released(child_id, decisions=2)
+        self.assertEqual(sent, self.traffic())
 
     async def test_after_a_power_cut_it_is_offered_again(self):
         for make in (self.held, self.in_doubt):
