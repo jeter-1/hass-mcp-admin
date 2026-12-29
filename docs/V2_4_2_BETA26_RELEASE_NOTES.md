@@ -463,9 +463,10 @@ accepts.
   when the damage came while the server ran.
 - **One page of the plan list can miss rows** when the server first meets a damaged plan
   on that page. The page says `partial: true`, and the next page has the rows.
-- **A plan from before the credential fix of an older version (HAMCP-542) is still
-  removed at the start,** and one of these that is damaged is deleted when it cannot be
-  moved to quarantine. Any other damaged file that cannot be moved stays where it is.
+- **A plan from before the credential fix of an older version (HAMCP-542)** is still
+  removed at the start. A plan that is already damaged at the start is left where it
+  is. Only a plan that becomes damaged during the start itself, and cannot be moved to
+  quarantine, can be deleted in this step.
 - **The list of finished changes has an end (HAMCP-919).** Finished lists of steps
   are never removed. At 1,024 the server refuses new governed changes.
 - **An unfinished plan with the access secret or the Home Assistant token inside** is
