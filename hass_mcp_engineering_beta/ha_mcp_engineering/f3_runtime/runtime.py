@@ -11477,7 +11477,10 @@ class F3RuntimeIntegration:
 
         try:
             return self._checked_hold_without_plan(child_id)
-        except (GovernanceError, ExecutionStorageError, DurableLockError):
+        except (
+            GovernanceError, ExecutionStorageError, DurableLockError, OSError,
+        ):
+            # OSError: the plan store may not even look up a file (HAMCP-942).
             return "records_unreadable"
 
     def _checked_hold_without_plan(self, child_id: str) -> _HoldWithoutPlan | str:
