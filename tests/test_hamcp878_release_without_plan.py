@@ -12,6 +12,7 @@ first recovery with the trigger "startup"; it uses the same parts as the start.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import errno
 import itertools
 import json
 import os
@@ -25,6 +26,7 @@ from tests import test_hamcp797_missing_plan_passes as passes
 from tests import test_hamcp797_missing_plan_undo as undo
 from tests import test_hamcp797_timed_hold_each_operation as timed
 from tests import test_hamcp797_unpromoted_hold as unpromoted
+from tests.test_hamcp937_passing_read_error import out_of_reach
 
 from ha_mcp_engineering.errors import GovernanceError
 from ha_mcp_engineering.f3.locks import (
@@ -334,6 +336,33 @@ class RefusalTests(_Script):
         task_id = self.f3.children.declaration(child_id)["public_task_id"]
         self.task_path(task_id).write_text("{")
         self.assert_not_offered(child_id, "records_unreadable")
+
+    async def test_a_file_that_cannot_be_looked_at_is_not_missing(self):
+        """The other record is gone, so only this file keeps the hold."""
+
+        child_id = await self.held_by_two_keys()
+        plan, data = self.plan_file
+        task = self.task_path(self.f3.children.declaration(child_id)["public_task_id"])
+        kept = task.read_bytes()
+        repositories = (self.f3.service.repository, self.f3.service.task_repository)
+        for name in ("task", "plan"):
+            path = task if name == "task" else plan
+            if name == "plan":
+                plan.write_bytes(data)
+                task.unlink()
+            for number in (errno.EIO, errno.EACCES):
+                for rebuilt in (False, True):
+                    with self.subTest(
+                        file=name, error=errno.errorcode[number], rebuilt=rebuilt
+                    ), out_of_reach(path, OSError(number, "made up")):
+                        if rebuilt:
+                            for repository in repositories:
+                                repository.rebuild_navigation_index()
+                        self.assert_not_offered(child_id, "records_unreadable")
+        with self.subTest("the plan is really gone"):
+            plan.unlink()
+            task.write_bytes(kept)
+            self.assertTrue(self.offer(child_id)["offered"])
 
     async def test_ordinary_lock_rows_are_not_a_hold(self):
         child_id, plan = await self.finished_script()

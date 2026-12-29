@@ -7,6 +7,7 @@ is stored.
 
 from __future__ import annotations
 
+import errno
 import html
 import re
 import unittest
@@ -17,6 +18,7 @@ import httpx
 from tests import test_hamcp777_set_aside_steps as set_aside
 from tests import test_hamcp878_release_without_plan as release
 from tests.approval_identity_support import admin_verifier
+from tests.test_hamcp937_passing_read_error import out_of_reach
 
 from ha_mcp_engineering.approval_web import (
     _HOLD_REFUSALS, create_approval_application)
@@ -241,6 +243,24 @@ class ReleasePageTests(_Panel, release._Script):
         self.assertIn("could not be read", page)
         self.assertNotIn("synthetic", page)
         self.assertEqual({}, found)
+
+    async def test_a_plan_file_that_cannot_be_looked_at(self):
+        """The page of the step still answers; it only offers no release."""
+
+        child_id = await self.with_its_records()
+        plan_id = self.f3.children.declaration(child_id)["plan_id"]
+        client = self.panel()
+        for number in (errno.EIO, errno.EACCES):
+            with self.subTest(error=errno.errorcode[number]):
+                with out_of_reach(
+                    self.plan_path(plan_id), OSError(number, "made up")
+                ):
+                    page, found = await self.show(client, child_id)
+                self.assertIn(
+                    html.escape(_HOLD_REFUSALS["records_unreadable"]), page)
+                self.assertNotIn("made up", page)
+                self.assertNotIn(ACTION, found)
+                self.assertTrue(found)
 
     async def test_an_id_that_is_not_listed(self):
         client = self.panel()
