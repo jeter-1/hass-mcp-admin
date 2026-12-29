@@ -14,13 +14,15 @@ mode again: the next start decides.
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import dataclasses
+import errno
 from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
 import json
 import logging
+import os
 from pathlib import Path
 import shutil
 import signal
@@ -46,6 +48,12 @@ from tests import test_hamcp809_addon_lifecycle as addons
 from tests import test_typed_helper_value as helpers
 from tests import test_typed_power as power
 from tests.hamcp069b_fixtures import AdmittingCore
+from tests.hamcp878_fixtures import (
+    GONE,
+    MIDDLE,
+    OPENING,
+    FailedListing,
+)
 from tests.test_readonly_upstream_gateway import SECRET, settings
 
 from ha_mcp_engineering import application
@@ -131,7 +139,9 @@ def direct_writes():
 def free_port(used=set()):  # noqa: B006 - one process-wide list, on purpose
     while True:
         with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
+            # The server listens on every address, so a port that is free on
+            # the loopback address alone may still be taken.
+            probe.bind(("0.0.0.0", 0))
             port = probe.getsockname()[1]
         if port not in used:
             used.add(port)
@@ -257,6 +267,16 @@ class _Served(writers._Parents):
         self.assertEqual(4, len(self.old))
         await self.served(probe)
         self.assertEqual([], [path for path in self.old if path.exists()])
+
+    def lose_manifest(self, task_id):
+        """Without its manifest a damaged change cannot be set aside
+        (HAMCP-777), so the start refuses every governed change."""
+
+        _one(self.root, f"{task_id}.manifest.json").unlink()
+
+    def damage_task(self, task_id):
+        _corrupt(_one(self.root, f".{task_id}.json"))
+        self.lose_manifest(task_id)
 
     def restore(self):
         shutil.rmtree(self.root)
@@ -436,16 +456,20 @@ class DamagedRecordStartTests(_Served):
             for path in self.root.rglob("*.child.json"):
                 _corrupt(path)
 
+        def plan(damage):
+            damage(_one(self.root, f"{self.sent_plan}.json"))
+            self.lose_manifest(self.sent_task)
+
         return {
             "task corrupt": (
-                lambda: _corrupt(_one(self.root, f".{self.sent_task}.json")),
+                lambda: self.damage_task(self.sent_task),
                 TASK, ("execution_task", self.sent_task), {}),
             "plan corrupt": (
-                lambda: _corrupt(_one(self.root, f"{self.sent_plan}.json")),
-                None, ("change_plan", self.sent_plan), {}),
+                lambda: plan(_corrupt),
+                TASK, ("change_plan", self.sent_plan), {}),
             "plan unreadable": (
-                lambda: _unreadable(_one(self.root, f"{self.sent_plan}.json")),
-                PLAN, ("change_plan", self.sent_plan), {}),
+                lambda: plan(_unreadable),
+                TASK, ("change_plan", self.sent_plan), {}),
             "manifest gone": (
                 lambda: _one(self.root, f"{self.sent_task}.manifest.json").unlink(),
                 TASK, None, {}),
@@ -454,10 +478,11 @@ class DamagedRecordStartTests(_Served):
                 lambda: _corrupt(_one(self.root, "state.json")),
                 TASK, ("lock_store", None), {}),
             "a stored value is now a secret": (
-                lambda: None, PLAN, None, {"ha_token": self.sent_plan}),
+                lambda: self.lose_manifest(self.sent_task),
+                TASK, None, {"ha_token": self.sent_plan}),
         }
 
-    async def restricted_start(self, code, record, changes):
+    async def restricted_start(self, code, record, changes, disk=None):
         rows = self.root.rglob("state.json")
         locks = [path.read_bytes() for path in rows]
 
@@ -469,7 +494,7 @@ class DamagedRecordStartTests(_Served):
             self.assertEqual("ready_f3_execution_unavailable", body["status"])
             runtime = application.GOVERNANCE
             self.assertIsNone(runtime.service)
-            self.assertIn(runtime.storage_error, (code,) if code else (PLAN, TASK))
+            self.assertEqual(code, runtime.storage_error)
             fault = runtime.readiness_state()["governance_storage"]
             named = [(item["kind"], item["record_id"]) for item in fault["records"]]
             if record is not None:
@@ -477,12 +502,39 @@ class DamagedRecordStartTests(_Served):
             health = await self.health()
             self.assertEqual("unavailable", health["governance"]["status"])
 
-        await self.served(probe, **changes)
+        with disk or nullcontext():
+            await self.served(probe, **changes)
         self.assertEqual([], [item for item in self.ha_requests
                               if not item.startswith("GET ")])
         self.assertEqual(
             locks, [path.read_bytes() for path in self.root.rglob("state.json")])
         self.assert_old_records_kept()
+
+    async def test_a_folder_that_cannot_be_listed(self):
+        """Nothing is damaged, but one folder does not say so: every governed
+        change is off, and health says that its list may be too short."""
+
+        await self.old_records()
+        await self.finished_and_sent()
+        operational = self.root / "operational-administration-v3"
+        tasks = self.root / "execution-tasks-v1"
+        folders = (self.root, operational, tasks, self.root / "quarantine",
+                   operational / "quarantine", tasks / "quarantine",
+                   self.root / "f3-child-execution-v1")
+        for folder in folders:
+            folder.mkdir(exist_ok=True)
+        for folder in folders:
+            for how in (OPENING, MIDDLE):
+                with self.subTest(folder=folder.relative_to(self.root), how=how):
+                    before = _files(self.root)
+                    failed = FailedListing(folder, how)
+                    await self.restricted_start(
+                        TASK, None, {}, patch.object(os, "scandir", failed))
+                    self.assertTrue(failed.failed)
+                    fault = application.GOVERNANCE.readiness_state()[
+                        "governance_storage"]
+                    self.assertIs(True, fault["records_truncated"])
+                    self.assertEqual(before, _files(self.root))
 
     async def test_each_damage_opens_the_server_on_starts_one_two_and_three(self):
         await self.old_records()
@@ -505,7 +557,7 @@ class DamagedRecordStartTests(_Served):
 
     async def test_an_old_sent_change_gets_no_deadline_written(self):
         await self.finished_and_sent(age_hours=48)
-        _corrupt(_one(self.root, f".{self.finished_task}.json"))
+        self.damage_task(self.finished_task)
         await self.restricted_start(TASK, ("execution_task", self.finished_task), {})
         sent = _one(self.root, f".{self.sent_task}.json").read_bytes()
         self.assertEqual(
@@ -791,7 +843,7 @@ class RestrictedModeTests(_Served):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         await self.finished_and_sent()
-        _corrupt(_one(self.root, f".{self.sent_task}.json"))
+        self.damage_task(self.sent_task)
 
     async def test_reads_answer_and_every_change_is_refused(self):
         async def probe():
@@ -860,7 +912,7 @@ class RestrictedModeTests(_Served):
                 self.assertEqual(TASK, fault["error_code"])
                 self.assertEqual(
                     [{"kind": "execution_task", "record_id": self.sent_task,
-                      "state": "quarantined"}], fault["records"])
+                      "state": "unreadable"}], fault["records"])
                 self.assertIn("Restart the add-on once", fault["next_step"])
                 self.assertIn("restore the add-on backup", fault["next_step"])
                 self.assertIn(BACKUP_RULE, fault["next_step"])
@@ -874,9 +926,16 @@ class RestrictedModeTests(_Served):
 
         async def probe():
             section = "operational_administration"
-            answer = await self.tool("get_server_health", {"section": section})
+            answer = await self.tool("get_server_health", {"detail": section})
             self.assertIs(True, answer["success"], answer)
-            governance = answer["data"]["governance"]
+            data = answer["data"]
+            self.assertEqual(section, data["section"])
+            self.assertIs(True, data["available"])
+            self.assertEqual(
+                {"section", "available", "governance",
+                 "full_detail_available"}, set(data))
+            governance = data["governance"]
+            self.assertEqual({"status", section}, set(governance))
             self.assertEqual("unavailable", governance["status"])
             full = (await self.health())["governance"]
             self.assertEqual(full[section], governance[section])
@@ -1075,7 +1134,7 @@ class DirectControlInTheModeTests(_Served):
         await self.fan.call(request)
         self.assertEqual(1, self.fan.transport.writes)
         self.assertFalse(self.fan.service.receipt(request.task_id)["terminal"])
-        _corrupt(_one(self.root, f".{self.sent_task}.json"))
+        self.damage_task(self.sent_task)
         governed = self.governed_rows(request.task_id)
         self.assertGreater(len(governed), 0)
 
@@ -1289,9 +1348,14 @@ class BuiltThenRefusedServiceTests(_Served):
 
     async def test_no_background_job_keeps_the_retired_service(self):
         await self.finished_and_sent()
-        _corrupt(_one(self.root, f"{self.sent_plan}.json"))
         closed, used = [], []
         close = ChangeGovernanceService.aclose_projection_rebuild
+        configure = application.GOVERNANCE.configure
+
+        def then_damaged(*args, **kwargs):
+            """The start finds a damaged record before (HAMCP-777)."""
+            configure(*args, **kwargs)
+            _corrupt(_one(self.root, f"{self.sent_plan}.json"))
 
         async def closing(service):
             closed.append(service)
@@ -1311,6 +1375,7 @@ class BuiltThenRefusedServiceTests(_Served):
 
         with patch.object(ChangeGovernanceService, "aclose_projection_rebuild",
                           closing), patch.object(
+                application.GOVERNANCE, "configure", then_damaged), patch.object(
                 ChangeGovernanceService, "start_historical_validation", using):
             await self.served(
                 probe, approval_notification_service="notify.mobile_app_sample")
@@ -1321,6 +1386,8 @@ class DirectControlRecoveryTests(unittest.IsolatedAsyncioTestCase):
     """The pass itself, with stand-ins for the four direct controls."""
 
     def setUp(self):
+        # A server that ran before in this process stopped the shared workers.
+        BULK_EXECUTOR.start()
         self.calls = []
         for number, runtime in enumerate(DIRECT):
             async def recover(number=number):
@@ -1634,6 +1701,44 @@ class DamagedRecordScanTests(unittest.TestCase):
         self.assertEqual(
             ([{"kind": "change_plan", "record_id": f"{1:032x}",
                "state": "unreadable"}], False), (records, truncated))
+
+    def test_a_folder_that_cannot_be_listed_may_hide_a_record(self):
+        operational = self.root / "operational-administration-v3"
+        tasks = self.root / "execution-tasks-v1"
+        folders = [
+            self.root, operational, tasks, self.root / "f3-child-execution-v1",
+            self.root / "quarantine", operational / "quarantine",
+            tasks / "quarantine"]
+        for store in governance_runtime._DIRECT_CONTROL_STORES:
+            folders += [self.root / store,
+                        self.root / store / "f3-operation-executions-v1"]
+        for folder in folders:
+            folder.mkdir(parents=True, exist_ok=True)
+        self.write("f3-operation-locks-v1/state.json", "{")
+        lock_store = [{"kind": "lock_store", "record_id": None,
+                       "state": "unreadable"}]
+        self.assertEqual((lock_store, False), damaged_records(self.root))
+        for folder in folders:
+            for how in (OPENING, MIDDLE, GONE):
+                with self.subTest(folder=folder.relative_to(self.root), how=how):
+                    failed = FailedListing(folder, how)
+                    with patch.object(os, "scandir", failed):
+                        answer = damaged_records(self.root)
+                    self.assertTrue(failed.failed)
+                    # A folder that is not there hides nothing.
+                    self.assertEqual((lock_store, how != GONE), answer)
+
+    def test_a_file_that_cannot_be_looked_at_may_be_damaged(self):
+        path = self.write(f"{1:032x}.json")
+        lstat = Path.lstat
+        for number, hidden in ((errno.EIO, True), (errno.ENOENT, False)):
+            def look(item, number=number):
+                if item == path:
+                    raise OSError(number, os.strerror(number))
+                return lstat(item)
+
+            with self.subTest(number=number), patch.object(Path, "lstat", look):
+                self.assertEqual(([], hidden), damaged_records(self.root))
 
     def test_a_scan_that_fails_says_so(self):
         runtime = GovernanceRuntime()

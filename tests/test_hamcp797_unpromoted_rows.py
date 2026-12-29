@@ -9,6 +9,7 @@ set is left exactly as it is and counted in health.
 from __future__ import annotations
 
 from datetime import timedelta
+import json
 import shutil
 import unittest
 
@@ -56,10 +57,13 @@ class ReloadRowTests(mismatch._Facts, unpromoted._Unpromoted):
             row["conflict_hold"] = True
 
         self.edit_rows(promoted)
-        rows = self.runtime.locks.state_path.read_bytes()
+        path = self.runtime.locks.state_path
+        rows = json.loads(path.read_text(encoding="utf-8"))
         await self.sweeps(PASSES)
         self.assert_held(declaration)
-        self.assertEqual(rows, self.runtime.locks.state_path.read_bytes())
+        # HAMCP-777: the state is written once more before the tokens are
+        # stored, so the bytes may differ. The content may not.
+        self.assertEqual(rows, json.loads(path.read_text(encoding="utf-8")))
 
     async def test_shared_rows_that_are_already_gone(self):
         _task, declaration = await self.unpromoted("failed")

@@ -274,8 +274,9 @@ Three consequences are visible:
   is then `"legacy_tasks_only_f3_unavailable"`: its outcome counts cover
   legacy tasks only. With F3 counts available it stays
   `"parent_aggregate_phase"`, and without an F3 runtime `"legacy_tasks_only"`.
-  This holds when the summary is served from its warm cache; a cold
-  `health_summary` that meets corrupt plan ownership raises (HAMCP-829).
+  Since HAMCP-829 a cold `health_summary` that meets one unusable plan or task
+  answers too, with `status: "degraded"`; see "One stored record that cannot be
+  used". It still raises when two records claim the same plan.
 
 ## 2.18.0 `list_change_plans` projection index (HAMCP-738)
 
@@ -722,7 +723,11 @@ under `plans_by_policy_class.projection_failed` and increments
 exactly one policy bucket. Projection failures remain non-actionable and do not
 enter any pending counter. List responses retain valid projections and expose
 bounded `projection_failures`, their total count, truncation, and `partial=true`.
-Systemic repository or task-storage failure remains a top-level failure.
+Since HAMCP-830 a plan whose own stored plan or task cannot be used is such a row
+too, also when it was set aside at the start. In a list the
+row's `error_code` is the storage error; in health its `category` is
+`category_unavailable`. The row holds no text of the plan. Systemic repository or task-storage
+failure remains a top-level failure.
 
 ## 2.2.0-beta.7 configuration-provider response truth
 
@@ -1969,9 +1974,48 @@ first, with the plan's status and outcome before and after. Nothing is read from
 Home Assistant and nothing is sent. The whole behavior after a stop is in
 `docs/GOVERNED_EXECUTION_RECOVERY.md`, "A stop in the middle of a change".
 
-**A stored record that a start cannot read (HAMCP-879).** One corrupt plan or
-task record that the start needs no longer stops it. The server opens with every
-governed change and every new direct control write refused; reads work, and
+**One stored record that cannot be used (HAMCP-777, HAMCP-829, HAMCP-830).** A
+start sets one damaged change aside when the other records prove which locks it
+needs. Other changes go on after that start. `get_server_health` then answers
+with `governance.status` `degraded` and three more fields:
+
+- `damaged_records`: at most ten rows `{kind, id, state}`. `state` is
+  `unusable`, `plan_missing`, `task_missing` or `plan_and_task_missing`. No
+  content of the record is shown.
+- `damaged_record_count`: the number of all such records.
+- `damaged_records_next_step`: what to do.
+
+The three fields are absent when no record is damaged. The plan also counts as a
+projection failure, so `list_change_plans` answers with `partial: true` instead
+of failing. The state lasts until a restart finds the record usable again.
+
+A set-aside backup, reload or restart that was sent and never confirmed also
+gets the `unconfirmed_24h_release` above, but not before the time to observe its
+result and the step's last claim are over too. One that had ended with a known
+result, and stopped before its locks were released, gives them back when all of
+them have expired. In both cases locks that are not exactly the recorded ones
+stay.
+
+A record that is damaged while the server runs is named in the same three
+fields. Known limit (HAMCP-937): no approved change goes through until the
+add-on is restarted once; then the damaged change is set aside and new changes
+work.
+
+A plan that the disk could not read is not moved. It is counted in `total_plans`
+and named in `projection_failures`.
+
+While the disk cannot read a stored plan, health answers and names that plan. If
+its change has not ended, new plans are usually refused. If its change has
+started and has not ended, other approved changes are refused too, from the next
+recovery check on (about every 30 seconds). Once the file can be read, both end
+without a restart: usually after the next recovery check, at the latest after
+about five minutes. Health names the plan as damaged until the next start.
+
+In a rarer fault the disk cannot even look up the file. Then health gives no
+answer, and the list of plans can fail too, until the disk works again.
+
+**A start without that proof (HAMCP-879).** The server opens with every governed
+change and every new direct control write refused; reads work, and
 `get_server_health` names the damaged record and the next step. Restart the
 add-on once. If the state stays, restore the whole add-on backup from before the
 damage. Restore an add-on backup only when more than 24 hours have passed since
@@ -1995,16 +2039,16 @@ release a native add-on operation, so wait until recovery has finished:
 4. Stop the add-on only while all three are true:
    - `status` is `drained`; `pending` lists what is still open, per kind;
    - `native_addon_holds` is 0;
-   - no damaged or set-aside record exists. Health does not count them all:
-     `governance.storage_corruption_count` counts the plan records found damaged
-     since the last start, and a damaged task record is not in that count. After
-     a start with governed changes off (HAMCP-879, above) the count is 0 and
-     `status` is `not_checked`. If a damaged record was found at any time, or if
-     you are not sure, use the backup.
+   - no damaged or set-aside record exists. Each one that this start found, or
+     that was found since, counts under `parent_not_finished`, also when its
+     change finished long ago, so `status` stays `pending`. After a start with
+     governed changes off (HAMCP-879, above) `status` is `not_checked`. If a
+     damaged record was found at any time, or if you are not sure, use the
+     backup.
 
 | `pending` kind | What is still open | What ends it |
 |---|---|---|
-| `child_not_finished`, `parent_not_finished` | a change that is not finished | recovery |
+| `child_not_finished`, `parent_not_finished` | a change that is not finished, or a stored record that cannot be used | recovery; for a damaged record only the whole add-on backup from before the damage |
 | `audit_tail_undelivered`, `release_audit_owed` | audit entries the log has not taken | recovery, once the log accepts writes |
 | `hold_not_made`, `parent_cleanup_pending`, `unsent_lock_cleanup`, `finished_lock_cleanup` | a lock to hold or to give back | recovery |
 | `timed_hold_waiting` | a lock of one of the five operations | recovery, 24 hours after the send, or an administrator |

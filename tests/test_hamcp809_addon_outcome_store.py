@@ -9,6 +9,7 @@ not the hash check, is what refuses it.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -117,6 +118,21 @@ class OutcomeStoreTests(unittest.TestCase):
         value = self.fresh().get(CHILD)
         self.assertEqual(value["dispatch"], UPDATE_DISPATCH)
         self.assertEqual(value["readback"], UPDATE_READBACK)
+
+    def test_a_record_that_cannot_be_looked_up_is_not_replaced(self):
+        """The disk fails both the read and the look: nothing says it is free."""
+
+        self.store.record(CHILD, "update_addon", dispatch=UPDATE_DISPATCH)
+        path = self.store._path(CHILD)
+        before = path.read_bytes()
+        error = OSError(errno.EIO, "synthetic")
+        with mock.patch.object(Path, "read_text", side_effect=error), \
+                mock.patch.object(os, "lstat", side_effect=error):
+            with self.assertRaises(OSError):
+                self.store.record(CHILD, "update_addon", readback=UPDATE_READBACK)
+        self.assertEqual(before, path.read_bytes())
+        self.store.record(CHILD, "update_addon", readback=UPDATE_READBACK)
+        self.assertEqual(self.fresh().get(CHILD)["dispatch"], UPDATE_DISPATCH)
 
     def test_options_and_failure_shapes_reload(self):
         failure = {"outcome": None, "failure_category": "timeout", "dispatched": True}

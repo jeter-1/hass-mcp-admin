@@ -40,6 +40,8 @@ STORED = {
     ("persistence_safety_errors", "governance/storage.py", "ChangePlanRepository._verified_quarantined_bytes",
      "stored"): 1,
     ("screen_plan_content", "governance/storage.py", "ChangePlanRepository._screen_new_content", "judge"): 1,
+    # HAMCP-777: the search for known secrets when the records are read at the start.
+    ("persistence_safety_errors", "governance/set_aside.py", "_holds_a_known_secret", "stored"): 1,
     ("rescan_stored_plan", "governance/resources.py", "persistence_safety_errors", "stored"): 1,
     # Plan replies and the review summary: the text is shown.
     ("rescan_stored_plan", SERVICE, GOVERNANCE + "_public_plan_observability_projection", "stored"): 1,
