@@ -92,6 +92,9 @@ this entry with its Evidence, release CI, catalog and rollback.
   unfinished step or an owed audit entry needs them (HAMCP-878, HAMCP-892). A
   backup, reload or restart that stopped before it was sent gives its lock back
   (HAMCP-880).
+- Not in this release: an administrator's release of a lock whose plan is already gone,
+  and an administrator page for a set-aside change. Both are planned for 2.22.0 (owner
+  decision D231b). Never delete a stored record to get rid of a lock.
 - A task no longer ends as succeeded while one of its steps is open, and an ended
   task no longer keeps locks for a step that never started (HAMCP-881, HAMCP-886,
   HAMCP-888 in part, HAMCP-889).
@@ -115,7 +118,10 @@ this entry with its Evidence, release CI, catalog and rollback.
   next start, with the audit event `f3_plan_result_corrected` (HAMCP-883). The locks of
   a step whose record disappears during a send stay (HAMCP-882). A step that is refused
   because its approval or plan has ended says so (HAMCP-912).
-- Open until its unit lands: the record page (F2b).
+- Open until its unit lands (F2b, #840): a step record, a list of steps or a lock file
+  with a bad encoding or nested too deep opens the server with governed changes off
+  instead of stopping the start (HAMCP-878 in part); the page of one stored record says
+  when a lookup failed (HAMCP-900 in part).
 
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 

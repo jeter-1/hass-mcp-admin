@@ -7,9 +7,13 @@ branch, and the final release pull request completes these notes.
 
 The owner approved the 2.21.0 plan (D171b). It covers the removal of every
 use of the ha-mcp add-on, native add-on list, stats and restart, recovery
-when a stored record is damaged or a lock outlives its plan, shared secret
-screening, and small read fixes and checks. No newer Core was bound; the CI
-support window moved to Core 2026.12.3.
+when a stored record is damaged, keeping a plan and its task while a lock needs
+them, shared secret screening, and small read fixes and checks. No newer Core
+was bound; the CI support window moved to Core 2026.12.3.
+
+**One announced part is not in this release:** an administrator still cannot
+release a lock whose plan is already gone. That is planned for 2.22.0; see
+[Plans stay while a lock needs them](#plans-stay-while-a-lock-needs-them-unit-f2a-hamcp-880-hamcp-892-hamcp-878-in-part).
 
 Acceptance: [`V2_4_2_BETA26_ACCEPTANCE.md`](V2_4_2_BETA26_ACCEPTANCE.md).
 Per-release records: [release index](RELEASES.md).
@@ -96,7 +100,7 @@ of each one.
 - **Clearer failures.** When an add-on is not found, the reply names the
   provider that was asked, instead of always naming ha-mcp.
 
-### Native add-on restart (unit A2: HAMCP-900, HAMCP-250, HAMCP-151; HAMCP-860, HAMCP-857 and HAMCP-436 in part)
+### Native add-on restart (unit A2: HAMCP-250, HAMCP-151; HAMCP-860, HAMCP-857, HAMCP-436 and HAMCP-900 in part)
 
 - **Add-on restarts no longer use ha-mcp.** `create_addon_restart_plan` makes the
   same kind of plan as before, and you still approve it. Applying it now asks
@@ -290,11 +294,24 @@ of each one.
 - **A record that is damaged while the server runs** has its own limit, which the owner
   accepted (D217b), under [Recovery and stored records](#recovery-and-stored-records).
 
-### Locks that outlive their plan (unit F2a: HAMCP-878, HAMCP-880, HAMCP-892)
+### Plans stay while a lock needs them (unit F2a: HAMCP-880, HAMCP-892; HAMCP-878 in part)
 
 - **A record stays while something needs it.** A plan and its task used to be removed
   after 90 days even if a lock, an unfinished step or an owed audit entry still
-  needed them. Now they stay, and an administrator can still check and release.
+  needed them. Now they stay, so an administrator can still check and release such
+  a change after 90 days.
+- **A lock whose plan is already gone has no administrator release,** as in
+  2.4.2-beta.25. The clean-up of this version makes no new cases, but it does not
+  help an existing one. The way back is the whole add-on backup from before the loss,
+  by the rule under [Before you upgrade](#before-you-upgrade).
+- **What was announced and is not here.** The 2.4.2-beta.25 notes say of two cases
+  that they last until HAMCP-878: a change that was never sent and whose lock stays
+  undetermined, and a finished add-on restart that keeps its lock after its plan is
+  gone. This version does not meet that; both can still be there. The pull request of
+  the add-on restart (#829) announced that an administrator can release such a lock, and
+  that of the set-aside changes (#839) announced an administrator page for them.
+  Neither is in this version. Both are planned for 2.22.0 (owner decision D231b).
+- **Never delete a stored record to get rid of a lock.**
 - **A backup, reload or restart that stopped before it was sent** gives its lock
   back at the next recovery.
 - **An owed audit entry is counted at once** in health.
@@ -308,9 +325,23 @@ of each one.
   `governance_retention_skipped`, at every start until that is repaired. Nothing
   is lost by that. Never delete the file.
 
-### A page for damaged records (unit F2b)
+### Damaged files at the start, and the page of one record (unit F2b: HAMCP-878 and HAMCP-900, each in part)
 
-**Open: waits for F2b.**
+**Open: waits for F2b (#840).** The text of this item is prepared; it holds only when
+that unit has landed.
+
+- **Two more kinds of damage no longer stop the start.** When a step record, a list of
+  steps (manifest) or the lock file has a bad encoding (it is not valid UTF-8) or is
+  nested too deep, the server now opens with governed changes off, as for other damage
+  in these files. Before, it did not start. The locks stay, and nothing is written to
+  Home Assistant. What to do is under
+  [Damaged stored records](#damaged-stored-records-unit-f1a-hamcp-879).
+- **The page of one stored record says when a lookup failed.** Before, it said that no
+  such record exists, also when nobody could look. Now it says that the server could not
+  look up the record and that it is not known whether it exists (503). With governed
+  changes off it answers 503 too, like the other pages for governed changes.
+- **One case is left (HAMCP-920);** it is under
+  [Recovery and stored records](#recovery-and-stored-records).
 
 ### Changes with several steps after a restart (unit F3: HAMCP-882, HAMCP-883, HAMCP-911, HAMCP-912)
 
@@ -435,8 +466,23 @@ accepts.
 - **Locks stay when the file of a step is missing or damaged** (HAMCP-888, second
   case). The server cannot prove that the step never ran. Health says
   `storage_read`.
-- **A hold whose plan an older version already removed stays.** The way back is the
-  whole add-on backup from before the loss.
+- **A lock whose plan is already gone cannot be released by an administrator**
+  (HAMCP-878). Some of these locks end by themselves, for example that of a backup, a
+  reload or a restart 24 hours after a send that was never confirmed. Every other one
+  stays. The way back is the whole add-on backup from before the loss. The release of
+  such a lock is planned for 2.22.0. Never delete a stored record to get rid of a lock.
+- **Open: waits for F2b (#840).** These limits come with that unit:
+  - **The page of one stored record** can still say that no such record exists when the
+    folder of the records cannot be listed (HAMCP-920).
+  - **A press on the page of a held change (`/f3/<step>`)** whose step record or lock file
+    has a bad encoding gives a bare server error (500). It does not say what was done.
+  - **The release page of a direct control** answers 409 instead of 400 when the lock file
+    has a bad encoding.
+  - **Checking an earlier configuration change again** (`reverify_configuration_task`)
+    answers `concurrent_change` when the lock file has a bad encoding or is nested too
+    deep. The word does not describe a damaged file; a better one is planned for 2.22.0.
+  - **A list of steps (manifest) that is valid JSON but not an object** still stops the
+    start. The way back is the whole add-on backup from before the damage.
 - **Going back to 2.4.2-beta.25 with a damaged record is not supported.** That
   version does not start then, or it starts and can write into another plan's
   record. Restore the whole add-on backup, even if this version later shows no
@@ -479,8 +525,9 @@ accepts.
   version that is missing or longer than 64 characters.
 - **A restart that was sent and never confirmed** asks for a manual check. Its lock is
   released 24 hours after the send, also when the plan is gone.
-- **The hold of a confirmed restart whose plan was gone first stays.** Then that one
-  add-on cannot be restarted here, and `native_addon_holds` is not 0.
+- **The hold of a confirmed restart whose plan was gone first stays,** and an
+  administrator cannot release it in this version. Then that one add-on cannot be
+  restarted here, and `native_addon_holds` is not 0.
 
 ### Secrets
 

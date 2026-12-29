@@ -47,15 +47,15 @@ purpose needs, after its file list has been checked (D171b).
 | D0 | HAMCP-896 | Version declaration 2.4.2-beta.26 | landed (#823) |
 | K1 | HAMCP-901 (part) | Support window: Core 2026.12.3 current, 2026.12.2 rollback; no newer Core bound | with N1; not landed |
 | A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460 | Native add-on list and stats | landed (#824) |
-| A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part), HAMCP-900 | Native add-on restart and self restart | landed (#829) |
+| A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part), HAMCP-900 (part) | Native add-on restart and self restart | landed (#829) |
 | H1 | HAMCP-731, HAMCP-675, HAMCP-897 (part) | Stop contacting ha-mcp | landed (#832) |
 | H2 | HAMCP-652 (part), HAMCP-877 | Delete the read gateway and readmission | landed (#835) |
 | H3 | HAMCP-652 (part), HAMCP-898, HAMCP-897 (rest), HAMCP-826, HAMCP-559, HAMCP-470 | Delete the ha-mcp transport and its providers | landed (#837) |
 | H4 | HAMCP-652 (rest), HAMCP-465, HAMCP-467, HAMCP-468, HAMCP-899 | Delete the ha-mcp policy, registry, options and CI lanes | landed (#838) |
 | F1a | HAMCP-879 | A start with a damaged stored record | landed (#830) |
 | F1b | HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833, HAMCP-913 | Other changes go on beside a damaged one | landed (#839) |
-| F2a | HAMCP-878, HAMCP-880, HAMCP-892 | Locks that cannot be cleared | landed (#833) |
-| F2b | Record page | Page for damaged and set-aside records | planned; not landed |
+| F2a | HAMCP-878 (part), HAMCP-880, HAMCP-892 | A plan and its task stay while a lock needs them; locks of operations that were never sent | landed (#833) |
+| F2b | HAMCP-878 (part), HAMCP-900 (part) | Two more kinds of file damage at the start; the page of one stored record says when a lookup failed | in review (#840); not landed |
 | F3 | HAMCP-882, HAMCP-883, HAMCP-911, HAMCP-912 | Crash and missing-record outcomes; a change with several steps after a restart | landed (#836) |
 | F4 | HAMCP-881, HAMCP-886, HAMCP-888 (case 1), HAMCP-889 | Older reconciler and leftover steps | landed (#827) |
 | S1a | HAMCP-859 (part) | Generated ha-mcp path hidden without a setting | landed (#825) |
@@ -64,6 +64,11 @@ purpose needs, after its file list has been checked (D171b).
 | T2 | HAMCP-873, HAMCP-884 (with HAMCP-870's open part), HAMCP-891 | Small checks | landed (#828) |
 | - | HAMCP-910 | Automations that reach an entity by label, area or template | landed (#831) |
 | N1 | HAMCP-901 | Release documentation | in preparation; not landed |
+
+**Moved to 2.22.0 (owner decision D231b):** the administrator's release of a lock whose
+plan is already gone, and the administrator page for a set-aside change. This contract
+makes no claim about them. Such a lock has no administrator release in this version, as
+in 2.4.2-beta.25. Never delete a stored record to get rid of a lock.
 
 ## 1. Source and offline acceptance
 
@@ -185,7 +190,7 @@ One damaged record (unit F1b):
 - Nothing is damaged on purpose on the live system. The proof for a damaged record is
   offline (#839).
 
-**Open:** the reads for F2b follow when that unit lands.
+**Open:** the reads for F2b (#840) follow when that unit lands.
 
 ### 4.3 Live steps, with ha-mcp still installed
 
