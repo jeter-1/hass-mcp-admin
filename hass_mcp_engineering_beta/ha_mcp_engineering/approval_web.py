@@ -425,6 +425,7 @@ _HOLD_REFUSALS = {
     "set_aside": "This change is set aside because its stored record is damaged.",
     "records_exist": "The plan and the task of this change are stored.",
     "records_unreadable": "A stored record of this change could not be read.",
+    "records_differ": "A stored record does not belong to this change.",
     "not_finished": "This step has not ended, or its reading time is not over.",
     "release_already_decided": "A release of this lock was decided before.",
     "parent_active": "The task of this change has not ended.",
@@ -937,8 +938,10 @@ class IngressApprovalApplication:
                     "<p>The release is decided and stored. The server could not "
                     "confirm that the lock is gone from its storage, so the lock "
                     "may still protect its target.</p>"
-                    "<p>The server tries again by itself. Look at the list again "
-                    "later: the step is listed until its release is finished.</p>"
+                    "<p>The server tries again by itself. Look at "
+                    f'<a href="{escape(f"{prefix}/f3/{child_id}", quote=True)}">'
+                    "the page of this step</a> later: it shows the step until its "
+                    "release is finished.</p>"
                     f'<p><a href="{escape(f"{prefix}/f3", quote=True)}">'
                     "Return to F3 reconciliation</a></p>",
                     prefix=prefix,
@@ -1276,7 +1279,13 @@ class IngressApprovalApplication:
                     record_kind=kind, record_id=record_id
                 )
             except Exception as exc:
-                if getattr(exc, "code", None) not in _RECORD_NOT_FOUND:
+                # HAMCP-878: "not found" may be a folder that cannot be listed.
+                runtime = governance.f3_runtime
+                if (
+                    getattr(exc, "code", None) not in _RECORD_NOT_FOUND
+                    or runtime is None
+                    or not runtime.absence_is_proven(kind, record_id)
+                ):
                     return self._response(
                         _page("Record could not be read",
                               "<p>The server could not look up this record, so it "

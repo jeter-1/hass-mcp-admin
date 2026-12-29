@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import errno
+import hashlib
 import itertools
 import json
 import os
@@ -50,6 +51,12 @@ BOUND = ("record_generation", "prepared_hash", "proof", "rows_hash")
 
 class _Stop(BaseException):
     """The process ends here."""
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")).hexdigest()
 
 
 def _earlier(value):
@@ -198,6 +205,8 @@ class ReleaseTests(_Script):
         offer = self.offer(child_id)
         self.assertEqual("verified", offer["proof"])
         self.assertEqual(["plan"], offer["missing_records"])
+        self.clock[0] += timedelta(seconds=40)
+        pressed_at = self.clock[0]
         self.assertEqual(("released", None), self.press(child_id, offer))
         self.assertEqual(before, self.traffic())
         self.assert_released(child_id)
@@ -212,6 +221,11 @@ class ReleaseTests(_Script):
                 "result_status", "proof", "outcome", "missing_records",
                 "child_execution_id")))
         self.assertNotIn(PRINCIPAL, json.dumps(entry))
+        # Worked out here, from what was stored and who pressed when.
+        self.assertEqual(
+            (_digest({"principal": PRINCIPAL}), _digest({"rows": rows}),
+             pressed_at.isoformat()),
+            (entry["authority_hash"], entry["rows_hash"], entry["decided_at"]))
         with self.subTest("a later start owes nothing"):
             await self.restart()
             await self.recover()

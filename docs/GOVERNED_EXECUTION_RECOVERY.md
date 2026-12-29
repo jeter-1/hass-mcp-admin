@@ -167,6 +167,11 @@ records prove that it is safe:
 - No other step of the same change is open or has a lock. If two steps of one
   change both hold a lock, neither can be released here.
 - The change is not set aside, and every record that was read is readable.
+- The missing plan or task is really gone. The server could list the folders
+  where it can be, and no file there has its name. A folder that is missing or
+  cannot be listed proves nothing, so the release is refused.
+- A plan or task that is still stored is the one that this step names, by its id
+  and its hash. This is checked for every operation, also right after the click.
 - A verified change outside that list that also holds the shared key
   `home_assistant:core` needs its plan to show that it is not an undo.
 
@@ -174,7 +179,8 @@ If the release is not offered, the page says why. While both records are stored,
 the earlier actions of the page are used. If the server cannot write or read the
 lock file after such a release was decided, the answer is **Lock release not
 finished**: the decision is stored, the lock may still protect its target, and
-the server tries again by itself.
+the server tries again by itself. The answer links to the page of this step,
+which shows it until its release is finished. The list may not reach it.
 
 The server asks Home Assistant nothing and changes nothing there. It first writes
 the audit event `f3_hold_release_decided`, with the full lock rows and the proof.
@@ -197,7 +203,12 @@ there after the restart, the page offers the release again.
 
 The list shows at most 100 records and says when there are more. The hold of a
 set-aside change, and one whose step record cannot be read, is shown with the
-reason and without an action.
+reason and without an action. The other records stay in the list. A damaged step
+record without a hold still stops the whole list.
+
+The page of a plan or task says "not found" only when the server could list the
+folders where the record can be. Otherwise it says that the record could not be
+read.
 
 ## A stop in the middle of a change
 

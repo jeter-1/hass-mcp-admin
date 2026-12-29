@@ -25,6 +25,7 @@ from tests import test_hamcp878_release_page as pages
 from tests.approval_identity_support import admin_verifier
 
 from ha_mcp_engineering.approval_web import create_approval_application
+from ha_mcp_engineering.f3_runtime import runtime as runtime_module
 
 ACTION = "release_hold_after_verified_resolution"
 DECIDED = "hold_release_decided"
@@ -135,6 +136,44 @@ class DecidedReleaseTests(_Decided):
         self.assertTrue(self.rows())
         await self.finished(declaration)
 
+    async def test_a_lock_file_that_stays_unreadable_after_the_decision(self):
+        """Counted by the first pass that can read it; released once."""
+
+        declaration = await self.ready()
+        locks, let_go = self.runtime.locks, self.runtime._release_decided_hold
+        rows, broken = self.rows(), [False]
+        read = locks._read_state
+
+        def lost(*arguments):
+            broken[0] = True
+            return let_go(*arguments)
+
+        def reading(*arguments, **options):
+            if broken[0]:
+                raise STORAGE("synthetic")
+            return read(*arguments, **options)
+
+        with patch.object(locks, "_read_state", reading), patch.object(
+            self.runtime, "_release_decided_hold", lost
+        ):
+            answer = await self.release(self.runtime, declaration)
+            self.assertEqual(DECIDED, answer["status"])
+            self.assertTrue(broken[0])
+            for _ in range(3):
+                self.clock.advance(minutes=20)
+                try:
+                    await self.runtime.recover_once("periodic")
+                except stored.DurableLockError:
+                    pass
+            self.assertEqual([], self.reasons())
+            self.assertEqual(
+                audit.ADMIN,
+                self.facts(declaration)["hold_release_authority"]["reason_code"])
+            self.assertTrue(self.facts(declaration)["selective_hold_tokens"])
+        self.assertEqual(rows, self.rows())
+        self.assertEqual(1, len(self.entries(DECIDED)))
+        await self.finished(declaration)
+
     async def test_a_second_press_decides_nothing_again(self):
         declaration = await self.ready()
         with stored.writes_fail(self.runtime.locks, stored.FAILURES[0]):
@@ -201,11 +240,29 @@ class DecidedReleasePageTests(_Decided):
                 self.assertNotIn("Reconciliation recorded", text)
                 self.assertNotIn(RELEASED, text)
                 self.assertNotIn("synthetic", text)
-                # Listed until it is done.
+                # Listed until it is done, and so is its own page.
                 child_id = declaration["child_id"]
+                own = f"{pages.HEADERS['X-Ingress-Path']}/f3/{child_id}"
+                self.assertIn(f'href="{own}"', text)
+                self.assertNotIn("the list again", text)
                 self.assertIn(child_id, (await client.get("/f3")).text)
+                self.assertEqual(
+                    200, (await client.get(f"/f3/{child_id}")).status_code)
                 await self.finished(declaration)
                 self.assertNotIn(child_id, (await client.get("/f3")).text)
+                self.assertEqual(
+                    404, (await client.get(f"/f3/{child_id}")).status_code)
+
+    async def test_its_own_page_is_there_when_the_list_ends_before_it(self):
+        declaration, client, _text = await self.pressed(stored.FAILURES[0])
+        child_id = declaration["child_id"]
+        with patch.object(runtime_module, "RECONCILIATION_LIST_LIMIT", 0):
+            listed = await client.get("/f3")
+            self.assertEqual(200, listed.status_code)
+            self.assertNotIn(child_id, listed.text)
+            shown = await client.get(f"/f3/{child_id}")
+        self.assertEqual(200, shown.status_code)
+        self.assertIn(child_id, shown.text)
 
     async def test_a_confirmed_release_is_shown_as_before(self):
         declaration, _client, text = await self.pressed()

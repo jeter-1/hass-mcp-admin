@@ -29,7 +29,11 @@ import httpx  # noqa: E402
 
 from ha_mcp_engineering.approval_identity import AdministratorVerdict  # noqa: E402
 from ha_mcp_engineering.approval_web import IngressApprovalApplication  # noqa: E402
+from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration  # noqa: E402
 from tests.approval_identity_support import StaticAdministratorVerifier  # noqa: E402
+from tests.test_f3_runtime_integration import (  # noqa: E402
+    _UnusedExactConfigurationGateway,
+)
 from tests.test_hamcp253_record_acknowledgement import (  # noqa: E402
     PROJECTION_WARNING,
     Hamcp253Case,
@@ -85,6 +89,19 @@ class Hamcp253IngressCase(Hamcp253Case):
             RuntimeShim(self.service), administrator_verifier=self.verifier
         )
         return self.application.create()
+
+    def mount_with_runtime(self):
+        """As in the add-on: only the runtime can prove that a record is gone."""
+
+        self.service.f3_runtime = F3RuntimeIntegration(
+            service=self.service,
+            storage_root=str(self.repository.root),
+            configuration_gateway=_UnusedExactConfigurationGateway(),
+            backup_gateway=None,
+            lifecycle_gateway=None,
+            retention_days=90,
+        )
+        return self.mount()
 
     @staticmethod
     def review_path(record_id, kind="change_plan"):
@@ -174,7 +191,7 @@ class IngressReviewPageTests(Hamcp253IngressCase):
         (plan_id,) = await self.projection_failed_plans()
         healthy = (await self.update_plan())["plan_id"]
         view = self.inspect_record("change_plan", plan_id)
-        app = self.mount()
+        app = self.mount_with_runtime()
         async with ingress_client(app) as client:
             response = await client.get(self.review_path(plan_id))
             self.assertEqual(response.status_code, 200)

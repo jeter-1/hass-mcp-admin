@@ -25,7 +25,7 @@ MARKER = "synthetic-private-detail"
 
 class RecordPageTests(Hamcp253IngressCase):
     async def test_an_absent_record_is_still_not_found(self):
-        app = self.mount()
+        app = self.mount_with_runtime()
         async with ingress_client(app) as client:
             for kind in ("change_plan", "execution_task"):
                 with self.subTest(kind=kind):
@@ -35,7 +35,7 @@ class RecordPageTests(Hamcp253IngressCase):
 
     async def test_a_lookup_that_failed_does_not_say_absent(self):
         (plan_id,) = await self.projection_failed_plans()
-        app = self.mount()
+        app = self.mount_with_runtime()
         failures = (
             OSError(MARKER),
             RuntimeError(MARKER),

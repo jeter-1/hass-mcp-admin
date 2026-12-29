@@ -28,6 +28,7 @@ from .health_scan import HealthScanFence
 from ..governance.task_storage import (
     ExecutionTaskStorageError,
     TaskHealthSnapshotSuperseded,
+    listed_names,
 )
 from ..governance.operational_lifecycle import LifecycleGatewayError
 from ..f3.executor import (
@@ -8199,6 +8200,38 @@ class F3RuntimeIntegration:
         except GovernanceError:
             return frozenset()
 
+    def absence_is_proven(
+        self, kind: str, record_id: str, *, plan_id: str | None = None
+    ) -> bool:
+        """HAMCP-878: whether a record that was not found is really not there.
+
+        The lookups use ``Path.glob``, which takes a folder that cannot be
+        listed for an empty one. Here that proves nothing, and neither does a
+        name that is there after all. The start makes these folders, so one
+        that is gone proves nothing either.
+        """
+
+        plans, tasks = self.service.repository, self.service.task_repository
+        if kind == "change_plan":
+            places = [
+                (plans.quarantine, f"{record_id}.*.corrupt"),
+                (plans.operational_quarantine, f"{record_id}.*.corrupt"),
+            ]
+        else:
+            places = [
+                (tasks.root, f"*.{record_id}.json"),
+                (tasks.quarantine, f"*.{record_id}.*.corrupt"),
+            ]
+            if plan_id is not None:
+                places += [
+                    (tasks.root, f"{plan_id}.*.json"),
+                    (tasks.quarantine, f"{plan_id}.*.corrupt"),
+                ]
+        try:
+            return not any(listed_names(*place) for place in places)
+        except OSError:
+            return False
+
     def _inverse_context_or_missing(
         self, child_id: str, *, health_data: Any = None
     ) -> tuple[Any, frozenset[str]]:
@@ -10886,11 +10919,14 @@ class F3RuntimeIntegration:
         except ExecutionTaskStorageError:
             return None
 
-    def _undo_may_hold(self, child_id: str, *, health_data: Any) -> bool:
+    def _undo_may_hold(
+        self, child_id: str, *, health_data: Any, page: bool = False
+    ) -> bool:
         """Whether an ended step may keep its rows for an undo.
 
         HAMCP-829: it may when its plan or task cannot be used. This only
-        keeps the step in the list; no release is decided here.
+        keeps the step in the list; no release is decided here. HAMCP-878: on
+        the page also when another step of its change cannot be read.
         """
 
         try:
@@ -10899,6 +10935,21 @@ class F3RuntimeIntegration:
             ) != (None, frozenset())
         except (GovernanceError, ExecutionTaskStorageError):
             return True
+        except ExecutionStorageError:
+            if not page:
+                raise
+            self._readiness_fault("reconciliation")
+            return True
+
+    def _step_is_unreadable(self, child_id: str) -> bool:
+        """The page goes on without this step's record; the fault is noted."""
+
+        try:
+            self.children.record_and_runtime(child_id)
+        except ExecutionStorageError:
+            self._readiness_fault("reconciliation")
+            return True
+        return False
 
     def reconciliation_page(self) -> dict[str, Any]:
         """The list of the page: the items and whether there are more.
@@ -10915,13 +10966,12 @@ class F3RuntimeIntegration:
 
     def _reconciliation_page(self) -> dict[str, Any]:
         limit = RECONCILIATION_LIST_LIMIT
-        items = self._run_reconciliation_steps(limit=limit + 1)
+        lock_records = self.locks.records()
+        held = frozenset(row.task_id for row in self._f3_hold_rows(lock_records))
+        items = self._run_reconciliation_steps(limit=limit + 1, page_holds=held)
         if len(items) <= limit:
             listed = {item["child_id"] for item in items}
-            lock_records = self.locks.records()
-            for child_id in sorted(
-                {row.task_id for row in self._f3_hold_rows(lock_records)} - listed
-            ):
+            for child_id in sorted(held - listed):
                 items.append(self._hold_item(child_id, lock_records))
                 if len(items) > limit:
                     break
@@ -10955,7 +11005,9 @@ class F3RuntimeIntegration:
             not in self.service.task_repository.f3_task_ids()
         ):
             return None
-        items = self._run_reconciliation_steps(declarations=(declaration,))
+        items = self._run_reconciliation_steps(
+            declarations=(declaration,), page_holds=frozenset()
+        )
         return items[0] if items else None
 
     @staticmethod
@@ -11041,8 +11093,14 @@ class F3RuntimeIntegration:
         limit: int = RECONCILIATION_LIST_LIMIT,
         declarations: Any = None,
         keep_all: bool = False,
+        page_holds: frozenset[str] | None = None,
     ):
-        """The items, also of given ``declarations`` or without the filters."""
+        """The items, also of given ``declarations`` or without the filters.
+
+        ``page_holds`` is only for the page: the steps with a hold. One whose
+        record cannot be read is left out here, and the page adds it from its
+        lock rows. For everybody else it stops the list as before.
+        """
 
         items = []
         lock_records = (self.locks.records() if health_data is None
@@ -11063,6 +11121,10 @@ class F3RuntimeIntegration:
         )):
             yield
             child_id = declaration["child_id"]
+            if page_holds and child_id in page_holds and self._step_is_unreadable(
+                child_id
+            ):
+                continue
             record = (self.children.get(child_id) if health_data is None
                       else health_data["records"][child_id])
             runtime = (self.children.runtime(child_id) if health_data is None
@@ -11089,7 +11151,8 @@ class F3RuntimeIntegration:
                 # HAMCP-797: also a child whose plan or task is gone.
                 and not (declaration["child_id"] in lock_task_ids
                          and self._undo_may_hold(
-                             declaration["child_id"], health_data=health_data
+                             declaration["child_id"], health_data=health_data,
+                             page=page_holds is not None,
                          ))
             ):
                 continue
@@ -11479,9 +11542,37 @@ class F3RuntimeIntegration:
             return self._checked_hold_without_plan(child_id)
         except (
             GovernanceError, ExecutionStorageError, DurableLockError, OSError,
+            ChangePlanStorageError, ExecutionTaskStorageError,
         ):
             # OSError: the plan store may not even look up a file (HAMCP-942).
             return "records_unreadable"
+
+    def _surviving_records_differ(
+        self, declaration: dict[str, Any], missing: frozenset[str]
+    ) -> bool:
+        """Whether a record that is still stored is not the declared one.
+
+        The stores find a file by its name; what is in it is compared here.
+        """
+
+        plan_id, plan_hash = declaration["plan_id"], declaration["plan_hash"]
+        task_id = declaration["public_task_id"]
+        if "plan" not in missing:
+            plan = self.service.repository.read_for_inspection(plan_id)
+            if plan is None:
+                raise ChangePlanStorageError("plan went away while it was read")
+            if (plan.plan_id, self.service.plan_hash(plan)) != (
+                plan_id, plan_hash
+            ):
+                return True
+        if "task" not in missing:
+            task = self.service.task_repository.read_for_inspection(task_id)
+            if task is None:
+                raise ExecutionTaskStorageError("task went away while it was read")
+            return (task.task_id, task.plan_id, task.plan_hash) != (
+                task_id, plan_id, plan_hash
+            )
+        return False
 
     def _checked_hold_without_plan(self, child_id: str) -> _HoldWithoutPlan | str:
         lock_records = self.locks.records()
@@ -11496,6 +11587,17 @@ class F3RuntimeIntegration:
         missing = self._missing_sources(declaration)
         if not missing:
             return "records_exist"
+        plan_id = declaration["plan_id"]
+        if (
+            "plan" in missing
+            and not self.absence_is_proven("change_plan", plan_id)
+        ) or (
+            "task" in missing
+            and not self.absence_is_proven(
+                "execution_task", task_id, plan_id=plan_id
+            )
+        ):
+            return "records_unreadable"
         record = self.children.get(child_id)
         runtime = self.children.runtime(child_id)
         if (
@@ -11513,6 +11615,8 @@ class F3RuntimeIntegration:
             parents[task_id] is None and "task" not in missing
         ):
             return "parent_active"
+        if self._surviving_records_differ(declaration, missing):
+            return "records_differ"
         if not all(item.conflict_hold for item in rows):
             return "not_a_hold"
         tokens = runtime["selective_hold_tokens"]
