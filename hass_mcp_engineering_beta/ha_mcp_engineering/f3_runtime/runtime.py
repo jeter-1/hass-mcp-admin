@@ -11680,23 +11680,27 @@ class F3RuntimeIntegration:
         )
         if result is HoldReleaseResult.UNKNOWN:
             return answer("result_not_known")
-        released = result is not HoldReleaseResult.UNCHANGED
-        try:
-            self.children.update_runtime(
-                child_id,
-                changes=(
-                    {"reconciliation_result": "hold_release_finalized"}
-                    if released else
-                    {"selective_hold_tokens": hold.runtime["selective_hold_tokens"]}
-                ),
-                # Only the record this release wrote: never over a newer one.
-                expected=stored,
-            )
-        except ExecutionStorageError:
-            # Without the mark nothing is owed; without the tokens the rows
-            # still block, and a start writes the tokens from them.
-            self._sweep_failures += 1
-        if not released:
+        # A release that is not confirmed gets no mark: it would claim more
+        # than is known. Its older result stays; if that names a lock cleanup,
+        # the next pass ends it.
+        if result is not HoldReleaseResult.GONE_UNCONFIRMED:
+            try:
+                self.children.update_runtime(
+                    child_id,
+                    changes=(
+                        {"reconciliation_result": "hold_release_finalized"}
+                        if result is HoldReleaseResult.RELEASED else
+                        {"selective_hold_tokens":
+                         hold.runtime["selective_hold_tokens"]}
+                    ),
+                    # Only the record this release wrote: never over a newer one.
+                    expected=stored,
+                )
+            except ExecutionStorageError:
+                # Without the mark nothing is owed; without the tokens the rows
+                # still block, and a start writes the tokens from them.
+                self._sweep_failures += 1
+        if result is HoldReleaseResult.UNCHANGED:
             return answer("not_released")
         self._clear_released_fault(child_id, fault, revision)
         return answer(result.value)
