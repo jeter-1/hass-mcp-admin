@@ -386,6 +386,9 @@ accepts.
   There are two cases. The owner accepted the second one as a known limit of this
   release (D217b); a fix is considered for a later release.
   - **The disk cannot read the file.** While the disk cannot read a stored plan, health answers and names that plan. If its change has not ended, new plans are usually refused. If its change has started and has not ended, other approved changes are refused too, from the next recovery check on (about every 30 seconds). Once the file can be read, both end without a restart: usually after the next recovery check, at the latest after about five minutes. Health names the plan as damaged until the next start.
+
+    In a rarer fault the disk cannot even look up the file. Then health gives no answer, and the list of plans can fail too, until the disk works again.
+
   - **The content of the file is damaged.** If a stored plan is damaged while the server runs, no further change is made until you restart the add-on once. Health names the plan. If this stays after the restart, restore the whole add-on backup from before the damage. In a rare case another unfinished change ends and asks for a manual check. 2.20.0 usually does not start again after such damage. If the file holds another plan's record, it may start, and it can then write into that other plan's record. (2.20.0 is 2.4.2-beta.25.)
   - **The rule for damaged content also holds for a damaged task record** of an older
     change that has no stored list of steps (manifest).
