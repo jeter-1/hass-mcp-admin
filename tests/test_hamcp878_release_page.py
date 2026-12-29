@@ -22,6 +22,7 @@ from tests.test_hamcp937_passing_read_error import out_of_reach
 
 from ha_mcp_engineering.approval_web import (
     _HOLD_REFUSALS, create_approval_application)
+from ha_mcp_engineering.f3.locks import LockStorageError
 from ha_mcp_engineering.f3_runtime import runtime as runtime_module
 
 ACTION = "release_hold_without_plan"
@@ -203,6 +204,47 @@ class ReleasePageTests(_Panel, release._Script):
                 self.assertEqual(
                     status == "gone_unconfirmed", STILL_UNKNOWN in answer.text)
                 self.assertEqual(code == 200, ASKED_NOTHING in answer.text)
+
+    async def test_a_release_that_is_not_confirmed_is_not_called_released(self):
+        """The real answer, and every page of the step after it."""
+
+        cleanup = runtime_module.TERMINAL_PARENT_CLEANUP_PENDING
+        for old in ("transition_processed", cleanup):
+            with self.subTest(old=old):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                child_id = await self.held()
+                self.f3.children.update_runtime(
+                    child_id, changes={"reconciliation_result": old})
+                client = self.panel()
+                _page, found = await self.show(client, child_id)
+
+                def fails(stage):
+                    if stage == "after_state_replace":
+                        raise LockStorageError("synthetic")
+
+                with patch.object(self.f3.locks, "_fault_hook", fails):
+                    answer = await self.send(client, child_id, found[ACTION])
+                self.assertEqual(200, answer.status_code)
+                self.assertIn("<h1>Lock release not confirmed</h1>", answer.text)
+                self.assertIn("could not confirm that this is saved", answer.text)
+                shown = [answer.text, (await client.get("/f3")).text]
+                after = await client.get(f"/f3/{child_id}")
+                # Only a cleanup that is still to end keeps the step listed.
+                self.assertEqual(
+                    200 if old == cleanup else 404, after.status_code)
+                self.assertEqual(old == cleanup, child_id in shown[1])
+                shown.append(after.text)
+                self.assertNotIn(ACTION, forms(after.text))
+                for page in shown:
+                    self.assertNotIn("Lock released", page)
+                    self.assertNotIn("The lock is released", page)
+                    self.assertNotIn("hold_release_finalized", page)
+                await self.recover()
+                self.assertIn(
+                    "No unresolved F3 executions or holds.",
+                    (await client.get("/f3")).text)
+                self.assert_released(child_id)
 
     async def test_the_old_actions_still_work_the_old_way(self):
         child_id = await self.held()

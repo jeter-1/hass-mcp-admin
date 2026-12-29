@@ -835,10 +835,10 @@ class CombinationTests(_Script):
 class FailureTests(_Script):
     """The answer after a failure says what is stored, and a start heals it."""
 
-    async def fails(self, first, then=None, *, power_cut=False):
+    async def fails(self, first, then=None, *, power_cut=False, child_id=None):
         """Release with one fault; the answer and what a restart makes of it."""
 
-        child_id = await self.held()
+        child_id = child_id or await self.held()
         locks, children = self.f3.locks, self.f3.children
         path = Path(locks.state_path)
         offer, sent = self.offer(child_id), self.traffic()
@@ -951,6 +951,9 @@ class FailureTests(_Script):
                 self.assertEqual("gone_unconfirmed", status)
                 self.assertEqual([], self.own_rows(child_id))
                 self.assertEqual([], self.hold_tokens(child_id))
+                self.assertNotEqual(
+                    "hold_release_finalized",
+                    self.f3.children.runtime(child_id)["reconciliation_result"])
                 await self.stays_released(child_id)
 
     async def test_the_old_rows_are_back_after_a_power_cut(self):
@@ -1022,6 +1025,212 @@ class FailureTests(_Script):
                 ("refused", "changed_since_the_page"), self.press(child_id, offer))
         self.assertEqual(before, self.store_bytes())
         self.assert_held(child_id)
+
+
+class OldResultTests(FailureTests):
+    """A release that is not confirmed leaves the step's older result there.
+
+    No later pass may read a duty out of it, whatever it was.
+    """
+
+    MARK = "hold_release_finalized"
+    CLEANUP = runtime_module.TERMINAL_PARENT_CLEANUP_PENDING
+    #: Every result such a hold can have. A retry also has a wait and a fault.
+    RESULTS = (
+        None, "transition_processed", "observation_pending",
+        runtime_module.RECORD_AUDIT_PENDING_REASON,
+        "read_only_reconciliation_completed", "hold_retained",
+        "manual_review_closed_unresolved_hold_retained",
+    )
+    RETRIES = (
+        "bounded_retry", runtime_module.TERMINAL_PARENT_READBACK_PENDING, CLEANUP,
+    )
+
+    async def in_doubt(self):
+        """A helper change that never was confirmed, sent a day ago."""
+
+        task_id = await self._dispatch_helper_observing(failed_reads=50)
+        child_id, parent = await self._strand(task_id)
+        with patch.object(runtime_module, "_NEVER_AN_UNDO_CAPABILITIES", frozenset()):
+            self.plan_path(parent.plan_id).unlink()
+            await self.recover()
+        self.assert_held(child_id)
+        self.clock[0] += timedelta(hours=24)
+        return child_id
+
+    def result(self, child_id):
+        return self.f3.children.runtime(child_id)["reconciliation_result"]
+
+    def older(self, child_id, value):
+        retry = value in self.RETRIES
+        self.f3.children.update_runtime(child_id, changes={
+            "reconciliation_result": value,
+            "backoff_seconds": 300 if retry else 0,
+            "next_eligible_at": (
+                self.clock[0] + timedelta(seconds=300)).isoformat()
+            if retry else None,
+        })
+        if retry:
+            self.f3._readiness_fault("recovery_child:" + child_id)
+
+    async def seen(self, child_id):
+        """What health, the page and the next change see of the step."""
+
+        inventory = (await self.f3.async_health())["downgrade_inventory"]
+        return {
+            "pending": {name: count for name, count
+                        in inventory["pending"].items() if count},
+            "permanent": inventory["permanent_holds"],
+            "ready": self.f3.readiness_state(),
+            "faults": sorted(self.f3._readiness_faults),
+            "counts": self.f3._unsettled_counts(),
+            "listed": [item["child_id"]
+                       for item in self.f3.reconciliation_page()["items"]],
+            "offer": self.offer(child_id),
+            "rows": self.own_rows(child_id),
+            "tokens": self.hold_tokens(child_id),
+            "decisions": len(self.decisions()),
+            "outcome": self.f3.children.get(child_id).normalized_outcome,
+        }
+
+    async def course(self, make, value, first):
+        """The release, two passes and a restart, and what each one showed."""
+
+        await self.asyncTearDown()
+        await self.asyncSetUp()
+        child_id = await make()
+        self.older(child_id, value)
+        if first is None:
+            sent = self.traffic()
+            self.assertEqual(
+                ("released", None), self.press(child_id, self.offer(child_id)))
+            self.assertEqual(self.MARK, self.result(child_id))
+        else:
+            _child, status, _hold = await self.fails(first, child_id=child_id)
+            sent = self.traffic()
+            self.assertEqual("gone_unconfirmed", status)
+            # Nothing is claimed, and nothing else is written over it.
+            self.assertEqual(value, self.result(child_id))
+        shown = [await self.seen(child_id)]
+        for _ in range(2):
+            await self.recover()
+            shown.append(await self.seen(child_id))
+        await self.restart()
+        shown.append(await self.seen(child_id))
+        self.assertEqual(sent, self.traffic())
+        self.assertEqual([], shown[0]["faults"])
+        self.assertEqual("no_hold", shown[0]["offer"]["reason"])
+        return shown
+
+    async def as_after_released(self, make, values):
+        for value in values:
+            released = await self.course(make, value, None)
+            for first in ("after_state_replace", "the folder is not synced"):
+                with self.subTest(old=value, first=first):
+                    shown = await self.course(make, value, first)
+                    if value == self.CLEANUP:
+                        # Pending and listed until the next pass has ended it.
+                        self.assertEqual(
+                            {"parent_cleanup_pending": 1}, shown[0]["pending"])
+                        self.assertEqual(1, len(shown[0]["listed"]))
+                        shown[0].update(pending={}, listed=[])
+                    self.assertEqual({}, released[0]["pending"])
+                    self.assertEqual([], released[0]["listed"])
+                    self.assertEqual(released, shown)
+                    self.assertTrue(shown[-1]["ready"]["execution_ready"])
+
+    async def test_a_verified_change_owes_nothing(self):
+        await self.as_after_released(self.held, self.RESULTS)
+
+    async def test_a_verified_change_with_a_retry_owes_nothing(self):
+        await self.as_after_released(self.held, self.RETRIES)
+
+    async def test_a_change_in_doubt_owes_nothing(self):
+        await self.as_after_released(self.in_doubt, self.RETRIES)
+
+    async def cleanup_mark_on_a_hold(self):
+        """The one way to it: two stops of the process, and "read again"."""
+
+        task_id = await self._dispatch_helper_observing(failed_reads=50)
+        child_id, parent = await self._strand(task_id)
+        with patch.object(self.f3, "_execute_child", side_effect=_Stop), \
+                self.assertRaises(_Stop):
+            await self.recover()
+        self.assertEqual(self.CLEANUP, self.result(child_id))
+        self.assertFalse(self.f3.children.get(child_id).terminal)
+        self._compose()
+        state = self.f3.children.runtime(child_id)
+        declaration = self.f3.children.declaration(child_id)
+        with patch.object(self.f3, "_project", side_effect=_Stop), \
+                self.assertRaises(_Stop):
+            await self.f3.reconcile_child(
+                child_id=child_id, action="rerun_observation",
+                record_generation=state["record_generation"],
+                prepared_hash=declaration["prepared_operation_hash"],
+                hold_generation_binding="", authorized_principal=PRINCIPAL)
+        self.plan_path(parent.plan_id).unlink()
+        self._compose()
+        self.clock[0] += timedelta(hours=24)
+        self.assertEqual(self.CLEANUP, self.result(child_id))
+        self.assert_held(child_id)
+        return child_id
+
+    async def test_a_cleanup_mark_on_a_hold_ends(self):
+        for passes_first in (False, True):
+            with self.subTest(a_pass_before_the_release=passes_first):
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+                child_id = await self.cleanup_mark_on_a_hold()
+                if passes_first:
+                    # The step cannot free a hold, and says so.
+                    await self.recover()
+                    self.assertEqual(self.CLEANUP, self.result(child_id))
+                    self.assertEqual(
+                        ["recovery_child:" + child_id],
+                        list(self.f3._readiness_faults))
+                sent = self.traffic()
+                _child, status, _hold = await self.fails(
+                    "after_state_replace", child_id=child_id)
+                self.assertEqual("gone_unconfirmed", status)
+                self.assertEqual(self.CLEANUP, self.result(child_id))
+                self.assertEqual({}, dict(self.f3._readiness_faults))
+                await self.restart()
+                self.assert_released(child_id)
+                await self.recover()
+                await self.recover()
+                self.assert_released(child_id)
+                self.assertNotEqual(self.CLEANUP, self.result(child_id))
+                self.assertEqual([], self.f3.reconciliation_page()["items"])
+                self.assertEqual(sent, self.traffic())
+
+    async def test_after_a_power_cut_it_is_offered_again(self):
+        for make in (self.held, self.in_doubt):
+            for value in (*self.RESULTS, *self.RETRIES):
+                with self.subTest(make=make.__name__, old=value):
+                    await self.asyncTearDown()
+                    await self.asyncSetUp()
+                    child_id = await make()
+                    self.older(child_id, value)
+                    sent = self.traffic()
+                    _child, status, hold = await self.fails(
+                        "the folder is not synced", power_cut=True,
+                        child_id=child_id)
+                    self.assertEqual("gone_unconfirmed", status)
+                    await self.restart()
+                    for _ in range(2):
+                        await self.recover()
+                    self.assertEqual(hold, self.own_rows(child_id))
+                    self.assert_held(child_id)
+                    self.assertEqual(
+                        ("released", None),
+                        self.press(child_id, self.offer(child_id)))
+                    self.assertEqual(self.MARK, self.result(child_id))
+                    await self.recover()
+                    self.assert_released(child_id, decisions=2)
+                    self.assertEqual(sent, self.traffic())
+
+
+without_inherited_tests(OldResultTests)
 
 
 class InterruptedTests(_Script):
