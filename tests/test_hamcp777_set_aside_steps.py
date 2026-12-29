@@ -730,6 +730,34 @@ class _TimedSteps(_SetAside):
     async def test_each_stop_is_finished_by_the_next_start(self):
         await self.assert_each_stop_is_finished_by_the_next_start()
 
+    async def test_a_release_that_fails_keeps_every_reservation(self):
+        """The step has ended, but its rows are still there: nothing is free."""
+
+        await self.make()
+        for which in ("plan", "task"):
+            with self.subTest(record=which):
+                root = self.damaged_copy(which)
+                self.at(self.sent_at + timedelta(seconds=60))
+                service = self.start(root)
+                await self.sweep(service, self.clock(), "startup")
+                reserved = self.reserved(service)
+                self.assertTrue(reserved)
+                due = self.sent_at + DAY
+                with patch.object(
+                    F3RuntimeIntegration, "_release_timed_hold",
+                    side_effect=OSError("synthetic"),
+                ) as failing:
+                    await self.sweep(service, due)
+                failing.assert_called()
+                self.assertTrue(self.step(service).terminal)
+                self.assertTrue(self.rows(service))
+                self.assertEqual(reserved, self.reserved(service))
+                result, sent = await self.again(service)
+                self.assertEqual(0, sent)
+                self.assertEqual("failed_pre_dispatch", result["task_state"])
+                await self.sweep(service, due + timedelta(hours=1))
+                self.assert_done(service, root)
+
     async def test_rows_that_differ_stay(self):
         await self.assert_rows_that_differ_stay()
 
@@ -855,6 +883,113 @@ class CoreRestartTests(_Lifecycle):
                 moment + timedelta(minutes=20)).isoformat()
 
         await self.clean_up_is_whole(change=one_later)
+
+    async def test_no_row_counts_as_expired_before_all_of_them_have(self):
+        """The lock store itself names all rows of the step, or none."""
+
+        def one_later(_state, rows):
+            moment = datetime.fromisoformat(rows[-1]["lease_expires_at"])
+            rows[-1]["lease_expires_at"] = (
+                moment + timedelta(minutes=20)).isoformat()
+
+        await self.make_ended("verification_mismatch")
+        for which in ("plan", "task"):
+            with self.subTest(record=which):
+                service = self.start(self.damaged_copy(which, change=one_later))
+                locks = service.f3_runtime.locks
+                keys = [row[0] for row in self.rows(service)]
+                self.assertLess(1, len(keys))
+                first = self.ended_at + timedelta(minutes=15)
+                self.assertEqual((), locks.expired_records(now=first))
+                self.assertEqual(keys, sorted(
+                    row.key for row in locks.expired_records(
+                        now=first + timedelta(minutes=30))))
+
+    async def assert_does_not_end(self, *, change=None, tokens=None):
+        """A sent step stays open and keeps its rows, long after 24 hours."""
+
+        get = ChildExecutionRepository.get
+
+        def recorded(children, child_id):
+            record = get(children, child_id)
+            if tokens is None or child_id != self.child_id:
+                return record
+            named = tokens(record.lock_tokens)
+            return dataclasses.replace(
+                record, lock_tokens=named,
+                dispatch_intent={**record.dispatch_intent, "lock_tokens": named})
+
+        for which in ("plan", "task"):
+            with self.subTest(record=which), \
+                    patch.object(ChildExecutionRepository, "get", recorded):
+                root = self.damaged_copy(which, change=change)
+                self.at(self.sent_at + timedelta(seconds=60))
+                service = self.start(root)
+                await self.sweep(service, self.clock(), "startup")
+                held = self.rows(service)
+                self.assertTrue(held)
+                for hours in (24.1, 24.2, 30):
+                    await self.sweep(
+                        service, self.sent_at + timedelta(hours=hours))
+                    self.assertFalse(self.step(service).terminal)
+                    self.assertEqual(held, self.rows(service))
+                self.assertEqual(0, self.release_entries(root))
+                self.assertEqual(self.sent, self.sends())
+
+    async def test_a_hold_on_every_row_does_not_end_by_time(self):
+        """Every row is the recorded one, but none is an ordinary row."""
+
+        def held(_state, rows):
+            for row in rows:
+                row["conflict_hold"] = True
+
+        await self.make()
+        await self.assert_does_not_end(change=held)
+
+    async def test_a_recorded_lock_without_its_row_does_not_end_by_time(self):
+        """Every row is recorded and declared; the record names one more."""
+
+        def one_more(tokens):
+            last = tokens[-1]
+            return [*tokens, {**last, "key": last["key"] + "x"}]
+
+        await self.make()
+        await self.assert_does_not_end(tokens=one_more)
+
+    async def test_a_declared_lock_that_is_nowhere_does_not_end_by_time(self):
+        """Rows and record agree, but one declared lock is in neither."""
+
+        await self.make()
+        self.assertLess(1, len(self.rows(self.service)))
+        gone = self.rows(self.service)[-1][0]
+
+        def without(state, rows):
+            state["records"].remove(
+                next(row for row in rows if row["key"] == gone))
+
+        await self.assert_does_not_end(
+            change=without,
+            tokens=lambda tokens: [
+                item for item in tokens if item["key"] != gone])
+
+    async def test_only_a_decided_end_counts_its_rows_as_expired(self):
+        """The lock store names no row of a step that needs a manual check."""
+
+        for outcome, decided in (("verification_mismatch", True), (MANUAL, False)):
+            if not decided:
+                await self.asyncTearDown()
+                await self.asyncSetUp()
+            await self.make_ended(outcome)
+            for which in ("plan", "task"):
+                with self.subTest(outcome=outcome, record=which):
+                    service = self.start(self.damaged_copy(which))
+                    keys = [row[0] for row in self.rows(service)]
+                    self.assertTrue(keys)
+                    self.assertEqual(
+                        keys if decided else [],
+                        sorted(row.key for row in
+                               service.f3_runtime.locks.expired_records(
+                                   now=self.ended_at + timedelta(minutes=30))))
 
     def create(self, service):
         return service.create_home_assistant_restart_plan()

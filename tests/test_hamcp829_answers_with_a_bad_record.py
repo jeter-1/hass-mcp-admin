@@ -29,6 +29,9 @@ from ha_mcp_engineering.governance.service import (  # noqa: E402
     MAX_HEALTH_DAMAGED_RECORDS,
     STORAGE_REFUSAL_NEXT_STEP,
 )
+from ha_mcp_engineering.governance.storage import (  # noqa: E402
+    ChangePlanStorageError,
+)
 from ha_mcp_engineering.governance.task_storage import (  # noqa: E402
     ExecutionTaskStorageError,
 )
@@ -226,6 +229,26 @@ class OneBadRecordTests(_BadRecord):
                 self.assertEqual("pending", found["status"])
                 self.assertLessEqual(1, found["pending"]["parent_not_finished"])
 
+    async def test_each_unusable_record_adds_one_to_the_downgrade_answer(self):
+        await self.two_changes()
+
+        async def owed(service):
+            await service.async_health_summary()
+            found = await service.f3_runtime.async_health()
+            return found["downgrade_inventory"]["pending"]["parent_not_finished"]
+
+        before = await owed(self.start(self.damaged_copy(None)))
+        for which in ("plan", "task"):
+            with self.subTest(record=which):
+                root = self.damaged_copy(None)
+                service = self.start(root)
+                pattern = f"{self.other_id}{'' if which == 'plan' else '.*'}.json"
+                (path,) = (
+                    path for path in root.rglob(pattern)
+                    if path.parent == self.stored(root, which).parent)
+                path.write_bytes(b"{")
+                self.assertEqual(before + 1, await owed(service))
+
     async def test_a_store_without_damage_says_nothing_new(self):
         await self.two_changes()
         service = self.start(self.damaged_copy(None))
@@ -261,6 +284,65 @@ class OneBadRecordTests(_BadRecord):
                 found = (await service.f3_runtime.async_health())[
                     "downgrade_inventory"]
                 self.assertLessEqual(1, found["pending"]["parent_not_finished"])
+
+
+    async def test_an_unusable_plan_degrades_the_plan_store(self):
+        await self.two_changes()
+        for which, state in (("plan", "degraded"), ("task", "healthy")):
+            with self.subTest(record=which):
+                service = self.service_on(which, "corrupt", when="after a list")
+                for health in (await service.async_health_summary(),
+                               service.health_summary()):
+                    self.assertEqual(state, health["storage_status"])
+                    self.assertEqual(state, health["storage"]["status"])
+
+    async def test_a_damaged_task_without_its_plan_is_no_missing_plan(self):
+        """The record is named, but no row says that a plan is stored."""
+
+        await self.two_changes()
+        for when in ("before any read", "after a list"):
+            with self.subTest(when=when):
+                service = self.service_on("task", "corrupt", when=when)
+                self.stored(service.repository.root, "plan").unlink()
+                for health in (await service.async_health_summary(),
+                               service.health_summary()):
+                    self.assertEqual(1, health["total_plans"])
+                    self.assertEqual(0, health["projection_failure_count"])
+                    self.assertEqual(
+                        [("execution_task", self.task_id)],
+                        [(row["kind"], row["id"])
+                         for row in health["damaged_records"]])
+                for page in (service.list_plans("", 20),
+                             await service.async_list_plans("", 20)):
+                    self.assertEqual(
+                        [self.other_id], [row["plan_id"] for row in page["plans"]])
+                    self.assertEqual([], page["projection_failures"])
+
+    async def test_health_counts_the_tasks_as_they_are_after_the_plans(self):
+        """Another reader finds a damaged task while health reads the plans."""
+
+        await self.two_changes()
+        root = self.damaged_copy(None)
+        service = self.start(root)
+        plans = service.repository.list
+        met = []
+
+        def meanwhile():
+            found = plans()
+            if not met:
+                steps.DAMAGES["corrupt"](self.stored(root, "task"), root)
+                service.task_repository.list()
+                service.task_repository.navigation_metrics()
+                met.append(len(service.task_repository.list()))
+            return found
+
+        service._health_cache = None
+        with patch.object(service.repository, "list", meanwhile):
+            health = service.health_summary()
+        self.assertEqual([1], met)
+        self.assertEqual(1, health["execution_tasks"]["record_count"])
+        self.assertEqual(
+            1, health["execution_tasks"]["storage"]["corruption_count"])
 
 
 class SecretKnownLaterTests(_BadRecord):
@@ -356,6 +438,19 @@ class StoreFailureTests(_BadRecord):
                 ErrorCode.EXECUTION_TASK_STORAGE_ERROR, "Synthetic failure."),
         ), self.assertRaises(GovernanceError):
             service.list_plans("", 20)
+
+
+    async def test_a_plan_that_no_record_explains_fails_the_list(self):
+        await self.two_changes()
+        service = self.start(self.damaged_copy(None))
+        self.assertEqual(2, service.list_plans("", 20)["returned"])
+        self.assertFalse(service.repository.is_unlisted(self.plan_id))
+        with patch.object(
+            service.repository, "get",
+            side_effect=ChangePlanStorageError("Synthetic failure."),
+        ), self.assertRaises(GovernanceError) as failed:
+            service.list_plans("", 20)
+        self.assertEqual(PLAN_ERROR, failed.exception.code.value)
 
 
 class RecordStaysInPlaceTests(_BadRecord):

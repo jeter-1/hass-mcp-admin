@@ -628,6 +628,31 @@ class RefusedJournalTests(_Journal):
                     self.assertTrue(failed.failed)
                     self.assertEqual(before, self.files())
 
+    async def test_no_task_is_saved_when_only_the_last_listing_fails(self):
+        """Every other look at the folder is good, so only this one can say it."""
+
+        for how in (OPENING, MIDDLE):
+            with self.subTest(how=how):
+                await self.fresh()
+                await self.cut_off("manifest")
+                tasks = self.service.task_repository
+                next(tasks.root.glob(f"{self.a['plan_id']}.*.json")).unlink()
+                before, listed = self.files(), tasks.files_of_plan
+                failed = FailedListing(tasks.root, how)
+
+                def cut_off_listing(plan_id):
+                    with patch.object(os, "scandir", failed):
+                        return listed(plan_id)
+
+                with patch.object(tasks, "files_of_plan", cut_off_listing), \
+                        patch.object(tasks, "save") as save, \
+                        self.assertRaisesRegex(
+                            StorageError, "^F3 task files cannot be listed$"):
+                    self.runtime.children._settle_initialization(tasks)
+                save.assert_not_called()
+                self.assertEqual(1, failed.failed)
+                self.assertEqual(before, self.files())
+
     async def test_what_only_the_second_look_finds_is_refused_too(self):
         """The first look passes over an error that has gone at the second."""
 
