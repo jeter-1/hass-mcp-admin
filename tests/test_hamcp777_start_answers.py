@@ -7,10 +7,13 @@ synthetic; nothing here talks to a Home Assistant.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import json
+import shutil
 import unittest
+from unittest.mock import patch
 
+from tests import test_f3_lock_manager as lock_tests
 from tests import test_hamcp777_restored_backup as restored
 from tests import test_hamcp777_set_aside_steps as steps
 from tests import test_hamcp911_interrupted_step as interrupted
@@ -161,6 +164,107 @@ class ThreeStepTests(interrupted._Interrupted):
                      self.runtime.locks.set_aside_locks().reservations},
                 )
 
+    async def stopped_before_any_step(self):
+        """The change is approved and stored; none of its steps has a record."""
+
+        self.created = await self.create_hvac_plan()
+        await self.approve(self.created)
+        kept = self.root.with_name(self.root.name + "-no-step")
+        self.addCleanup(shutil.rmtree, kept, ignore_errors=True)
+
+        def stop(*_args, **_kwargs):
+            shutil.copytree(self.root, kept)
+            raise SystemExit("synthetic kill")
+
+        with patch.object(self.runtime.children, "claim", stop), \
+                self.assertRaises(SystemExit):
+            await self.service.apply(
+                self.created["plan_id"], self.created["plan_hash"])
+        shutil.rmtree(self.root)
+        shutil.copytree(kept, self.root)
+        self.start_again()
+        self.assertEqual([None, None, None], self.records())
+        self.assertEqual((), tuple(self.runtime.locks.records()))
+
+    def step_ids(self):
+        task_id = self.task(self.created).task_id
+        return [step["child_id"] for step in
+                self.runtime.children.declarations_for_task(task_id)]
+
+    def records(self):
+        return [self.runtime.children.get(step) for step in self.step_ids()]
+
+    async def test_a_change_that_ended_before_any_step_needs_no_lock(self):
+        """Its task alone says that it ended: there is no step to ask."""
+
+        await self.stopped_before_any_step()
+        self.clock[0] += 25 * 3600 * interrupted.SECOND
+        for number in range(3):
+            await self.service.reconcile_execution_tasks(
+                trigger="periodic" if number else "startup")
+        self.assertEqual(
+            "failed_pre_dispatch", self.task(self.created).state.value)
+        self.assertEqual([None, None, None], self.records())
+        damaged = self.created["plan_id"]
+        self.files()[0].write_text("{", encoding="utf-8")
+        try:
+            self.start_with_a_survey()
+        except ExecutionTaskStorageError as exc:
+            self.fail(f"the start refused: {exc}")
+        aside = self.runtime.locks.set_aside_locks()
+        self.assertEqual(
+            {damaged}, {step.plan_id for step in aside.steps.values()})
+        self.assertEqual((), aside.reservations)
+
+        await self.runtime.recover_once("startup")
+        self.created = await self.create_hvac_plan()
+        self.assertNotEqual(damaged, self.created["plan_id"])
+        await self.approve(self.created)
+        result = await self.service.apply(
+            self.created["plan_id"], self.created["plan_hash"])
+        self.assertEqual("succeeded_verified", result["task_state"])
+        self.assertEqual(3, len(self.sent()))
+
+    async def test_a_lock_without_a_row_belongs_to_the_step_that_is_open(self):
+        """The first step that has not ended, not the last one of the change."""
+
+        for step in (None, 0, 1, 2):
+            with self.subTest(stopped_before=step):
+                await self.fresh()
+                if step is None:
+                    await self.stopped_before_any_step()
+                else:
+                    await self.stopped_before(step)
+                    rows = lock_rows(self.root / "plans")
+                    state = json.loads(rows.read_text(encoding="utf-8"))
+                    state["records"] = []
+                    rows.write_text(json.dumps(state), encoding="utf-8")
+                open_step = self.step_ids()[step or 0]
+                self.files()[1].write_text("{", encoding="utf-8")
+                self.start_with_a_survey()
+                locks = self.runtime.locks
+                self.assertEqual((), tuple(locks.records()))
+                aside = locks.set_aside_locks()
+                self.assertTrue(aside.reservations)
+                self.assertEqual(
+                    {open_step}, {item.task_id for item in aside.reservations})
+                blockers = locks.set_aside_blockers(
+                    [
+                        lock_tests.LockRequest(
+                            item.key, (lock_tests.LockScope.RESOURCE,),
+                            lock_tests.LockMode.EXCLUSIVE, ("synthetic",))
+                        for item in aside.reservations
+                    ],
+                    now=self.service.now(),
+                )
+                self.assertEqual(
+                    {(item.key, open_step, self.created["plan_id"],
+                      aside.steps[open_step].ends_after_send)
+                     for item in aside.reservations},
+                    {(item.key, item.task_id, item.plan_id,
+                      item.ends_after_send) for item in blockers},
+                )
+
 
 class OneSentStepTests(steps._Reload, unittest.IsolatedAsyncioTestCase):
     """One reload that was sent and has no known result."""
@@ -184,6 +288,41 @@ class OneSentStepTests(steps._Reload, unittest.IsolatedAsyncioTestCase):
                 except ExecutionTaskStorageError as exc:
                     self.fail(f"the start refused: {exc}")
                 self.assertEqual(expected, self.locks(service))
+
+    async def test_an_ended_step_does_not_stop_an_unrelated_change(self):
+        """Its rows are ordinary ones and their lease is over.
+
+        They stop the same change. Another one needs only what both can share.
+        """
+
+        await self.make_ended(steps.MANUAL)
+        for which in ("plan", "task"):
+            with self.subTest(record=which):
+                root = self.damaged_copy(which)
+                self.at(self.ended_at + timedelta(seconds=5))
+                service = self.start(root)
+                self.assertEqual((), self.reserved(service))
+                await self.sweep(service, self.clock(), "startup")
+                self.at(self.ended_at + timedelta(minutes=15))
+                held = [row for row in service.f3_runtime.locks.records()
+                        if row.task_id == self.child_id]
+                self.assertIn(
+                    ("home_assistant:core", "shared"),
+                    {(row.key, row.mode) for row in held})
+                for row in held:
+                    self.assertFalse(row.conflict_hold)
+                    self.assertLess(
+                        datetime.fromisoformat(row.lease_expires_at),
+                        self.clock())
+                self.lifecycle.mode = "success"
+                with patch.object(
+                    self, "create",
+                    lambda other: other.create_reload_plan(
+                        reload_target="script"),
+                ):
+                    result, sent = await self.again(service)
+                self.assertEqual("succeeded_verified", result["task_state"])
+                self.assertEqual(1, sent)
 
     async def test_what_an_earlier_start_reserved_is_over(self):
         """A later start in the same process that fails keeps none of it."""
