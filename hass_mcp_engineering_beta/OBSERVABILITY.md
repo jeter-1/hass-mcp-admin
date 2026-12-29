@@ -2011,6 +2011,9 @@ recovery check on (about every 30 seconds). Once the file can be read, both end
 without a restart: usually after the next recovery check, at the latest after
 about five minutes. Health names the plan as damaged until the next start.
 
+In a rarer fault the disk cannot even look up the file. Then health gives no
+answer, and the list of plans can fail too, until the disk works again.
+
 **A start without that proof (HAMCP-879).** The server opens with every governed
 change and every new direct control write refused; reads work, and
 `get_server_health` names the damaged record and the next step. Restart the

@@ -86,6 +86,9 @@ recovery check on (about every 30 seconds). Once the file can be read, both end
 without a restart: usually after the next recovery check, at the latest after
 about five minutes. Health names the plan as damaged until the next start.
 
+In a rarer fault the disk cannot even look up the file. Then health gives no
+answer, and the list of plans can fail too, until the disk works again.
+
 ### The restricted mode
 
 HAMCP-879. Without that proof, for example when a step record, a step list or

@@ -466,6 +466,15 @@ def name_is_free(path: Path) -> bool:
     return False
 
 
+def known_gone(path: Path) -> bool:
+    """Whether nothing is there. A name that cannot be looked up may exist."""
+
+    try:
+        return name_is_free(path)
+    except OSError:
+        return False
+
+
 def move_to_quarantine(path: Path, directory: Path) -> str | None:
     """HAMCP-777: move one record away without losing it or another copy.
 
@@ -854,7 +863,7 @@ class ChangePlanRepository:
                 self._remove_entry(plan_id)
             self.generation += 1
             if any(
-                path.exists()
+                not known_gone(path)
                 for plan_id in before.plan_ids - records.plan_ids
                 for path in self._read_paths(plan_id) or ()
             ):

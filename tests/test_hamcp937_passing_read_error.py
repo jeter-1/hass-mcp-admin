@@ -95,6 +95,28 @@ def unreadable(which, error):
         yield met
 
 
+@contextmanager
+def out_of_reach(path, error):
+    """This file can be neither read nor looked at; its folder is fine."""
+
+    looks = []
+
+    def refused(real):
+        def look(target=".", *args, **kwargs):
+            if isinstance(target, (str, Path)) and Path(target) == path:
+                looks.append(target)
+                raise error
+            return real(target, *args, **kwargs)
+        return look
+
+    with (
+        unreadable(path, error) as met,
+        patch.object(storage.os, "stat", refused(storage.os.stat)),
+        patch.object(storage.os, "lstat", refused(storage.os.lstat)),
+    ):
+        yield met, looks
+
+
 class ServiceCase(unittest.IsolatedAsyncioTestCase):
     """The whole service. The plan under test, and healthy ones if named."""
 
@@ -600,6 +622,27 @@ class UnreadFilesTests(records.StoreCase):
             self.assertEqual((good,), plans.navigation_plan_ids(limit=10))
             self.assertNotIn(bad, plans.active_plan_ids())
 
+    def test_a_plan_that_came_back_and_cannot_be_looked_at_is_kept(self):
+        """The repeated survey of a start goes on; the plan is not lost."""
+
+        for number in PASSING:
+            with self.subTest(error=errno.errorcode[number]):
+                self.setUp()
+                good, back = self.plan(), self.plan()
+                plans = ChangePlanRepository(
+                    self.root, set_aside=records.SetAsideRecords(
+                        plan_ids=frozenset({back}),
+                        bad_plans=frozenset({back})))
+                error = OSError(number, "made up")
+                with out_of_reach(self.plan_file(back), error) as (_, looks):
+                    plans.replace_set_aside(records.SetAsideRecords())
+                    self.assertTrue(looks)
+                    self.assertEqual(good, plans.get(good).plan_id)
+                    # Not "gone": it counts as one that may be open.
+                    self.assertEqual((back,), plans.active_plan_ids())
+                self.assertEqual(
+                    {good, back}, {plan.plan_id for plan in plans.list()})
+
     def test_the_start_goes_on(self):
         bad = self.plan()
         plans = self.start_without(bad)
@@ -680,6 +723,70 @@ class TaskTests(records.StoreCase):
         self.assertEqual(both, set(tasks.nonterminal_task_ids()))
         self.assertEqual(
             bad.task_id, tasks.get_for_plan(bad.plan_id).task_id)
+
+    def test_a_task_that_cannot_be_looked_at_stops_no_other_plan(self):
+        for scan in ("start", "list", "new file"):
+            for number in PASSING:
+                with self.subTest(scan=scan, error=errno.errorcode[number]):
+                    self.setUp()
+                    self.check_look(scan, OSError(number, "made up"))
+
+    def check_look(self, scan, error):
+        tasks = records.ExecutionTaskRepository(self.root)
+        good = self.task(tasks)
+        # Another store writes the file: this one meets it as a new name.
+        writer = tasks if scan != "new file" else (
+            records.ExecutionTaskRepository(self.root))
+        bad = self.task(writer)
+        path = self.task_file(bad)
+        both = {bad.task_id, good.task_id}
+        with out_of_reach(path, error) as (met, looks):
+            if scan == "start":
+                tasks = records.ExecutionTaskRepository(self.root)
+            elif scan == "list":
+                tasks.rebuild_navigation_index()
+            self.assertEqual((good.task_id,), tasks.nonterminal_task_ids())
+            self.assertTrue(met)
+            self.assertTrue(looks)
+            self.assertEqual(
+                good.task_id, tasks.get_for_plan(good.plan_id).task_id)
+            # The file stays named, and it does not make each look a scan.
+            self.assertEqual(
+                (tasks._name_ids(path.name),), tasks.unusable_records())
+            rebuilt = tasks.index_rebuild_count
+            for _ in range(3):
+                self.assertEqual(
+                    (good.task_id,), tasks.nonterminal_task_ids())
+            self.assertEqual(rebuilt, tasks.index_rebuild_count)
+            # Its own plan is refused, and gets no second task.
+            before = files_below(self.root)
+            with self.assertRaises(records.ExecutionTaskStorageError):
+                tasks.get_for_plan(bad.plan_id)
+            with self.assertRaises(records.ExecutionTaskStorageError):
+                self.task(tasks, bad.plan_id)
+            self.assertEqual(before, files_below(self.root))
+            # Another plan can still get its task.
+            both.add(self.task(tasks).task_id)
+        self.assertEqual(both, set(tasks.nonterminal_task_ids()))
+        self.assertEqual(
+            bad.task_id, tasks.get_for_plan(bad.plan_id).task_id)
+
+    def test_only_not_found_says_that_a_task_is_gone(self):
+        """A file that left between the listing and the read is not named."""
+
+        tasks = records.ExecutionTaskRepository(self.root)
+        gone, good = self.task(tasks), self.task(tasks)
+        path, load = self.task_file(gone), tasks._load
+
+        def leave_first(target, **kwargs):
+            if target == path:
+                path.unlink(missing_ok=True)
+            return load(target, **kwargs)
+
+        with patch.object(tasks, "_load", leave_first):
+            tasks.rebuild_navigation_index()
+        self.assertEqual({}, tasks._passed_over)
+        self.assertEqual((good.task_id,), tasks.nonterminal_task_ids())
 
 
 class CreationCase:
