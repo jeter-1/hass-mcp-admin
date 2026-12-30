@@ -30,6 +30,7 @@ from ha_mcp_engineering.providers.supervisor_self import (  # noqa: E402
     SelfAddonIdentityError,
     SupervisorSelfAddonIdentity,
 )
+from tests.f3_operational_fixtures import product_runtime_values  # noqa: E402
 
 
 SELF = SupervisorSelfAddonIdentity(
@@ -463,18 +464,7 @@ class NativeRestartVerificationTests(unittest.TestCase):
         self.assertEqual(supervisor.posts, [])
 
 
-RUNTIME = {
-    "server_version": "2.19.0",
-    "build_sha": "synthetic-hamcp809-build",
-    "registered_tool_count": 12,
-    "engineering_tool_count": 8,
-    "delegated_tool_count": 4,
-    "governance_plan_count": 1,
-    "governance_storage_status": "healthy",
-    "audit_storage_status": "healthy",
-    "audit_write_failures": 0,
-    "fallback_count": 0,
-}
+RUNTIME = product_runtime_values()
 
 
 def self_record(**changes) -> dict:

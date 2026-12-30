@@ -2020,20 +2020,11 @@ class OperationalLifecycleGateway:
         if runtime_checks["audit_storage_status"] != "healthy":
             mismatch.append("audit_storage")
         # The plan count is reported, not compared: ended plans are removed by
-        # age, so a healthy store can hold fewer (HAMCP-960).
+        # age, so a healthy store can hold fewer (HAMCP-960). The dependency
+        # index is dropped by the outage itself and rebuilt by its next
+        # reader, so its two states are reported too (HAMCP-961).
         if runtime_checks["audit_write_failures"] != 0:
             mismatch.append("audit_continuity")
-        if (
-            runtime_checks["dependency_index_state"]
-            not in {
-                "valid",
-                "stale_refreshing",
-                "stale_available",
-                "refresh_failed_stale_available",
-            }
-            or runtime_checks["dependency_prewarm_state"] != "complete"
-        ):
-            mismatch.append("dependency_index_recovery")
         if runtime_checks["fallback_count"] not in {0, None}:
             mismatch.append("fallback")
         return {

@@ -9,10 +9,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
+import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +23,7 @@ BETA_DIR = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA_DIR))
 sys.path.insert(0, str(ROOT))
 
+from ha_mcp_engineering import application  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.governance.models import PlanStatus  # noqa: E402
@@ -28,10 +32,15 @@ from ha_mcp_engineering.governance.service import (  # noqa: E402
 )
 from ha_mcp_engineering.governance.storage import (  # noqa: E402
     ChangePlanRepository,
+    ChangePlanStorageError,
 )
 from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 
+from tests.f3_operational_fixtures import (  # noqa: E402
+    ProductRuntimeSnapshot,
+    StoreReads,
+)
 from tests.test_2_1a_beta2_operational_lifecycle import (  # noqa: E402
     Clock,
     LegacyGateway,
@@ -57,7 +66,7 @@ SECRET = "hamcp809-service-test-access-secret"
 def _with_f3(case, service, lifecycle) -> ChangeGovernanceService:
     service.f3_runtime = F3RuntimeIntegration(
         service=service,
-        storage_root=str(Path(case.temp.name) / "plans"),
+        storage_root=str(service.repository.root),
         configuration_gateway=_UnusedExactConfigurationGateway(),
         backup_gateway=None,
         lifecycle_gateway=lifecycle,
@@ -207,6 +216,139 @@ class F3NativeAddonRestartTests(GovernedNativeAddonRestartTests):
         self.assertEqual(self.supervisor.posts, [])
 
 
+class _RestartReads:
+    """2.21.1 test 1 (HAMCP-959): what a restart reads of the two stores."""
+
+    async def ended_plans(self, service, count):
+        for _ in range(count):
+            plan = await self.grant(
+                service,
+                await service.create_addon_restart_plan(addon_slug="core_vlc"),
+            )
+            done = await service.apply(plan["plan_id"], plan["plan_hash"])
+            self.assertEqual("succeeded_verified", done["task_state"])
+
+    def assert_bounded(self, small, larger):
+        for step, reads in larger.items():
+            with self.subTest(step=step):
+                self.assertEqual((0, 0), (reads.scans, reads.rebuilds))
+                self.assertEqual(small[step].records, reads.records)
+        self.assertEqual((0, 0), larger["planning"].records)
+        self.assertEqual((0, 0), larger["snapshot"].records)
+
+
+class F3NativeAddonRestartReadsTests(_RestartReads, _ServiceHarness):
+    """The restart of another add-on; its check runs inside the apply."""
+
+    async def steps(self, ended):
+        self.repository = ChangePlanRepository(
+            Path(self.temp.name) / f"store-{ended}" / "plans"
+        )
+        lifecycle = gateway(self.supervisor)
+        service = _with_f3(self, self.service(lifecycle), lifecycle)
+        lifecycle.runtime_snapshot = snapshot = ProductRuntimeSnapshot(
+            Path(self.temp.name), service=service
+        )
+        await service.f3_runtime.recover_once("startup")
+        await self.ended_plans(service, ended)
+        steps = {name: StoreReads(service) for name in ("snapshot", "planning", "apply")}
+        with steps["snapshot"]:
+            self.assertEqual(ended, snapshot()["governance_plan_count"])
+        with steps["planning"]:
+            created = await service.create_addon_restart_plan(addon_slug="core_vlc")
+        plan = await self.grant(service, created)
+        with steps["apply"]:
+            result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual("succeeded_verified", result["task_state"])
+        return steps
+
+    async def test_a_restart_reads_the_same_records_in_any_store(self):
+        self.assert_bounded(await self.steps(1), await self.steps(8))
+
+
+class PlanStorageSummaryTests(_ServiceHarness):
+    """2.21.1 test 5: the small read beside the full one it replaces here.
+
+    Both answer the storage status and the plan count; the small one is taken
+    as a restart takes it.
+    """
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.current = self.service(gateway(self.supervisor))
+        self.plans = [
+            (await self.current.create_addon_restart_plan(addon_slug="core_vlc"))
+            ["plan"]["plan_id"]
+            for _ in range(3)
+        ]
+
+    def path(self, plan_id):
+        (path,) = self.repository.root.rglob(f"{plan_id}.json")
+        return path
+
+    def reopen(self):
+        """What a new start sees."""
+
+        self.repository = ChangePlanRepository(self.repository.root)
+        self.current = self.service(gateway(self.supervisor))
+
+    def small(self):
+        values = ProductRuntimeSnapshot(
+            Path(self.temp.name), service=self.current
+        )()
+        return values["governance_storage_status"], values["governance_plan_count"]
+
+    def full(self):
+        summary = self.current.health_summary()
+        return summary["storage_status"], summary["total_plans"]
+
+    async def test_a_healthy_store_answers_the_same(self):
+        self.assertEqual(("healthy", 3), self.small())
+        self.assertEqual(("healthy", 3), self.full())
+
+    async def test_a_record_damaged_before_the_start_is_seen(self):
+        self.path(self.plans[0]).write_text("{broken", encoding="utf-8")
+        self.reopen()
+        small = self.small()
+        self.assertEqual("degraded", small[0])
+        self.assertEqual(small, self.full())
+
+    async def test_a_record_replaced_by_a_damaged_one_is_seen(self):
+        self.assertEqual("healthy", self.small()[0])
+        path = self.path(self.plans[0])
+        directory = path.parent.stat()
+        damaged = path.with_suffix(".new")
+        damaged.write_text("{broken", encoding="utf-8")
+        os.replace(damaged, path)
+        # A change a coarse file clock cannot hide.
+        os.utime(path.parent, ns=(directory.st_atime_ns, directory.st_mtime_ns + 10**9))
+        small = self.small()
+        self.assertEqual("degraded", small[0])
+        self.assertEqual(small, self.full())
+
+    async def test_a_record_damaged_in_place_is_seen_once_it_is_read(self):
+        """The known loss: no new directory entry, so nothing says it changed."""
+
+        self.assertEqual("healthy", self.small()[0])
+        self.path(self.plans[0]).write_text("{broken", encoding="utf-8")
+        self.assertEqual("healthy", self.small()[0])
+        with self.assertRaises(ChangePlanStorageError):
+            self.repository.get(self.plans[0])
+        self.assertEqual("degraded", self.small()[0])
+
+    async def test_without_a_service_the_answer_is_an_error(self):
+        snapshot = ProductRuntimeSnapshot(Path(self.temp.name))
+        snapshot.governance.service = None
+        values = snapshot()
+        self.assertEqual("error", values["governance_storage_status"])
+        self.assertEqual(0, values["governance_plan_count"])
+
+    async def test_an_unreadable_store_is_an_error_not_a_crash(self):
+        failure = ChangePlanStorageError("synthetic")
+        with patch.object(self.repository, "health", side_effect=failure):
+            self.assertEqual(("error", 0), self.small())
+
+
 class AddonHealthAttributionTests(_ServiceHarness):
     """A1-04: health names the provider that serves each add-on operation."""
 
@@ -341,11 +483,20 @@ class GovernedSelfAddonRestartTests(_ServiceHarness):
         self.supervisor.self_record = self_record()
 
     def lifecycle(self, process: str = "synthetic-process-one", runtime=None):
-        return gateway(
-            self.supervisor,
-            process_instance_id=process,
-            runtime=RUNTIME if runtime is None else runtime,
+        lifecycle = gateway(
+            self.supervisor, process_instance_id=process, runtime=runtime
         )
+        if runtime is None:
+            # The product's own values over the store of the running service.
+            lifecycle.runtime_snapshot = lambda: self.snapshot()
+        return lifecycle
+
+    def service(self, lifecycle) -> ChangeGovernanceService:
+        service = super().service(lifecycle)
+        self.snapshot = ProductRuntimeSnapshot(
+            Path(self.temp.name), service=service
+        )
+        return service
 
     async def settle_on_new_process(self, plan):
         """Reconcile once on a fresh process, as startup does."""
@@ -616,7 +767,7 @@ class GovernedSelfAddonRestartTests(_ServiceHarness):
         )
 
 
-class F3SelfAddonRestartTests(GovernedSelfAddonRestartTests):
+class F3SelfAddonRestartTests(_RestartReads, GovernedSelfAddonRestartTests):
     """The same self-restart plans through the F3 runtime, as in production."""
 
     def service(self, lifecycle) -> ChangeGovernanceService:
@@ -674,6 +825,124 @@ class F3SelfAddonRestartTests(GovernedSelfAddonRestartTests):
         self.assertEqual(task["verification_summary"]["status"], "verified")
         self.assertEqual(self.supervisor.posts, [SELF_POST])
         self.assertEqual(self.dispatch_count(settled, result), 1)
+
+    def new_process(self, name="synthetic-process-two"):
+        """A new process: it opens the store from disk."""
+
+        self.repository = ChangePlanRepository(self.repository.root)
+        return self.service(self.lifecycle(name))
+
+    async def product_pass(self, service, trigger):
+        """The product's own recovery pass; a start also removes old plans."""
+
+        with (
+            patch.object(
+                application,
+                "GOVERNANCE",
+                SimpleNamespace(service=service, restricted=False),
+            ),
+            patch.object(
+                application, "_recover_each_direct_control", AsyncMock()
+            ),
+        ):
+            await application._run_f3_recovery_pass(
+                trigger, strict=trigger == "startup"
+            )
+
+    def lapse(self, service):
+        """The old process's lock lease outlives it (HAMCP-752)."""
+
+        expiry = max(
+            datetime.fromisoformat(item.lease_expires_at)
+            for item in service.f3_runtime.locks.records()
+        )
+        self.clock.advance(seconds=(expiry - self.clock()).total_seconds() + 1)
+
+    async def restarted(self, ended=0, *, aged=False):
+        """Engineering after its own restart, with nothing checked yet."""
+
+        service = await self.started(self.lifecycle())
+        await self.ended_plans(service, ended)
+        if aged:
+            self.clock.advance(days=91)
+        created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+        result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual("observing", result["task_state"])
+        return self.new_process(), result
+
+    def task_state(self, service, result):
+        return service.get_execution_task(result["task_id"])["state"]
+
+    async def test_a_start_that_removes_ended_plans_still_verifies(self):
+        """2.21.1 test 2 (HAMCP-960): the start removes them by their age."""
+
+        service, result = await self.restarted(2, aged=True)
+        self.assertEqual(3, self.snapshot()["governance_plan_count"])
+        await self.product_pass(service, "startup")
+        self.assertEqual(1, self.snapshot()["governance_plan_count"])
+        self.assertEqual("observing", self.task_state(service, result))
+        self.lapse(service)
+        await self.product_pass(service, "periodic")
+        self.assertEqual("succeeded_verified", self.task_state(service, result))
+        self.assertEqual(1, self.supervisor.posts.count(SELF_POST))
+        self.assertEqual(1, self.dispatch_count(service, result))
+
+    async def checked(self, service):
+        """The next check, once it is due again."""
+
+        self.clock.advance(seconds=120)
+        await self.product_pass(service, "periodic")
+
+    async def test_a_wrong_new_process_never_verifies(self):
+        """2.21.1 test 4: what the proof still compares."""
+
+        service, result = await self.restarted()
+        await self.product_pass(service, "startup")
+        self.lapse(service)
+        real, values = self.snapshot, self.snapshot()
+        for change in (
+            {"governance_storage_status": "degraded"},
+            {"build_sha": "another-build"},
+            {"audit_write_failures": 1},
+        ):
+            with self.subTest(change):
+                self.snapshot = lambda: {**values, **change}
+                reads = len(self.supervisor.events)
+                await self.checked(service)
+                self.assertGreater(len(self.supervisor.events), reads)
+                self.assertEqual("observing", self.task_state(service, result))
+        self.snapshot = real
+        # They were all that was missing.
+        await self.checked(service)
+        self.assertEqual("succeeded_verified", self.task_state(service, result))
+        self.assertEqual([SELF_POST], self.supervisor.posts)
+
+    async def steps(self, ended):
+        self.repository = ChangePlanRepository(
+            Path(self.temp.name) / f"store-{ended}" / "plans"
+        )
+        service = await self.started(self.lifecycle())
+        await self.ended_plans(service, ended)
+        steps = {name: StoreReads(service) for name in ("snapshot", "planning", "apply")}
+        with steps["snapshot"]:
+            self.assertEqual(ended, self.snapshot()["governance_plan_count"])
+        with steps["planning"]:
+            created = await service.create_addon_restart_plan(addon_slug="self")
+        plan = await self.grant(service, created)
+        with steps["apply"]:
+            result = await service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual("observing", result["task_state"])
+        service = self.new_process()
+        await self.product_pass(service, "startup")
+        self.lapse(service)
+        with StoreReads(service) as steps["check"]:
+            await service.f3_runtime.recover_once("periodic")
+        self.assertEqual("succeeded_verified", self.task_state(service, result))
+        return steps
+
+    async def test_a_restart_reads_the_same_records_in_any_store(self):
+        self.assert_bounded(await self.steps(1), await self.steps(8))
 
     async def test_the_same_process_never_settles_or_resends(self):
         service = await self.started(self.lifecycle())

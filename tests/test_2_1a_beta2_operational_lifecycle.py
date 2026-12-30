@@ -59,6 +59,7 @@ from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
     is_config_entry_id,
     native_provider_evidence,
 )
+from tests.f3_operational_fixtures import product_runtime_values  # noqa: E402
 from ha_mcp_engineering.providers.supervisor_self import (  # noqa: E402
     SelfAddonIdentityError,
     SupervisorSelfAddonIdentityResolver,
@@ -140,26 +141,7 @@ class FakeLifecycleGateway:
             "state": "started",
         }
         self.process_instance_id = "process-one"
-        self.runtime = {
-            "server_version": "2.2.0-beta.2",
-            "build_sha": "a" * 40,
-            "registered_tool_count": 74,
-            "engineering_tool_count": 48,
-            "delegated_tool_count": 26,
-            "governance_storage_status": "healthy",
-            "governance_plan_count": 1,
-            "audit_storage_status": "healthy",
-            "audit_write_failures": 0,
-            "dependency_index_state": "valid",
-            "dependency_prewarm_state": "complete",
-            "upstream_version": "7.14.2",
-            "upstream_protocol": "2025-03-26",
-            "upstream_catalog_fingerprint": (
-                "c6bd074d9ee1e832bd90318398c00efd9a9ffd983d5444817bc830208cbfc47c"
-            ),
-            "upstream_admission_status": "admitted_exact",
-            "fallback_count": 0,
-        }
+        self.runtime = product_runtime_values()
 
     async def self_addon_restart_target(self, target):
         return target if target == ENGINEERING_ADDON_SLUG else None
@@ -225,26 +207,7 @@ class FakeLifecycleGateway:
                     "version": "2026.7.4",
                     "connected": True,
                 },
-                "runtime": {
-                    "server_version": "2.2.0-beta.2",
-                    "build_sha": "a" * 40,
-                    "registered_tool_count": 74,
-                    "engineering_tool_count": 48,
-                    "delegated_tool_count": 26,
-                    "governance_storage_status": "healthy",
-                    "governance_plan_count": 1,
-                    "audit_storage_status": "healthy",
-                    "audit_write_failures": 0,
-                    "dependency_index_state": "valid",
-                    "dependency_prewarm_state": "complete",
-                    "upstream_version": "7.14.2",
-                    "upstream_protocol": "2025-03-26",
-                    "upstream_catalog_fingerprint": (
-                        "c6bd074d9ee1e832bd90318398c00efd9a9ffd983d5444817bc830208cbfc47c"
-                    ),
-                    "upstream_admission_status": "admitted_exact",
-                    "fallback_count": 0,
-                },
+                "runtime": product_runtime_values(),
                 "process_instance_id": self.process_instance_id,
             }
         return {
@@ -2763,18 +2726,7 @@ class SupervisorSelfIdentityTests(unittest.IsolatedAsyncioTestCase):
 class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
     async def test_prefixed_engineering_slug_is_exact_self_target(self):
         slug = "df26dea6_hass_mcp_engineering_beta"
-        runtime = {
-            "server_version": "2.2.0-beta.2",
-            "build_sha": "a" * 40,
-            "registered_tool_count": 74,
-            "engineering_tool_count": 48,
-            "delegated_tool_count": 26,
-            "governance_storage_status": "healthy",
-            "governance_plan_count": 1,
-            "audit_storage_status": "healthy",
-            "audit_write_failures": 0,
-            "fallback_count": 0,
-        }
+        runtime = product_runtime_values()
 
         supervisor = FakeSupervisor()
         supervisor.self_record = info(
@@ -2983,23 +2935,7 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                     "version": "2026.7.4",
                 }
 
-        runtime = {
-            "server_version": "2.2.0-beta.2",
-            "build_sha": "a" * 40,
-            "registered_tool_count": 74,
-            "engineering_tool_count": 48,
-            "delegated_tool_count": 26,
-            "governance_storage_status": "healthy",
-            "governance_plan_count": 1,
-            "audit_storage_status": "healthy",
-            "audit_write_failures": 0,
-            "dependency_index_state": "valid",
-            "dependency_prewarm_state": "complete",
-            "upstream_version": "7.14.2",
-            "upstream_catalog_fingerprint": "catalog-fingerprint",
-            "upstream_admission_status": "admitted_exact",
-            "fallback_count": 0,
-        }
+        runtime = product_runtime_values()
         rest = Rest()
         gateway = OperationalLifecycleGateway(
             rest,
@@ -3189,23 +3125,7 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                     "version": "2026.7.4",
                 }
 
-        runtime = {
-            "server_version": "2.2.0-beta.2",
-            "build_sha": "a" * 40,
-            "registered_tool_count": 74,
-            "engineering_tool_count": 48,
-            "delegated_tool_count": 26,
-            "governance_storage_status": "healthy",
-            "governance_plan_count": 1,
-            "audit_storage_status": "healthy",
-            "audit_write_failures": 0,
-            "dependency_index_state": "valid",
-            "dependency_prewarm_state": "complete",
-            "upstream_version": "7.14.2",
-            "upstream_catalog_fingerprint": "catalog-fingerprint",
-            "upstream_admission_status": "admitted_exact",
-            "fallback_count": 0,
-        }
+        runtime = product_runtime_values()
         gateway = OperationalLifecycleGateway(
             Rest(),
             None,
@@ -3242,20 +3162,31 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             verified["evidence"]["restart_evidence_sources"],
         )
 
+        # HAMCP-961: the index is dropped by the restart itself, so its state
+        # is evidence and never holds the proof.
+        runtime["dependency_index_state"] = "invalidated"
         runtime["dependency_prewarm_state"] = "building"
-        pending = await gateway.verify_home_assistant_restart(
+        dropped = await gateway.verify_home_assistant_restart(
             baseline=baseline,
             restart_dispatch_confirmed=True,
             authoritative_outage_observed=True,
             outage_observation_window_open=False,
             **window,
         )
-        self.assertEqual(pending["status"], "pending")
-        self.assertIn(
-            "dependency_index_recovery", pending["mismatch_fields"]
+        self.assertEqual(dropped["status"], "verified")
+        self.assertEqual(dropped["mismatch_fields"], [])
+        self.assertEqual(
+            {
+                "dependency_index_state": "invalidated",
+                "dependency_prewarm_state": "building",
+            },
+            {
+                key: value
+                for key, value in dropped["evidence"]["runtime_checks"].items()
+                if key.startswith("dependency_")
+            },
         )
 
-        runtime["dependency_prewarm_state"] = "complete"
         runtime["engineering_tool_count"] = 44
         pending = await gateway.verify_home_assistant_restart(
             baseline=baseline,

@@ -47,29 +47,14 @@ from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
     START_EVIDENCE_MAX_MATCHES,
     OperationalLifecycleGateway,
 )
+from tests.f3_operational_fixtures import product_runtime_values  # noqa: E402
 from tests.test_beta_observability import settings  # noqa: E402
 
 SENT = datetime(2026, 12, 8, 10, 0, 0, tzinfo=timezone.utc)
 INTENT = SENT - timedelta(seconds=2)
 DEADLINE = SENT + timedelta(seconds=240)
 CONFIG = {"location_name": "Test Home", "version": "2026.12.0"}
-RUNTIME = {
-    "server_version": "2.4.2-beta.20",
-    "build_sha": "a" * 40,
-    "registered_tool_count": 74,
-    "engineering_tool_count": 48,
-    "delegated_tool_count": 26,
-    "governance_storage_status": "healthy",
-    "governance_plan_count": 1,
-    "audit_storage_status": "healthy",
-    "audit_write_failures": 0,
-    "dependency_index_state": "valid",
-    "dependency_prewarm_state": "complete",
-    "upstream_version": "7.14.2",
-    "upstream_catalog_fingerprint": "catalog-fingerprint",
-    "upstream_admission_status": "admitted_exact",
-    "fallback_count": 0,
-}
+RUNTIME = product_runtime_values()
 
 
 def started(seconds, **overrides):
