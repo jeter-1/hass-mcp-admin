@@ -200,11 +200,19 @@ exact slug, approval, `apply_change_plan`, `get_execution_task` until it has end
 - Expected: the good end. For another add-on it means that the Supervisor confirmed the
   restart and then showed the add-on started and unchanged. From outside: the add-on's
   own log, read in Home Assistant, shows one restart after the time of the send.
-- Expected for the freeze (HAMCP-959): `get_server_health` with `detail="compact"`, called
-  directly after `apply_change_plan`, answers, and the client keeps its connection.
+- Expected for the freeze (HAMCP-959): Engineering keeps its connection to Home Assistant
+  for the whole step. A health call that answers does not show this. Two signs do:
+  - Engineering's own log, read in Home Assistant, has no `core_authority_retired` record
+    between the apply and the end of the task. `get_audit_log` with
+    `event: "core_authority_retired"` shows the same records; their time is
+    `analysis_summary.at`.
+  - `last_retirement_at` in `home_assistant_core_authority.recovery` of the compact health
+    is the same after the end of the task as directly before the apply. Read it both
+    times. It is `null` when there was no loss since Engineering started.
 - Stop if the target class or the provider is another one, if apply is refused, at any
-  other end, if `dispatch_count` is not 1, or if the add-on's log shows no restart or
-  more than one.
+  other end, if `dispatch_count` is not 1, if the add-on's log shows no restart or more
+  than one, if there is a `core_authority_retired` record in that time, or if
+  `last_retirement_at` has changed.
 
 **Step 3. Restart Engineering itself.** The same call with Engineering's own
 slug. The client loses its connection until the add-on is back, so the reply of
@@ -217,12 +225,19 @@ id in `execution_task.task_id`.
   the running process is not the one that sent the restart. From outside:
   `uptime_seconds` in the compact health is less than the time since the send, and
   Engineering's own log shows one new start.
+- Expected for the freeze (HAMCP-959): Engineering's own log, read in Home Assistant, has no
+  `core_authority_retired` record between the apply and the stop of the old process, that
+  is, before the `server_starting` record of the new start. `get_audit_log` shows the same
+  records as in step 2, also those from before the start. The health does not show it
+  here: `last_retirement_at` is kept in memory only and begins at `null` with the new
+  process.
 - Expected for the plan count (HAMCP-960): the good end also when the start removed old
   finished plans. `governance.total_plans` in the compact health may be lower than before;
   that is no fault and no stop condition.
 - Stop if the target class or the provider is another one, if apply is refused, at any
   other end, if `dispatch_count` is not 1, if `uptime_seconds` is more than the time since
-  the send, or if the log shows more than one new start.
+  the send, if the log shows more than one new start, or if there is a
+  `core_authority_retired` record between the apply and the new start.
 
 **Step 4. One Home Assistant restart, with E043 and the created identity.** This is a
 restart of its own. Do not combine it with a change of Core, an integration, a component
