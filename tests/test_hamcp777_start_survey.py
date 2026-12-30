@@ -79,6 +79,7 @@ class SurveyCase(StoreCase):
             "declarations": [
                 {
                     "child_id": canonical_hash([item.task_id, number]),
+                    "public_task_id": item.task_id,
                     "plan_id": plan_id or item.plan_id,
                 }
                 for number in range(steps)
