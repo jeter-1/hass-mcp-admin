@@ -502,16 +502,18 @@ tested this version with it.
   2.22.0. Never delete a stored record to get rid of a lock.
 - **Some rare damage still stops the start, as in 2.4.2-beta.25:** the record of a direct
   control (fan, power, helper value, device configuration) with a bad encoding or nested
-  too deep, and a list of steps (manifest) that is valid JSON but not an object. The way
-  back is the whole add-on backup from before the damage, by the rule under
+  too deep. A list of steps (manifest) that is valid JSON but not an object can stop the
+  start. The way back is the whole add-on backup from before the damage, by the rule under
   [Before you upgrade](#before-you-upgrade).
 - **A list of steps (manifest) that holds the list of another change counts as damaged**
   (HAMCP-956). After the next start governed changes and new direct control writes are
-  all off, also when the change ended long ago. Stored plans, tasks and records cannot
-  be shown, and their pages give an error. Health, the audit log and reads of Home
+  all off, also when the change ended long ago. Stored governed plans, tasks and records
+  cannot be shown, and their pages give an error. A finished or running direct control can
+  still be looked up. Health, the audit log and reads of Home
   Assistant still work. A further restart does not help. Health says that governed
   changes are off, but its list of damaged records does not name this file. The same is
-  true for a list of steps whose checksum is wrong. The way back is the whole add-on
+  true for a list of steps whose checksum is wrong. A limit of this check: an empty list
+  of steps passes it. The way back is the whole add-on
   backup from before the damage, by the rule under
   [Before you upgrade](#before-you-upgrade).
 - **Damaged files can still give an unhelpful answer (unit F2b):**

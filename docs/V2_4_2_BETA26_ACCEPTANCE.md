@@ -202,8 +202,8 @@ The rest of ha-mcp (unit H4):
 One damaged record (unit F1b):
 
 - `get_server_health` with `detail="compact"`: `governance.status` is not `degraded`, and
-  `damaged_records`, `damaged_record_count` and `damaged_records_next_step` are
-  absent. If they are there, stop and record it; do not delete or change a file.
+  `governance.damaged_records`, `governance.damaged_record_count` and
+  `governance.damaged_records_next_step` are absent. If they are there, stop and record it; do not delete or change a file.
 - `list_change_plans`: no row in `projection_failures` has the code
   `change_plan_storage_error` or `execution_task_storage_error`. Rows with
   `policy_snapshot_mismatch` are old plans that no longer match the approval
@@ -246,7 +246,7 @@ the task's id:
 | --- | --- |
 | `state: succeeded_verified`, `verification_summary.status: verified`, one entry in `f3_children` with `dispatch_count: 1` and `normalized_outcome: succeeded_verified` | **The good end.** `get_change_plan` then has `status: applied`. |
 | `state: observing` | Sent, no result yet. Read again, until shortly after `f3_children[0].evidence_deadline`: 15 minutes after the send for a reload, 30 minutes for a restart. |
-| `state: manual_review_required`, `manual_review_reason: f3_sequence_incomplete` | Stop. Sent, but not confirmed in time. `downgrade_inventory` is then `pending`, and the target stays locked until 24 hours after the send. |
+| `state: manual_review_required`, `manual_review_reason: f3_sequence_incomplete` | Stop. Sent, but not confirmed in time. For a reload or a restart `downgrade_inventory` is then `pending`, and the target stays locked until 24 hours after the send. For a configuration change (steps 4 and 5) the target stays locked until an administrator releases it. |
 | `state: failed_post_dispatch` | Stop. Sent, and the check afterwards failed. |
 | `state: failed_pre_dispatch`, `dispatch_count: 0` | Stop. Nothing was sent. The reason is in `verification_summary.pre_dispatch_refusal.error_code`. |
 
