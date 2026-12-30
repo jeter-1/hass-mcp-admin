@@ -40,6 +40,7 @@ from ha_mcp_engineering.governance.policy import (  # noqa: E402
     evaluate_change_policy,
 )
 
+from tests.f3_operational_fixtures import SendsAndDrops  # noqa: E402
 from tests.hamcp329_298_fixtures import (  # noqa: E402
     CreatedObjectServiceTestCase,
     EVENING,
@@ -91,6 +92,18 @@ def two_helpers() -> tuple[dict, dict]:
 
 
 class SceneAcceptanceTests(CreatedObjectServiceTestCase):
+    async def test_the_create_drops_the_index(self):
+        """2.21.1 test 9 (HAMCP-962): a scene create."""
+
+        steps = SendsAndDrops(self)
+        steps.watch(
+            self.config_rest,
+            "request",
+            lambda method, path: method == "POST" and str(path).startswith(SCENE_PREFIX),
+        )
+        await self.created_scene()
+        steps.assert_each_send_dropped(1)
+
     async def test_scene_create_is_verified_and_captured(self):
         plan = await self.scene_plan()
         before = self.service.get_plan(plan["plan_id"])["rollback"]

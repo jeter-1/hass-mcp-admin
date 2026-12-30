@@ -50,6 +50,7 @@ from ha_mcp_engineering.governance.task_models import (  # noqa: E402
 )
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 
+from tests.f3_operational_fixtures import SendsAndDrops  # noqa: E402
 from tests.hamcp071_fixtures import (  # noqa: E402
     CONSUMER,
     FAN,
@@ -220,6 +221,15 @@ class PositiveTests(_Base):
                         expected[key] = value
                 self.assertEqual(self.writes()[writes:], [(LOUNGE, body(expected))])
                 self.assertEqual(self.stored(), expected)
+
+    async def test_the_save_drops_the_index(self):
+        """2.21.1 test 9 (HAMCP-962): a scene update."""
+
+        steps = SendsAndDrops(self)
+        steps.watch(self.scene_rest, "request", lambda method, *_: method == "POST")
+        _created, result = await self.applied(config_id=LOUNGE, name="Changed")
+        self.assertEqual("succeeded_verified", result["task_state"], result)
+        steps.assert_each_send_dropped(1)
 
     async def test_all_fields_together(self):
         entities = {LAMP: lamp_snapshot(brightness=10), STRIP: None,

@@ -32,6 +32,7 @@ from ha_mcp_engineering.governance.service import ChangeGovernanceService
 from ha_mcp_engineering.governance.storage import ChangePlanRepository
 from ha_mcp_engineering.request_context import begin_request, end_request
 from f3_dashboard_support import FakeCoreDashboards
+from f3_operational_fixtures import SendsAndDrops
 from test_dashboard_update_mvp import (
     _UnusedConfigurationGateway,
 )
@@ -164,6 +165,20 @@ class NativeGovernedApply(Harness):
         # The exact read-back, not the None reply, decided the outcome.
         self.assertIn('exact_readback_verified', self.diagnostics(self.child(runtime, result['task_id'])))
         self.balanced()
+
+    async def test_the_save_drops_the_index_also_when_its_reply_is_lost(self):
+        """2.21.1 test 9 (HAMCP-962): dashboard content."""
+        for name in ('answered', 'lost'):
+            with self.subTest(reply=name):
+                core = peer()
+                _p, service, _runtime, created = await self.planned(core, name)
+                if name == 'lost':
+                    core.commit_then_lose_reply()
+                steps = SendsAndDrops(self)
+                steps.watch(core.saver, '_command')
+                result = await service.apply(created['plan_id'], created['plan_hash'])
+                self.assertEqual(result['task_state'], 'succeeded_verified', result)
+                steps.assert_each_send_dropped(1)
 
     async def test_stale_dashboard_fails_before_dispatch(self):
         core = peer()

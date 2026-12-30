@@ -15,6 +15,7 @@ path exceeds ``MAX_OBLIGATION_VALUE_BYTES`` while the helper id is intact.
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -34,9 +35,16 @@ from ha_mcp_engineering.dependency.provider import (  # noqa: E402
     MAX_PENDING_AUTOMATION_WRITES,
     DirectHaDependencyProvider,
 )
+from ha_mcp_engineering.dependency.runtime import (  # noqa: E402
+    DependencyAnalysisRuntime,
+)
 from ha_mcp_engineering.dependency.semantic_registry import (  # noqa: E402
     supported_home_assistant_versions,
 )
+from ha_mcp_engineering.dependency.service import (  # noqa: E402
+    EntityDependencyAnalysisService,
+)
+from ha_mcp_engineering.f3_runtime import runtime as f3_runtime  # noqa: E402
 from ha_mcp_engineering.helper_value import safety as safety_module  # noqa: E402
 from ha_mcp_engineering.helper_value.contracts import digest  # noqa: E402
 from ha_mcp_engineering.helper_value.safety import (  # noqa: E402
@@ -158,7 +166,7 @@ class Hamcp327Base(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(end_request, token)
 
     def use_index(self, index):
-        self.runtime = SimpleNamespace(require=lambda: SimpleNamespace(index=index))
+        self.runtime = DependencyAnalysisRuntime(service=EntityDependencyAnalysisService(index))
         patcher = patch.object(dependency_package, "DEPENDENCY_ANALYSIS", self.runtime)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -589,6 +597,173 @@ class ResultDisclosureTests(Hamcp327Base):
         self.assertEqual({key: safety[key] for key in NO_CONSUMERS}, NO_CONSUMERS)
         self.assertEqual(len(self.dispatches()), 1)
         self.settled()
+
+
+class WriteThenAskTests(Hamcp327Base):
+    """HAMCP-962: after a governed write the next question reads Home Assistant.
+
+    The write goes through the real send boundary of the plan runtime. The
+    synthetic Home Assistant gains an automation that unlocks a door when the
+    guest helper turns on, which no build before the write has seen.
+    """
+
+    shapes = ("noise",)
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.index = self.runtime.require().index
+        self.rest = self.index.provider.rest_client
+        self.scans = 0
+        scan = self.index.provider.scan
+
+        async def counted():
+            self.scans += 1
+            return await scan()
+        patcher = patch.object(self.index.provider, "scan", counted)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def write(self, change, resource_type="automation", resource_id="guest_unlock"):
+        async def send(*_args):
+            change()
+            return {}
+        await f3_runtime._AuditedConfigurationGateway(
+            SimpleNamespace(write=send, provider_admitted=True), lambda _event: None, lambda: None
+        ).write("update", resource_type, resource_id, {})
+
+    async def write_unlock(self):
+        await self.write(lambda: self.rest.configurations.update(
+            guest_unlock=configs("exact")["guest_unlock"]))
+
+    def hold_states(self):
+        """Every build stops once it has read the states, until ``opened``."""
+        request, opened, reached = self.rest.request, asyncio.Event(), asyncio.Event()
+
+        async def held(method, path, **kwargs):
+            result = await request(method, path, **kwargs)
+            if path == "/states":
+                reached.set()
+                await opened.wait()
+            return result
+        patcher = patch.object(self.rest, "request", held)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(opened.set)
+        return opened, reached
+
+    async def started(self, awaitable):
+        """Run it up to its first wait on something that is held."""
+        task = asyncio.create_task(awaitable)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertFalse(task.done())
+        return task
+
+    async def test_an_automation_that_opens_a_lock_is_asked_about(self):
+        """2.21.1 test 10, lock case."""
+        await self.index.get()
+        await self.write_unlock()
+        result = await self.assert_asks(self.request(GUEST, "turn_on"), "safety_critical_consumers")
+        self.assertEqual([item["automation_id"] for item in result["consequential_automations"]],
+                         ["automation.guest_unlock"])
+        self.assertEqual(self.scans, 2)
+        self.settled()
+
+    async def test_a_label_that_makes_the_helper_open_a_lock_is_asked_about(self):
+        """2.21.1 test 10, label case: no automation changed, only the label."""
+        labels = []
+        self.rest.configurations["night_lock"] = {
+            "alias": "Night lock",
+            "triggers": [{"trigger": "template", "value_template":
+                          "{{ label_entities('night') | select('is_state', 'on') | list | count > 0 }}"}],
+            "actions": [{"action": "lock.unlock", "target": {"entity_id": "lock.synthetic_front"}}]}
+
+        async def command(payload):
+            if payload["type"] == "config/label_registry/list":
+                return [{"label_id": "night", "name": "night"}]
+            return [{"entity_id": GUEST, "labels": list(labels), "platform": "input_boolean",
+                     "unique_id": "guest_mode", "id": "guest_mode"}]
+        with patch.object(self.index.provider.websocket_client, "command", command):
+            await self.index.get()
+            await self.write(lambda: labels.append("night"), "entity_metadata", GUEST)
+            result = await self.assert_asks(
+                self.request(GUEST, "turn_on"), "safety_critical_consumers")
+        self.assertEqual([item["automation_id"] for item in result["consequential_automations"]],
+                         ["automation.night_lock"])
+        self.settled()
+
+    async def test_a_build_that_ran_during_the_write_is_not_the_answer(self):
+        """2.21.1 test 11: the control waits for it, builds again and asks."""
+        opened, reached = self.hold_states()
+        old = asyncio.create_task(self.index.get())
+        await reached.wait()
+        await self.write_unlock()
+        request = self.request(GUEST, "turn_on")
+        control = await self.started(self.call(request))
+        opened.set()
+        result = await control
+        self.assertEqual((result["status"], result.get("reason")),
+                         ("confirmation_required", "safety_critical_consumers"), result)
+        self.assertEqual((self.dispatches(), self.transport.writes, self.scans), ([], 0, 2))
+        await old
+        self.settled()
+
+    async def test_a_control_over_its_time_limit_asks_and_so_does_the_next(self):
+        """2.21.1 test 11: the build that ran during the write outlasts the check."""
+        opened, reached = self.hold_states()
+        old = asyncio.create_task(self.index.get())
+        await reached.wait()
+        await self.write_unlock()
+        with patch.object(safety_module, "EVIDENCE_TIMEOUT_SECONDS", 0.05):
+            await self.assert_asks(self.request(GUEST, "turn_on"), "evidence_unavailable")
+        opened.set()
+        await old
+        await self.assert_asks(self.request(GUEST, "turn_on"), "safety_critical_consumers")
+        self.assertEqual(self.scans, 2)
+        self.settled()
+
+    async def answer(self):
+        return (await self.runtime.require().analyze(entity_id=GUEST, detail_level="standard")).data
+
+    async def test_the_analysis_after_a_write_has_the_change(self):
+        """2.21.1 test 12: with no build running."""
+        await self.index.get()
+        self.assertNotIn("guest_unlock", json.dumps(await self.answer()))
+        await self.write_unlock()
+        self.assertIn("guest_unlock", json.dumps(await self.answer()))
+        self.assertEqual(self.scans, 2)
+
+    async def test_the_analysis_does_not_join_a_build_that_ran_during_the_write(self):
+        """2.21.1 test 12: with a build running, one that ends well or fails."""
+        for ends in ("well", "failed"):
+            with self.subTest(ends=ends):
+                self.use_index(index_for(*self.shapes))
+                self.index, before = self.runtime.require().index, self.scans
+                self.rest = self.index.provider.rest_client
+                opened, reached = self.hold_states()
+                old = asyncio.create_task(self.index.get())
+                await reached.wait()
+                await self.write_unlock()
+                answer = await self.started(self.answer())
+                if ends == "failed":
+                    self.index._build_task.cancel()
+                opened.set()
+                self.assertIn("guest_unlock", json.dumps(await answer))
+                await asyncio.gather(old, return_exceptions=True)
+
+    async def test_writes_that_go_on_do_not_keep_a_read_waiting(self):
+        """HAMCP-962: the read waits for the drop it started with, not for later ones."""
+        await self.index.get()
+        await self.write_unlock()
+        scan = self.index.provider.scan
+
+        async def written_meanwhile():
+            result = await scan()
+            await self.write(lambda: None)
+            return result
+        with patch.object(self.index.provider, "scan", written_meanwhile):
+            self.assertIn("guest_unlock", json.dumps(await self.answer()))
+        self.assertEqual(self.scans, 2)
 
 
 if __name__ == "__main__":
