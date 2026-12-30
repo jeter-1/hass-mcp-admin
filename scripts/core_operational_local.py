@@ -390,7 +390,11 @@ def main(argv=None):
     try:
         start_core(run_dir, run_id, args.memory)
         import real_ha_contract_tests as harness
-        asyncio.run(exercise(receipt, harness, run_dir / "engineering"))
+        from core_registry_contract_lane import signed_reference_regime
+        # The lane's Core runtime gets no authority; nothing may be admitted on
+        # capability checks either.
+        with signed_reference_regime():
+            asyncio.run(exercise(receipt, harness, run_dir / "engineering"))
     except Exception as exc:  # noqa: BLE001 - the receipt names class and frames only
         frames = [
             f"{Path(f.filename).name}:{f.lineno}:{f.name}"
