@@ -69,9 +69,10 @@ def set_status(path, status):
 class StoreReadTests(stores.StoreCase):
     def assert_refused(self, read, error):
         before = everything(self.root)
-        with self.assertRaisesRegex(error, REFUSED):
+        with self.assertRaisesRegex(error, REFUSED) as caught:
             read()
         self.assertEqual(before, everything(self.root))
+        return caught.exception
 
     def test_a_plan(self):
         named, other = self.plan(), self.plan()
@@ -81,42 +82,51 @@ class StoreReadTests(stores.StoreCase):
                 named, allow_identity_mismatch=allowed).plan_id)
         self.plan_file(named).write_bytes(self.plan_file(other).read_bytes())
         before = everything(self.root)
-        self.assert_refused(
+        refused = self.assert_refused(
             lambda: plans.read_for_inspection(named), ChangePlanStorageError)
+        # The file itself is no usable record of this plan (HAMCP-937).
+        self.assertIs(True, refused.file_refused)
         self.assertEqual(other, plans.read_for_inspection(
             named, allow_identity_mismatch=True).plan_id)
         self.assertEqual(other, plans.read_for_inspection(other).plan_id)
         self.assertEqual((), plans.unusable_plan_ids())
         self.assertEqual(before, everything(self.root))
+        # A file that goes away during the read is a missing record.
+        with patch.object(plans, "_load", return_value=None):
+            self.assertIsNone(plans.read_for_inspection(named))
 
     def test_a_task(self):
         """The name of a task file holds the plan's id and the task's id."""
 
-        for differs in ("plan", "task"):
+        for differs in ("plan", "task", "both"):
             with self.subTest(differs=differs):
                 tasks = ExecutionTaskRepository(self.root)
                 named, other = self.task(tasks), self.task(tasks)
                 for allowed in (False, True):
                     self.assertEqual(named.task_id, tasks.read_for_inspection(
                         named.task_id, allow_identity_mismatch=allowed).task_id)
-                if differs == "task":
+                asked, held = named.task_id, named
+                if differs == "both":
                     self.task_file(named).write_bytes(
                         self.task_file(other).read_bytes())
                     held = other
+                elif differs == "task":
+                    asked = stores.uuid.uuid4().hex
+                    self.task_file(named).rename(
+                        self.tasks_root / f"{named.plan_id}.{asked}.json")
                 else:
                     self.task_file(named).rename(
                         self.tasks_root
-                        / f"{stores.uuid.uuid4().hex}.{named.task_id}.json")
-                    held = named
+                        / f"{stores.uuid.uuid4().hex}.{asked}.json")
                 # A new store, so no index of this process knows the old name.
                 tasks = ExecutionTaskRepository(self.root)
                 before = everything(self.root)
                 noted = tasks.unusable_records()
                 self.assert_refused(
-                    lambda: tasks.read_for_inspection(named.task_id),
+                    lambda: tasks.read_for_inspection(asked),
                     ExecutionTaskStorageError)
                 shown = tasks.read_for_inspection(
-                    named.task_id, allow_identity_mismatch=True)
+                    asked, allow_identity_mismatch=True)
                 self.assertEqual(
                     (held.plan_id, held.task_id), (shown.plan_id, shown.task_id))
                 self.assertEqual(noted, tasks.unusable_records())
@@ -294,6 +304,11 @@ class RunningServerTests(running._RunningServer):
                 self.assertEqual(record_id, view["record_id"])
                 self.assertEqual(MISMATCH, view["stored_identity"])
                 self.assertIs(False, view["acknowledgeable"])
+                # An acknowledgement from before HAMCP-304 is still compared.
+                self.assertIs(
+                    kind == "change_plan",
+                    self.service._pre_hamcp304_fingerprint(kind, record_id)
+                    is not None)
                 self.assertEqual(before, everything(self.root / "plans"))
                 path.write_bytes(own)
                 self.assertNotEqual(
