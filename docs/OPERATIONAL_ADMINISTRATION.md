@@ -458,9 +458,10 @@ validation before the one permitted `ha_restart(confirm=true)` dispatch.
 Verification requires the durable dispatch record and observed expected
 connection-loss evidence,
 Home Assistant recovery and identity, the same Engineering build and catalog,
-governance and audit persistence, exact upstream readmission and catalog,
-dependency recovery state, post-restart valid configuration, and zero
-fallback. Current connectivity alone never proves a restart.
+healthy governance and audit storage, exact upstream readmission and catalog,
+post-restart valid configuration, and zero fallback. The number of stored plans
+and the state of the dependency index are recorded, but they do not decide the
+result (HAMCP-960, HAMCP-961). Current connectivity alone never proves a restart.
 
 Beta 3 accumulates Home Assistant restart evidence across every bounded
 verification attempt. Only a direct Core timeout, connection failure, or

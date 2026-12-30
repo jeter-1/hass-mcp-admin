@@ -197,6 +197,11 @@ established only when the reader fails, the binding has the wrong model, or
 the binding's execution contract is incomplete (index not fresh or truncated,
 Home Assistant version not admitted).
 
+After a governed change, the next control asks an index that was read after that
+change (HAMCP-962). It waits for that build within its usual time limit; if the
+build does not finish in time, the evidence is not established and the first
+call answers `reason: evidence_unavailable` (below).
+
 - **Without the acknowledgement**, a warning returns `confirmation_required`
   with `reason: safety_critical_consumers`.
   - It lists the exact consequential automations (IDs and names, at most 20).
