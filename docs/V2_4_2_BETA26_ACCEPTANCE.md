@@ -46,7 +46,7 @@ purpose needs, after its file list has been checked (D171b).
 | Unit | Item | Scope | State |
 | --- | --- | --- | --- |
 | D0 | HAMCP-896 | Version declaration 2.4.2-beta.26 | landed (#823) |
-| K1 | HAMCP-901 (part) | Support window: Core 2026.12.3 current, 2026.12.2 rollback; no newer Core bound | lands with this document |
+| K1 | HAMCP-901 (part) | Support window: Core 2026.12.3 current, 2026.12.2 rollback; no newer Core bound | landed (#841) |
 | A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460 | Native add-on list and stats | landed (#824) |
 | A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part), HAMCP-900 (part) | Native add-on restart and self restart | landed (#829) |
 | H1 | HAMCP-731, HAMCP-675, HAMCP-897 (part) | Stop contacting ha-mcp | landed (#832) |
@@ -64,7 +64,8 @@ purpose needs, after its file list has been checked (D171b).
 | T1 | HAMCP-872, HAMCP-876, HAMCP-885, HAMCP-558, HAMCP-893, HAMCP-894 | Small read fixes | landed (#826) |
 | T2 | HAMCP-873, HAMCP-884 (with HAMCP-870's open part), HAMCP-891 | Small checks | landed (#828) |
 | - | HAMCP-910 | Automations that reach an entity by label, area or template | landed (#831) |
-| N1 | HAMCP-901 | Release documentation | lands with this document |
+| N1 | HAMCP-901 | Release documentation | landed (#841) |
+| - | HAMCP-953 | A stored change or list of steps that holds another change than its file name says is refused | landed (#843) |
 
 **Moved to 2.22.0 (owner decision D231b):** the administrator's release of a lock whose
 plan is already gone, and the administrator page for a set-aside change. This contract
@@ -247,7 +248,7 @@ the task's id:
 | `state: succeeded_verified`, `verification_summary.status: verified`, one entry in `f3_children` with `dispatch_count: 1` and `normalized_outcome: succeeded_verified` | **The good end.** `get_change_plan` then has `status: applied`. |
 | `state: observing` | Sent, no result yet. Read again, until shortly after `f3_children[0].evidence_deadline`: 15 minutes after the send for a reload, 30 minutes for a restart. |
 | `state: manual_review_required`, `manual_review_reason: f3_sequence_incomplete` | Stop. Sent, but not confirmed in time. For a reload or a restart `downgrade_inventory` is then `pending`, and the target stays locked until 24 hours after the send. For a configuration change (steps 4 and 5) the target stays locked until an administrator releases it. |
-| `state: failed_post_dispatch` | Stop. Sent, and the check afterwards failed. |
+| `state: failed_post_dispatch` | Stop. The send was recorded, but the change did not reach the good end: it was refused, the check afterwards failed, or the call was proven never sent (`terminal_outcome: failed_after_intent_not_dispatched`; `dispatch_count` is 1 all the same). Do not conclude from this state alone that the step was sent. |
 | `state: failed_pre_dispatch`, `dispatch_count: 0` | Stop. Nothing was sent. The reason is in `verification_summary.pre_dispatch_refusal.error_code`. |
 
 The time of the send is `f3_children[0].dispatch_intent_recorded_at`. `dispatched_at` of
