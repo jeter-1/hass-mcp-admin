@@ -168,6 +168,57 @@ def configure_secret_set(settings: Settings) -> None:
     secret_set.configure((settings.access_secret, settings.ha_token))
 
 
+def operational_runtime_snapshot(audit, core_runtime, governance_runtime, dependency_runtime):
+    """The runtime values a restart plan stores and its proof reads again."""
+
+    from .capabilities import (
+        BETA_NATIVE_CAPABILITIES,
+        CAPABILITIES,
+    )
+    from .version import BUILD_SHA, SERVER_VERSION
+
+    core = core_runtime.health_snapshot()
+    governance = governance_runtime.health_summary()
+    audit_state = audit.state()
+    dependency = dependency_runtime.health()
+    return {
+        "server_version": SERVER_VERSION,
+        "build_sha": BUILD_SHA,
+        "registered_tool_count": (
+            len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES)
+        ),
+        "engineering_tool_count": (
+            len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES)
+        ),
+        # HAMCP-897: ha-mcp is retired. No tool is delegated and nothing
+        # falls back; the four upstream values have no source any more.
+        "delegated_tool_count": 0,
+        "governance_storage_status": (
+            "healthy"
+            if governance.get("storage_status") == "healthy"
+            else str(governance.get("storage_status") or "unavailable")
+        ),
+        "governance_plan_count": governance.get("total_plans", 0),
+        "audit_storage_status": (
+            "healthy"
+            if audit_state.get("write_failures") == 0
+            and audit_state.get("target_configured")
+            else "unavailable"
+        ),
+        "audit_write_failures": audit_state.get("write_failures", 0),
+        "dependency_index_state": dependency.get("build_state"),
+        "dependency_prewarm_state": dependency.get("prewarm_state"),
+        "upstream_version": None,
+        "upstream_protocol": None,
+        "upstream_catalog_fingerprint": None,
+        "upstream_admission_status": None,
+        "core_version": core.get("observed_core_version"),
+        "core_generation": core.get("current_generation"),
+        "core_identity_agreement": core.get("identity_agreement"),
+        "fallback_count": 0,
+    }
+
+
 def create_application(
     settings: Settings | None = None,
     *,
@@ -259,54 +310,6 @@ def create_application(
         core_runtime=CORE_READMISSION,
     )
 
-    def operational_runtime_snapshot():
-        from .capabilities import (
-            BETA_NATIVE_CAPABILITIES,
-            CAPABILITIES,
-        )
-        from .version import BUILD_SHA, SERVER_VERSION
-
-        core = CORE_READMISSION.health_snapshot()
-        governance = GOVERNANCE.health_summary()
-        audit_state = audit.state()
-        dependency = DEPENDENCY_ANALYSIS.health()
-        return {
-            "server_version": SERVER_VERSION,
-            "build_sha": BUILD_SHA,
-            "registered_tool_count": (
-                len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES)
-            ),
-            "engineering_tool_count": (
-                len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES)
-            ),
-            # HAMCP-897: ha-mcp is retired. No tool is delegated and nothing
-            # falls back; the four upstream values have no source any more.
-            "delegated_tool_count": 0,
-            "governance_storage_status": (
-                "healthy"
-                if governance.get("storage_status") == "healthy"
-                else str(governance.get("storage_status") or "unavailable")
-            ),
-            "governance_plan_count": governance.get("total_plans", 0),
-            "audit_storage_status": (
-                "healthy"
-                if audit_state.get("write_failures") == 0
-                and audit_state.get("target_configured")
-                else "unavailable"
-            ),
-            "audit_write_failures": audit_state.get("write_failures", 0),
-            "dependency_index_state": dependency.get("build_state"),
-            "dependency_prewarm_state": dependency.get("prewarm_state"),
-            "upstream_version": None,
-            "upstream_protocol": None,
-            "upstream_catalog_fingerprint": None,
-            "upstream_admission_status": None,
-            "core_version": core.get("observed_core_version"),
-            "core_generation": core.get("current_generation"),
-            "core_identity_agreement": core.get("identity_agreement"),
-            "fallback_count": 0,
-        }
-
     # HAMCP-640: dashboard reads are Core's own, under one CoreReadSession.
     CORE_DASHBOARD.configure(
         settings,
@@ -322,7 +325,9 @@ def create_application(
         audit,
         HomeAssistantRestClient(settings),
         HomeAssistantWebSocketClient(settings),
-        runtime_snapshot=operational_runtime_snapshot,
+        runtime_snapshot=lambda: operational_runtime_snapshot(
+            audit, CORE_READMISSION, GOVERNANCE, DEPENDENCY_ANALYSIS
+        ),
         dashboard_provider=GovernedDashboardProvider(
             CORE_DASHBOARD,
             CoreDashboardSaver(command=HomeAssistantWebSocketClient(settings).command),
