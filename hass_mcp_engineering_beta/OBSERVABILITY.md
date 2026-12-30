@@ -1708,6 +1708,10 @@ zero. Proposal tool audit records use `access=proposal`; provider and
 governance events retain the same request and plan correlation without logging
 raw results or credentials.
 
+> For a restart carried out as a task, the evidence named below is checked inside
+> Engineering and is in no public reply. The result is in `get_execution_task`: `state`,
+> `verification_summary` and `f3_children`.
+
 For Home Assistant restart, the persisted evidence includes bounded outage
 state, the original dispatch timestamp, immutable outage-observation deadline,
 window status, earliest/latest unavailable timestamps, observation count,

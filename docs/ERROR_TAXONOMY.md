@@ -38,6 +38,10 @@ terminal for that approval. Public details contain only the safe failure stage,
 dispatch/action booleans, fallback status, bounded category, and required
 operator action.
 
+An operation that is carried out as a task does not answer with these last three codes.
+Its result is the `state` of the task in `get_execution_task`: `observing`,
+`failed_post_dispatch`, or `manual_review_required` with `manual_review_reason`.
+
 HAMCP-400 adds the bounded category `provider_held`. A reviewed ha-mcp release
 whose lifecycle or backup provider disposition is held is refused before
 dispatch with this category, not as an unknown version. The public codes are

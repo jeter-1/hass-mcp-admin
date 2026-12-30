@@ -62,9 +62,9 @@ After the update:
 - **Some undos are refused.** An undo of a change made before the update is
   refused when it would store text that looks like a secret. Make that change in
   Home Assistant itself.
-- **`config_hash` can be `redacted`.** This is so for an automation, script or
-  scene whenever the reply hides text in it. You cannot compare by that value
-  then.
+- **`config_hash` can be missing.** For an automation, script or scene it is `null`
+  whenever the reply hides text in it, and `config_hash_unavailable_reason` beside it
+  is `redacted`. There is no value to compare then.
 - **An automation baseline from before the update** can report a field as changed
   only because it is hidden now.
 - **Some "reviewed" marks go stale once.** A "reviewed" mark goes stale once for a record that holds the name of an approval event which is hidden, because a configured secret is that name, with or without whitespace inside. The same holds for any other fixed word of a record that is a configured secret with whitespace inside. A record keeps its fingerprint, so its mark stays valid, when its complete fingerprinted inspection projection remains unchanged. That every event name is visible is not enough. Example: a configured value with whitespace inside that matches `configuration_change` hides `plan_family` and changes the fingerprint. Nothing is executed. Look at the record and set the mark again.
@@ -178,8 +178,8 @@ last head, except for #828, whose head was older than the branch it was merged i
   the result in Home Assistant before you make a new plan. The target of a backup, a
   reload or a restart is free again 24 hours after the send; that of a dashboard as
   soon as the change is in manual review.
-- **One name is corrected.** `list_capabilities` names `core_dashboard` as the
-  provider of `create_dashboard_update_plan`. It has saved that way since
+- **One name is corrected.** `list_capabilities`, in its section `beta_native`, names
+  `core_dashboard` as the provider of `create_dashboard_update_plan`. It has saved that way since
   2.4.2-beta.20; only the label was old.
 
 ### The rest of ha-mcp (unit H4: HAMCP-652 in part, HAMCP-465, HAMCP-467, HAMCP-468, HAMCP-899)
@@ -233,10 +233,12 @@ last head, except for #828, whose head was older than the branch it was merged i
 - **Handoffs name unfinished checks.** A change that is still
   `verification_required` is listed as outstanding.
 - **`ha_search` counts all records on the page** in `count`.
-- **A shortened health answer says how to get the rest.**
-  `response_completeness.retrieval` in `get_server_health` names the call.
-- **A busy answer says when to try again.** `capacity_busy` now has `limit`,
-  `retry_after_seconds` and `retry_guidance`.
+- **A shortened health answer says whether the rest can be read.** If operation
+  counters were left out, `response_completeness.retrieval` in `get_server_health` names
+  the call for them. `retrieval_note` says that any other part has no separate read.
+- **A busy dashboard analysis says when to try again.** With the reason `capacity_busy`,
+  `dashboard_integrity_analysis` now gives `limit`, `retry_after_seconds` and
+  `retry_guidance`. Other tools that answer `capacity_busy` do not have these fields.
 
 ### Counters and an old question (unit T2: HAMCP-873, HAMCP-884, HAMCP-870 in part, HAMCP-891)
 

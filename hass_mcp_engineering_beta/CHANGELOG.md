@@ -75,7 +75,8 @@ upgrade, are in the `V2_4_2_BETA26` release notes.
   store such text is refused with `plan_contains_prohibited_sensitive_data` or
   `plan_contains_text_like_a_redaction_marker`. Stored records keep the earlier
   verdict and are hidden on the way out. `config_hash` of an automation, script or
-  scene is `redacted` whenever its reply hides text.
+  scene is `null` whenever its reply hides text, with the reason `redacted` in
+  `config_hash_unavailable_reason`.
 - A stored record that cannot be read no longer stops the start (HAMCP-879); the
   release notes name the rare exceptions. One
   damaged plan or task sets only its own change aside: it is never sent again and
@@ -103,8 +104,9 @@ upgrade, are in the `V2_4_2_BETA26` release notes.
 - Reads say "incomplete" where a reference or a hidden value cannot be read
   (HAMCP-872); five lists hide secrets before they fill a page (HAMCP-876);
   handoffs list `verification_required` changes (HAMCP-885); `ha_search` counts all
-  records on the page (HAMCP-558); shortened health names the call for the rest
-  (HAMCP-893); `capacity_busy` says when to try again (HAMCP-894).
+  records on the page (HAMCP-558); shortened health names the call for left-out
+  operation counters and says that other parts have no separate read (HAMCP-893); a busy
+  `dashboard_integrity_analysis` says when to try again (HAMCP-894).
 - The operation counters include changes carried out as tasks, with
   `counter_sources.dispatch` (HAMCP-873).
 - Label and area changes show automations that reach an entity through a label, an

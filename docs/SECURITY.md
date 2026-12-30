@@ -609,8 +609,9 @@ Limits:
 - A reply can hold the marker while its `redaction_applied` is false. That
   field reports the shared sanitizer, not this screen.
 - Two generated paths used as keys of one mapping become one key.
-- `config_hash` of an automation, script or scene is withheld (`redacted`) whenever
-  the reply hides text in the body. The hash of a dashboard still covers the whole
+- `config_hash` of an automation, script or scene is withheld whenever the reply hides
+  text in the body: it is `null`, and `config_hash_unavailable_reason` is `redacted`.
+  The hash of a dashboard still covers the whole
   dashboard.
 - A masked configuration sent back in a write is refused, because it holds the
   marker. A new plan that holds a generated path itself is refused as well. One

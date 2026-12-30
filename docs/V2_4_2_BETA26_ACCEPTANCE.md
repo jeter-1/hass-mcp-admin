@@ -100,6 +100,9 @@ a Core restart, stopping or uninstalling ha-mcp) needs Josh's own approval,
 one at a time. Nothing in this document gives that approval. **Pending:** no
 part of this stage has run.
 
+A field name below is a path inside `data` of the named reply. Only `success`,
+`error_code`, `details`, `metadata` and `response_completeness` stand beside `data`.
+
 ### 4.1 Before the update
 
 - No governed change is unfinished: `get_server_health` with `detail="compact"`
@@ -117,43 +120,52 @@ part of this stage has run.
 
 Health and identity:
 
-- `server_info` shows 2.4.2-beta.26 and the published build.
-- `get_server_health` with `detail="compact"`: governance is enabled and healthy,
-  `governance.storage_corruption_count` is 0, `downgrade_inventory` has
-  `native_addon_holds`, and it is 0 (units A2 and F1a).
+- `server_info`: `server.version` is `2.4.2-beta.26` and `server.build_sha` is the
+  published build.
+- `get_server_health` with `detail="compact"`: `governance.enabled` is true,
+  `governance.storage_status` is `healthy`, `governance.storage_corruption_count` is 0,
+  and `governance.f3.downgrade_inventory.native_addon_holds` is there and 0 (units A2
+  and F1a).
 
 Native add-on list and statistics (unit A1):
 
-- `ha_get_app` answers and names no ha-mcp provider. With more than 50 add-ons,
-  `next_offset` gives the next page.
-- With `include_stats` it shows CPU and memory use for started add-ons.
+- `ha_get_app` answers, and `metadata.provider` is `engineering`. With more than 50 add-ons,
+  `next_offset` gives the next page; on the last page it is `null`.
+- With `include_stats=true` a started add-on has `stats.cpu_percent` and
+  `stats.memory_usage` in its row of `apps`.
 
 The end of ha-mcp calls (unit H1):
 
 - The client's tool list has no `ha_get_blueprint` and no
   `ha_get_system_health`; `get_blueprint` and `get_system_health` answer.
-- `get_server_health`: `upstream_dashboard`, `upstream_read_gateway`
-  and `delegated_tools` are each `{"status": "retired"}`.
-- `ha_search` for an automation, a script and a scene answers, and
-  its reply names no ha-mcp provider.
+- `get_server_health` with `detail="full"`: `upstream_dashboard`,
+  `upstream_read_gateway` and `delegated_tools` are each `{"status": "retired"}`. The
+  compact answer does not have them.
+- `ha_search` for an automation, a script and a scene answers, and `metadata.provider`
+  is `engineering`.
 
 The deleted read path (unit H2):
 
-- The add-on log since the start has no `retired_option_ignored` line.
 - `entity_dependency_analysis` for an entity used in a script and in a
-  YAML package answers, and no source names `upstream_read_gateway`.
+  YAML package answers, and no `provider` in `source_coverage` is
+  `upstream_read_gateway`.
 
 Small read fixes (unit T1):
 
-- A full `get_server_health` that was shortened names a call in
-  `response_completeness.retrieval`. That call answers with the missing part.
+- A `get_server_health` with `detail="full"` that was shortened has
+  `response_completeness`, and its `omitted_paths` names what was left out. If operation
+  counters were left out, `retrieval` names the call with
+  `detail="operational_administration"`, and that call answers with them. If not,
+  `retrieval` is empty. `retrieval_note` says that a part without such a call has no
+  separate read. An answer that was not shortened has no `response_completeness`.
 - `ha_search`: `count` equals the number of records on the page.
 
 Counters (unit T2):
 
-- `get_server_health` with `detail="operational_administration"` shows
-  `counter_sources.dispatch` as `legacy_plans_and_f3_tasks`. Write down
-  `dispatch_attempts` and `dispatch_successes` of the reload for step 1 of 4.3.
+- `get_server_health` with `detail="operational_administration"`: in
+  `governance.operational_administration`, `counter_sources.dispatch` is
+  `legacy_plans_and_f3_tasks`. Write down `dispatch_attempts` and `dispatch_successes` of
+  `operations.controlled_reload` for step 1 of 4.3.
 
 Secrets (units S1a and S1):
 
@@ -169,10 +181,12 @@ A stop in the middle of a change (unit F3):
 
 The deleted connection to ha-mcp (unit H3):
 
-- `list_capabilities` names `core_dashboard` as the provider of
-  `create_dashboard_update_plan`.
+- `list_capabilities` with `detail_section="beta_native"` and `category="governance"`:
+  the row of `create_dashboard_update_plan` in `beta_native` has the provider
+  `core_dashboard`. The default answer does not have this row.
 - `get_server_health` with `detail="operational_administration"`:
-  `lifecycle_provider` is `{"status": "retired"}`.
+  `governance.operational_administration.lifecycle_provider` is
+  `{"status": "retired"}`.
 - If `list_change_plans` shows a plan that an older version made with ha-mcp,
   `get_change_plan` still answers for it. Do not approve or apply such a plan as a
   test; its refusal is proven offline (#837).
@@ -217,37 +231,76 @@ automation that step 4 creates (its id and alias).
 **Rules for every step:**
 
 - Josh approves each plan at its exact hash. A yes covers one step.
-- Every applied plan has exactly one dispatch (`get_execution_task`).
+- Every applied plan was sent exactly once: `f3_children[0].dispatch_count` in
+  `get_execution_task` is 1.
 - Never apply a plan again and never make a second plan to try again. On a stop
   condition, record the plan, the task and the reply, and stop this stage.
-- After each step `downgrade_inventory` is `drained` and `native_addon_holds` is 0.
+- After each step, `governance.f3.downgrade_inventory` in the compact health has
+  `status: drained` and `native_addon_holds` 0.
+
+**Where the result is read.** `apply_change_plan` can answer before the result is known;
+its `success: true` does not mean that the change worked. Read `get_execution_task` with
+the task's id:
+
+| What it shows | Meaning |
+| --- | --- |
+| `state: succeeded_verified`, `verification_summary.status: verified`, one entry in `f3_children` with `dispatch_count: 1` and `normalized_outcome: succeeded_verified` | **The good end.** `get_change_plan` then has `status: applied`. |
+| `state: observing` | Sent, no result yet. Read again, until shortly after `f3_children[0].evidence_deadline`: 15 minutes after the send for a reload, 30 minutes for a restart. |
+| `state: manual_review_required`, `manual_review_reason: f3_sequence_incomplete` | Stop. Sent, but not confirmed in time. `downgrade_inventory` is then `pending`, and the target stays locked until 24 hours after the send. |
+| `state: failed_post_dispatch` | Stop. Sent, and the check afterwards failed. |
+| `state: failed_pre_dispatch`, `dispatch_count: 0` | Stop. Nothing was sent. The reason is in `verification_summary.pre_dispatch_refusal.error_code`. |
+
+The time of the send is `f3_children[0].dispatch_intent_recorded_at`. `dispatched_at` of
+the task stays `null` when the answer to the send was lost, also after a good end.
+
+**What the replies do not show.** For a change carried out as a task no reply holds the
+proof of the restart itself: not how it was proven, not the old and the new process, not
+the observed outage. In `get_change_plan`, `operational.verification.status` stays
+`not_run`, and `restart_dispatch_confirmed` and `expected_disruption_observed` in
+`operational.dispatch` stay false, also after a good end. That is not a fault and not a
+stop condition. Engineering gives the good end only after its own check; steps 2 to 4
+name what else can be seen from outside.
 
 **Step 1. Reload the automations.** `create_reload_plan` with
 `reload_target: "automation"`, approval, `apply_change_plan`, `get_execution_task`.
 
-- Expected: `succeeded_verified`, one dispatch, the configuration check `valid` and the
-  reload service available. `dispatch_attempts` and `dispatch_successes` of the reload
-  are each one higher than in 4.2 (unit T2).
-- Stop if apply is refused, if `mismatch_fields` names `configuration_validation` or
-  `reload_service`, or if the number of dispatches is not one.
+- Expected before the approval, in `get_change_plan`: `operational.provider` is
+  `direct_home_assistant_operational`, and in `operational.baseline`
+  `configuration_validation.status` is `valid` and `service_available` is true.
+- Expected: the good end. `dispatch_attempts` and `dispatch_successes` of
+  `operations.controlled_reload` are each one higher than in 4.2 (unit T2).
+- Stop if the plan shows another value, if apply is refused, at any other end, or if
+  `dispatch_count` is not 1. After the reload Engineering checks the configuration and
+  the reload service once more; if one of them fails, the end is `failed_post_dispatch`.
+  The reply does not say which one. `check_config` shows the state of the configuration.
 
 **Step 2. Restart the named add-on (unit A2).** `create_addon_restart_plan` with its
 exact slug, approval, `apply_change_plan`, `get_execution_task` until it has ended.
 
-- Expected: the plan names `direct_supervisor_addon_lifecycle`; the target class is
-  `other_addon`; the task is `succeeded_verified` with one dispatch and
-  `operational.verification.evidence.restart_proof` `provider_acknowledgement`; the
-  add-on's own log shows one restart.
-- Stop if the target class is another one, if the task ends
-  `operational_verification_failed`, or if the number of dispatches is not one.
+- Expected before the approval, in `get_change_plan`: `operational.provider` is
+  `direct_supervisor_addon_lifecycle` and `operational.baseline.target_class` is
+  `other_addon`.
+- Expected: the good end. For another add-on it means that the Supervisor confirmed the
+  restart and then showed the add-on started and unchanged. From outside: the add-on's
+  own log, read in Home Assistant, shows one restart after the time of the send.
+- Stop if the target class or the provider is another one, if apply is refused, at any
+  other end, if `dispatch_count` is not 1, or if the add-on's log shows no restart or
+  more than one.
 
 **Step 3. Restart Engineering itself (unit A2).** The same call with Engineering's own
-slug. The client loses its connection until the add-on is back.
+slug. The client loses its connection until the add-on is back, so the reply of
+`apply_change_plan` can be missing. Do not apply again: `get_change_plan` has the task's
+id in `execution_task.task_id`.
 
-- Expected: after the start the task is `succeeded_verified`, the target class is
-  `engineering_addon`, `restart_proof` is `process_identity`, and the process identity
-  is new.
-- Stop on the conditions of step 2.
+- Expected before the approval, in `get_change_plan`: `operational.provider` as in step 2,
+  and `operational.baseline.target_class` is `engineering_addon`.
+- Expected after the start: the good end. For Engineering itself it is given only when
+  the running process is not the one that sent the restart. From outside:
+  `uptime_seconds` in the compact health is less than the time since the send, and
+  Engineering's own log shows one new start.
+- Stop if the target class or the provider is another one, if apply is refused, at any
+  other end, if `dispatch_count` is not 1, if `uptime_seconds` is more than the time since
+  the send, or if the log shows more than one new start.
 
 **Step 4. One Home Assistant restart, with E043 and the created identity.** This is a
 restart of its own. Do not combine it with a change of Core, an integration, a component
@@ -257,37 +310,45 @@ the waiting plan is then correctly made invalid.
 1. Make a plan that creates the test automation (`create_configuration_plan`,
    `action: "create"`): a trigger that does not fire by itself and no action on a
    device. Josh approves it. Do not apply it.
-2. `create_home_assistant_restart_plan`, approval, `apply_change_plan`. The reply says
-   `observing`. While Home Assistant is away an apply is refused with
-   `core_authority_recovering`; that is expected. Read `get_execution_task` until it
-   has ended.
-3. Wait until `get_server_health` shows the Core readmission with
-   `recovery_state: restored` and a `last_restored_at` later than the dispatch.
+2. `create_home_assistant_restart_plan`, approval, `apply_change_plan`. The task is
+   `observing`. Do not apply the plan from 1 yet: while Home Assistant is away an apply
+   is refused with `error_code: provider_unavailable` and
+   `details.reason: core_authority_recovering`. Read `get_execution_task` until it has
+   ended.
+3. Read the compact health until `home_assistant_core_authority.recovery` has
+   `recovery_state: restored` and a `last_restored_at` later than the send.
 4. Apply the plan from 1. Read `get_execution_task` and `get_change_plan`.
 
-- Expected for the restart: `succeeded_verified`, one dispatch, and in the evidence
-  `restart_dispatch_confirmed`, `outage_observed` and `home_assistant_reconnected` true
-  and `redispatch_performed` false.
-- Expected for E043: the plan from 1 is still valid and ends `succeeded_verified` with one
-  dispatch. The add-on log has one `core_authority_restored` record with
+- Expected for the restart: the good end. It is given only after Engineering saw Home
+  Assistant away and then found Core's own start entry in the logbook, later than the
+  send. From outside: `last_retirement_at` and `last_restored_at` in
+  `home_assistant_core_authority.recovery` are later than the send, and `get_logbook` with
+  `name: "Home Assistant"`, `name_only: true` and a `start_time` at the send shows one
+  entry with `message: started`.
+- Expected for E043: the plan from 1 is still valid and has the good end. The add-on log
+  has one `core_authority_restored` record whose `context` has
   `reason: core_authority_identical` and `plans_preserved: true`.
-- Expected for the identity: `created_identity_capture` is captured, `created_identity`
-  has `resource_type`, `resource_target`, `storage_object_id`, `entity_id`,
-  `registry_entry_id` and `registry_unique_id`, and `get_change_plan` lists it under
-  `execution_task.created_identities`.
-- Stop if the restart plan is refused while the other plan waits; if the task reports
-  `restart_evidence_window_expired` or `operational_verification_failed`; if the plan
-  from 1 is refused as stale; if the log shows `core_authority_changed` or
-  `core_plan_window_capacity`; if the identity is not captured; or if a number of
-  dispatches is not one. Do not restart Home Assistant again to try once more.
+- Expected for the identity, in `get_execution_task` of the plan from 1:
+  `f3_children[0].created_identity_capture` is `captured`, and
+  `f3_children[0].created_identity` has `resource_type`, `resource_target`,
+  `storage_object_id`, `entity_id`, `registry_entry_id` and `registry_unique_id`.
+  `get_change_plan` lists the same under `execution_task.created_identities`.
+- Stop if the restart plan is refused while the other plan waits; at any other end of one
+  of the two tasks; if a `dispatch_count` is not 1; if the logbook shows no start or more
+  than one; if the log has `core_authority_changed` or `core_plan_window_capacity` as the
+  `reason` of the `core_authority_restored` record; or if the identity is not captured.
+  The code `core_authority_changed_since_plan` for the plan from 1 means that the restart
+  made it invalid. Do not restart Home Assistant again to try once more.
 
 **Step 5. Remove the test automation.** `rollback_change` with the plan from step 4,
-approval, `apply_change_plan`, `get_execution_task`.
+approval of the plan in `rollback_plan_id`, `apply_change_plan`, `get_execution_task`.
 
-- Expected: `status: rollback_plan_created`, then `succeeded_verified` with one dispatch,
-  and `get_automation_config` no longer finds the automation.
-- Stop if `rollback_change` is refused. Removing the automation is then Josh's decision,
-  with `create_configuration_delete_plan`.
+- Expected: `rollback_change` answers `status: rollback_plan_created`; the new plan has the
+  good end; `get_automation_config` for the automation then answers `success: false` with
+  `error_code: automation_not_found`.
+- Stop if `rollback_change` is refused, at any other end, or if `dispatch_count` is not 1.
+  Removing the automation is then Josh's decision, with
+  `create_configuration_delete_plan`.
 
 ### 4.4 Stopping and uninstalling ha-mcp
 
