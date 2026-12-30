@@ -207,7 +207,7 @@ class FakeLifecycleGateway:
                     "version": "2026.7.4",
                     "connected": True,
                 },
-                "runtime": product_runtime_values(),
+                "runtime": deepcopy(self.runtime),
                 "process_instance_id": self.process_instance_id,
             }
         return {

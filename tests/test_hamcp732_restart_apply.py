@@ -825,6 +825,7 @@ class _RealGatewayFixture(_SentRestartFixture):
         self.checks = []
 
         async def verify(**kwargs):
+            self.checked_baseline = kwargs["baseline"]
             self.checks.append(await real.verify_home_assistant_restart(**kwargs))
             return self.checks[-1]
 
@@ -1003,9 +1004,12 @@ class RetiredOutageTests(_OutageCases, _RealGatewayFixture):
     async def test_one_plan_fewer_at_the_check_still_verifies(self):
         """2.21.1 test 2b (HAMCP-960): ended plans are removed by their age."""
 
+        # The restart plan records the count before it is itself stored, so two
+        # ended plans have to go for the check to see one fewer.
         await self.ended_plan()
-        result, declaration = await self.restart_with_outage()
+        await self.ended_plan()
         planned = self.snapshot()["governance_plan_count"]
+        result, declaration = await self.restart_with_outage()
         # Core's retirements are in real time, so only the cleanup is late.
         late = self.clock.value + timedelta(days=91)
         with patch.object(self.service, "now", lambda: late):
@@ -1015,8 +1019,11 @@ class RetiredOutageTests(_OutageCases, _RealGatewayFixture):
         await self.dependency.require().index.get()
         self.entries = [self.started(20)]
         await self.assert_verifies(result, declaration)
+        baseline = self.checked_baseline["runtime"]["governance_plan_count"]
         checks = self.checks[-1]["evidence"]["runtime_checks"]
-        self.assertEqual(planned - 1, checks["governance_plan_count"])
+        self.assertEqual(
+            (planned, planned - 1), (baseline, checks["governance_plan_count"])
+        )
 
     async def restart_steps(self, ended):
         """What each step of one restart reads, after ``ended`` ended plans."""
