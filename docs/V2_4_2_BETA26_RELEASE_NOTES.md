@@ -308,7 +308,8 @@ last head, except for #828, whose head was older than the branch it was merged i
 - **Health shows it.** `governance.status` is `degraded`, `damaged_records` names up to
   ten records, `damaged_record_count` counts them all, and
   `damaged_records_next_step` says what to do. The plan list shows a damaged plan as a
-  failure and says `partial: true`.
+  failure and says `partial: true`. An old plan that no longer matches the approval
+  policy is listed there too, with `policy_snapshot_mismatch`; it is not damaged.
 - **The way back** is the whole add-on backup from before the damage. One file put back
   does not help. Never delete a stored record or its quarantine copy. The rule for
   restoring is under [Before you upgrade](#before-you-upgrade).

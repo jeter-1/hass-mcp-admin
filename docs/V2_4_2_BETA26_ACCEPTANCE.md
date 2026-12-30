@@ -104,6 +104,8 @@ part of this stage has run.
 
 - No governed change is unfinished: `get_server_health` with `detail="compact"`
   shows `governance.f3.downgrade_inventory` with `status: drained`.
+- One read of `list_change_plans`: write down `projection_failure_count` and the
+  codes in `projection_failures`.
 - A backup of the whole Engineering add-on exists. No change is applied from the
   start of that backup until 4.2 has passed.
 - ha-mcp stays installed at 9.2.0.
@@ -188,7 +190,10 @@ One damaged record (unit F1b):
 - `get_server_health` with `detail="compact"`: `governance.status` is not `degraded`, and
   `damaged_records`, `damaged_record_count` and `damaged_records_next_step` are
   absent. If they are there, stop and record it; do not delete or change a file.
-- `list_change_plans` shows no row for a plan that could not be read.
+- `list_change_plans`: no row in `projection_failures` has the code
+  `change_plan_storage_error` or `execution_task_storage_error`. Rows with
+  `policy_snapshot_mismatch` are old plans that no longer match the approval
+  policy, not damaged ones; `partial` is true because of them.
 - Nothing is damaged on purpose on the live system. The proof for a damaged record is
   offline (#839).
 
