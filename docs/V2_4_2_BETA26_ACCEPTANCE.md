@@ -46,7 +46,7 @@ purpose needs, after its file list has been checked (D171b).
 | Unit | Item | Scope | State |
 | --- | --- | --- | --- |
 | D0 | HAMCP-896 | Version declaration 2.4.2-beta.26 | landed (#823) |
-| K1 | HAMCP-901 (part) | Support window: Core 2026.12.3 current, 2026.12.2 rollback; no newer Core bound | with N1; not landed |
+| K1 | HAMCP-901 (part) | Support window: Core 2026.12.3 current, 2026.12.2 rollback; no newer Core bound | lands with this document |
 | A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460 | Native add-on list and stats | landed (#824) |
 | A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part), HAMCP-900 (part) | Native add-on restart and self restart | landed (#829) |
 | H1 | HAMCP-731, HAMCP-675, HAMCP-897 (part) | Stop contacting ha-mcp | landed (#832) |

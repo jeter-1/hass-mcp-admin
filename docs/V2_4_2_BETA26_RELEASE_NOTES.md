@@ -463,7 +463,8 @@ this unit.
 CI now tests on Core 2026.12.3 as current and 2026.12.2 as rollback. There is no
 candidate, and 2026.12.1 left the window. ha-mcp is no longer part of the window
 (unit H4). This decides only what CI tests, not which Core versions Engineering
-accepts.
+accepts. Core 2026.12.4 came out on 2026-12-28. It is not bound, and CI has not
+tested this version with it.
 
 ## Known limitations
 
