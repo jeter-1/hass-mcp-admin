@@ -178,7 +178,7 @@ def operational_runtime_snapshot(audit, core_runtime, governance_runtime, depend
     from .version import BUILD_SHA, SERVER_VERSION
 
     core = core_runtime.health_snapshot()
-    governance = governance_runtime.health_summary()
+    governance = governance_runtime.plan_storage_summary()
     audit_state = audit.state()
     dependency = dependency_runtime.health()
     return {

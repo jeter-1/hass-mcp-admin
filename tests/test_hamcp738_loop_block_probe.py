@@ -39,6 +39,10 @@ whole screen, every sanitizer pattern included, out of the unit suite.
 HAMCP-785 adds ``yaml_collection`` and ``yaml_collection_file_bound``: the
 dependency YAML collection on synthetic packages, with the same bounds.
 
+HAMCP-959 adds ``own restart apply`` and ``Home Assistant restart apply``, with
+the product's own runtime values over the house's store. They read the whole
+plan history on the loop before.
+
 The startup block includes the house's readiness passes; the report records how
 many it took and how long the first one ran (HAMCP-835).
 
@@ -98,6 +102,7 @@ from tests.test_hamcp738_load_counts import (  # noqa: E402
     _list_tasks,
     _projection_rebuild_job,
     bound_violations,
+    restart_applies,
     startup_deltas,
 )
 from ha_mcp_engineering import sanitization  # noqa: E402
@@ -245,6 +250,8 @@ async def measure_paths(
         for index in range(2):
             house.tick(30)
             await measure(f"30 s pass {index + 1}", lambda: house.recovery_pass("periodic"))
+        async for name, apply in restart_applies(house):
+            await measure(name, apply)
         integrity = {**dependency_paths(), **yaml_paths(cleanups)}
         for name in DEPENDENCY_PATHS:
             await measure(name, integrity[name])
