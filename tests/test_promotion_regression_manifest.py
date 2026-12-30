@@ -32,13 +32,6 @@ CAPABILITIES_PATH = (
     / "ha_mcp_engineering"
     / "capabilities.py"
 )
-# HAMCP-437 I2a-D: the shipped policy (the registry holds only 9.2.0).
-UPSTREAM_POLICY_PATH = (
-    ROOT
-    / "hass_mcp_engineering_beta"
-    / "ha_mcp_engineering"
-    / "upstream_tool_policy_9_2_0.json"
-)
 
 def _load_checker():
     specification = importlib.util.spec_from_file_location(
@@ -152,6 +145,13 @@ HAMCP690_SUPERSEDED_SENTINELS = frozenset({
 })
 HAMCP690_SUPERSEDED_ITEMS = frozenset({19})
 HAMCP690_RETIRED_OBSERVATION = "held_read_canary_not_found"
+# HAMCP-899 (2.21) removed ha-mcp, and with it what these four observed.
+HAMCP899_SUPERSEDED_SENTINELS = frozenset({
+    "upstream-ha-mcp-exact-admission", "upstream-read-gateway-zero-fallback",
+    "upstream-dashboard-zero-fallback", "read-delegated-upstream",
+})
+HAMCP899_RETIRED_OBSERVATION = "delegated_overview_read"
+SUPERSEDED_SENTINELS = HAMCP690_SUPERSEDED_SENTINELS | HAMCP899_SUPERSEDED_SENTINELS
 
 
 def load_manifest() -> dict:
@@ -400,7 +400,7 @@ class ManifestStructureTests(unittest.TestCase):
         )
         sentinels = {item["id"]: item for item in load_manifest()["sentinels"]}
         expected_by_section = {
-            section: set(contract[section]) - HAMCP690_SUPERSEDED_SENTINELS
+            section: set(contract[section]) - SUPERSEDED_SENTINELS
             for section in (
                 "minimum_permanent_sentinels",
                 "confirmed_regression_passes",
@@ -524,19 +524,12 @@ class ManifestStructureTests(unittest.TestCase):
             if node.target.id in {"CAPABILITIES", "BETA_NATIVE_CAPABILITIES"}:
                 declarations.extend(ast.literal_eval(node.value))
         native_risk = {item["tool"]: item.get("risk") for item in declarations}
-        upstream = json.loads(UPSTREAM_POLICY_PATH.read_text(encoding="utf-8"))
-        upstream_tools = {item["exposed_name"]: item for item in upstream["tools"]}
 
         for entry in load_manifest()["observations"]:
             with self.subTest(tool=entry["tool"]):
                 self.assertEqual(entry["effect_class"], "read_only")
-                if entry["tool"] in native_risk:
-                    self.assertEqual(native_risk[entry["tool"]], "read")
-                else:
-                    policy = upstream_tools[entry["tool"]]
-                    self.assertEqual(policy["classification"], "automatic_read")
-                    self.assertIs(policy["reviewed_annotations"]["readOnlyHint"], True)
-                    self.assertIs(policy["reviewed_annotations"]["destructiveHint"], False)
+                # HAMCP-899: every observation is a native read.
+                self.assertEqual(native_risk.get(entry["tool"]), "read")
 
         tools = {item["tool"] for item in load_manifest()["observations"]}
         self.assertNotIn("create_helper_state_plan", tools)
@@ -588,8 +581,8 @@ class ManifestStructureTests(unittest.TestCase):
             },
             wait_checks,
         )
-        # HAMCP-690: the retired held read has no sentinel or observation.
-        self.assertFalse(HAMCP690_SUPERSEDED_SENTINELS & set(sentinels))
+        # HAMCP-690, HAMCP-899: a retired read has no sentinel or observation.
+        self.assertFalse(SUPERSEDED_SENTINELS & set(sentinels))
 
     def test_readme_is_truthful_about_manual_operator_attested_evidence(self):
         text = README_PATH.read_text(encoding="utf-8")
@@ -701,8 +694,9 @@ class ClassificationTests(unittest.TestCase):
                 CHECKER.UNEXPECTED_PASS: 0,
                 # HAMCP-690: - held-read-top-level-not-found-taxonomy (known
                 # failing) and - held-read-remains-held (confirmed).
+                # HAMCP-899: - the four ha-mcp sentinels (confirmed).
                 CHECKER.KNOWN_FAILING: 2,
-                CHECKER.CONFIRMED: 26,
+                CHECKER.CONFIRMED: 22,
             },
         )
         self.assertFalse(report.evidence_complete)
@@ -1209,6 +1203,46 @@ class SentinelFidelityTests(unittest.TestCase):
         errors = CHECKER.validate_capture(manifest, capture, schema)
         self.assertTrue(
             any("undeclared observation ids: " + HAMCP690_RETIRED_OBSERVATION in error for error in errors),
+            errors,
+        )
+
+    def test_the_retired_delegated_read_is_not_observed(self):
+        # HAMCP-899: no observation or sentinel names a read or a health block
+        # of ha-mcp, and a capture that still carries the retired observation
+        # is refused as undeclared.
+        manifest, schema = load_manifest(), load_schema()
+        self.assertNotIn(
+            HAMCP899_RETIRED_OBSERVATION, {item["id"] for item in manifest["observations"]}
+        )
+        self.assertNotIn(
+            HAMCP899_RETIRED_OBSERVATION,
+            {item.get("observation") for item in manifest["sentinels"]},
+        )
+        checks = [
+            check for item in manifest["sentinels"] for check in item["desired_checks"]
+        ]
+        self.assertTrue(checks)
+        for check in checks:
+            with self.subTest(path=check["path"]):
+                self.assertFalse(check["path"].startswith(
+                    ("data.upstream_read_gateway.", "data.upstream_dashboard.")
+                ))
+                self.assertNotIn(
+                    check.get("value"), ("upstream_read_gateway", "upstream_dashboard")
+                )
+        capture = load_fixture()
+        self.assertEqual(CHECKER.validate_capture(manifest, capture, schema), [])
+        self.assertNotIn(HAMCP899_RETIRED_OBSERVATION, capture["observations"])
+        capture["observations"][HAMCP899_RETIRED_OBSERVATION] = {
+            "observation_id": HAMCP899_RETIRED_OBSERVATION,
+            "tool": "ha_get_overview",
+            "arguments": {},
+            "status": "not_captured",
+            "not_recorded_reason": "synthetic retired observation",
+        }
+        errors = CHECKER.validate_capture(manifest, capture, schema)
+        self.assertTrue(
+            any("undeclared observation ids: " + HAMCP899_RETIRED_OBSERVATION in error for error in errors),
             errors,
         )
 

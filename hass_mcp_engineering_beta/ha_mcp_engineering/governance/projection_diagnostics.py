@@ -10,6 +10,7 @@ approval, task, or dispatch authority.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hmac
 
 from ..errors import ErrorCode
@@ -92,6 +93,13 @@ def _category(plan: ChangePlan, error_code: ErrorCode) -> str:
     elif not persisted_historical_policy_snapshot_matches(plan):
         return "superseded_policy_decision_drift"
     return "policy_snapshot_binding_mismatch"
+
+
+@dataclass(frozen=True)
+class UnreadablePlan:
+    """HAMCP-830: stands in for a plan whose record cannot be used."""
+
+    plan_id: str
 
 
 def projection_failure_category(

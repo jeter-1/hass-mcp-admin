@@ -26,6 +26,7 @@ from ..errors import (
 from ..providers.native_operational import (
     BACKUP_AGENT_SUPERVISED,
     CONFIG_ENTRY_RELOAD_SERVICE,
+    NativeDispatchResult,
     NativeOperationalError,
     NativeOperationalProvider,
     is_config_entry_id,
@@ -33,12 +34,6 @@ from ..providers.native_operational import (
 from .. import secret_paths
 from ..providers import addon_options, supervisor_addons
 from ..providers.addon_options import OptionsRefusal
-from ..providers.operational_lifecycle import (
-    PROVIDER_ID as LEGACY_LIFECYCLE_PROVIDER_ID,
-    OperationalDispatchResult,
-    OperationalLifecycleProviderError,
-    ReviewedOperationalLifecycleProvider,
-)
 from ..providers.supervisor_addons import (
     SupervisorAddonClient,
     SupervisorAddonError,
@@ -55,24 +50,6 @@ from .operational import BackupAdministrationGateway, OperationalGatewayError
 # This is the repository source slug, not an installed Supervisor identity.
 # Remote and local repositories prepend an installation-specific repository ID.
 ENGINEERING_ADDON_SLUG = "hass_mcp_engineering_beta"
-UPSTREAM_PROVIDER_CONTRACT_FIELDS = (
-    "provider",
-    "server_name",
-    "server_version",
-    "protocol_version",
-    "compatibility_entry_id",
-    "catalog_fingerprint",
-    "tool_contract_fingerprints",
-    "argument_constraints",
-)
-UPSTREAM_PROVIDER_IDENTITY_FIELDS = (
-    "provider",
-    "server_name",
-    "server_version",
-    "protocol_version",
-    "compatibility_entry_id",
-    "catalog_fingerprint",
-)
 RELOAD_SERVICES = {
     "automation": ("automation", "reload"),
     "script": ("script", "reload"),
@@ -90,11 +67,6 @@ START_EVIDENCE_MAX_ENTRIES = 2_000
 START_EVIDENCE_MAX_MATCHES = 5
 RESTART_OUTAGE_ELIGIBILITY_WINDOW_SECONDS = 180.0
 _SAFE_IDENTITY = re.compile(r"^[^\x00-\x1f\x7f]{1,160}$")
-# HAMCP-809 (e8): the configured upstream endpoint host that names a
-# Supervisor add-on (its slug with ``_`` as ``-``). Any other configured host
-# cannot be matched to an add-on, so every new add-on restart stays on the
-# reviewed ha-mcp provider and its class rules.
-_ADDON_HOSTNAME = re.compile(r"[a-z0-9][a-z0-9-]{0,127}\Z")
 # Supervisor read failures after a dispatch that leave the outcome open.
 _NATIVE_ADDON_PENDING_READS = frozenset(
     {"supervisor_unavailable", "addon_not_found"}
@@ -136,19 +108,6 @@ CORE_DEPENDENCY_TEXT = (
     "fails to start. Engineering does not detect which add-ons Core depends "
     "on; check before approving."
 )
-_CONCLUSIVE_PROVIDER_CONTRACT_FAILURES = frozenset(
-    {
-        "addon_response_contract_mismatch",
-        "catalog_mismatch",
-        "provider_held",
-        "required_tool_missing",
-        "reviewed_contract_mismatch",
-        "server_identity_mismatch",
-        "unsupported_protocol_version",
-        "unsupported_response_contract_model",
-        "upstream_version_mismatch",
-    }
-)
 
 
 def _parse_aware_timestamp(value: Any) -> datetime | None:
@@ -185,6 +144,9 @@ class LifecycleGatewayError(RuntimeError):
 
     ``detail`` is a closed options refusal (code, a path O1 allows naming,
     a count, the password-check result); it never holds an option value.
+    ``provider`` names the provider that was asked and ``request_made`` says
+    whether a request reached it (HAMCP-858); both stay in memory and label
+    the failure reply only.
     """
 
     def __init__(
@@ -193,11 +155,34 @@ class LifecycleGatewayError(RuntimeError):
         *,
         dispatched: bool = False,
         detail: dict[str, Any] | None = None,
+        provider: str | None = None,
+        request_made: bool = False,
     ) -> None:
         super().__init__("The governed operational lifecycle request failed.")
         self.category = category
         self.dispatched = dispatched
         self.detail = detail
+        self.provider = provider
+        self.request_made = request_made
+
+
+def _supervisor_failure(
+    exc: SupervisorAddonError, category: str | None = None
+) -> LifecycleGatewayError:
+    """One native Supervisor failure, naming Supervisor's client."""
+
+    return LifecycleGatewayError(
+        exc.code if category is None else category,
+        dispatched=exc.dispatched,
+        provider=supervisor_addons.PROVIDER_ID,
+        request_made=exc.response_received or exc.dispatched,
+    )
+
+
+def _provider_failure(exc: NativeOperationalError) -> LifecycleGatewayError:
+    """One Core provider failure."""
+
+    return LifecycleGatewayError(exc.category, dispatched=exc.dispatched)
 
 
 @dataclass(frozen=True)
@@ -244,11 +229,10 @@ class NativeAddonUpdateResult:
 
 
 class OperationalLifecycleGateway:
-    """Combine exact upstream actions with independent Home Assistant reads."""
+    """Combine exact provider actions with independent Home Assistant reads."""
 
     def __init__(
         self,
-        provider: ReviewedOperationalLifecycleProvider | None,
         rest: HomeAssistantRestClient,
         websocket: HomeAssistantWebSocketClient,
         *,
@@ -261,7 +245,6 @@ class OperationalLifecycleGateway:
         sensitive_values: tuple[str, ...] = (),
         native: NativeOperationalProvider | None = None,
         addons: SupervisorAddonClient | None = None,
-        upstream_addon_host: str | None = None,
         addon_backups: BackupAdministrationGateway | None = None,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
@@ -269,16 +252,12 @@ class OperationalLifecycleGateway:
         backup_wait_seconds: float = ADDON_UPDATE_BACKUP_WAIT_SECONDS,
         backup_poll_seconds: float = ADDON_UPDATE_BACKUP_POLL_SECONDS,
     ) -> None:
-        # HAMCP-644: reload and Home Assistant restart use ``native`` when it
-        # is configured. HAMCP-809: a new add-on restart uses ``addons`` (the
-        # Supervisor itself) when it is configured, except for the upstream
-        # ha-mcp add-on, which keeps the reviewed ha-mcp provider. A plan
-        # keeps the provider it was made with: a beta.23 plan names the
-        # ha-mcp provider and applies through it.
+        # HAMCP-644: reload and Home Assistant restart use ``native``.
+        # HAMCP-860: every add-on operation uses ``addons`` (the Supervisor
+        # itself). HAMCP-898: there is no other provider; a stored plan that
+        # names ha-mcp is refused before it reaches this gateway, and here.
         self.native = native
         self.addons = addons
-        self.upstream_addon_host = upstream_addon_host
-        self.provider = provider
         self.rest = rest
         self.websocket = websocket
         self.configuration_validator = configuration_validator
@@ -309,7 +288,8 @@ class OperationalLifecycleGateway:
         """Baseline evidence for a new plan, or fresh evidence for a plan.
 
         ``provider`` is the provider a plan was made with; ``None`` plans
-        anew. Only ``restart_addon`` has more than one provider.
+        anew. The add-on operations refuse a name other than their own
+        provider; a reload and a Core restart do not look at the name.
         ``changes`` is the caller's options change list; only
         ``set_addon_options`` takes it, and only when planning anew.
         ``before_validation`` (options only) sees the read baseline before
@@ -331,16 +311,13 @@ class OperationalLifecycleGateway:
             )
         if operation == "update_addon":
             return await self._addon_update_planning(target, provider)
-        if operation == "restart_addon" and self._addon_restart_is_native(
-            target, provider
-        ):
+        if operation == "restart_addon":
+            self._require_supervisor(provider)
             return await self._native_addon_restart_planning(target)
         try:
-            provider = await self._provider_for(operation).probe(operation)
-            provider_evidence = provider.as_dict()
+            admitted = await self._native_for(operation).probe(operation)
+            provider_evidence = admitted.as_dict()
             if operation == "controlled_reload" and is_config_entry_id(target):
-                if self.native is None:
-                    raise LifecycleGatewayError("provider_unavailable")
                 validation = await self.configuration_validation()
                 services = await self.read_services()
                 if not _service_available(
@@ -369,85 +346,6 @@ class OperationalLifecycleGateway:
                     "service": f"{domain}.{service}",
                     "domain_evidence": await self.read_domain(target),
                 }
-            elif operation == "restart_addon":
-                if self.self_addon_identity_resolver is None:
-                    raise LifecycleGatewayError(
-                        "self_addon_identity_unavailable"
-                    )
-                try:
-                    self_identity = (
-                        await self.self_addon_identity_resolver()
-                    )
-                except SelfAddonIdentityError:
-                    raise LifecycleGatewayError(
-                        "self_addon_identity_unavailable"
-                    ) from None
-                addon = await self._legacy().get_addon(target)
-                upstream_identity = addon.get(
-                    "upstream_addon_identity"
-                )
-                target_class = _addon_target_class(
-                    target,
-                    addon,
-                    self_identity,
-                    upstream_identity,
-                )
-                upstream_binding = (
-                    _upstream_addon_binding(
-                        upstream_identity,
-                        provider_contract=provider_evidence,
-                        require_provider_contract=True,
-                    )
-                    if target_class != "engineering_addon"
-                    else None
-                )
-                if (
-                    upstream_binding is not None
-                    and not _provider_identity_matches(
-                        upstream_binding["admission_evidence"],
-                        provider_evidence,
-                    )
-                ):
-                    raise LifecycleGatewayError(
-                        "upstream_addon_identity_unavailable"
-                    )
-                baseline = {
-                    "addon": _addon_identity(addon),
-                    "target_class": target_class,
-                    "target_identity": {
-                        "requested_slug": target,
-                        "resolved_slug": addon.get("slug"),
-                        "resolved_name": addon.get("name"),
-                        "resolved_version": addon.get("version"),
-                        "resolved_repository": addon.get("repository"),
-                        "identity_source": (
-                            self_identity.as_dict().get(
-                                "identity_source"
-                            )
-                            if target_class == "engineering_addon"
-                            else upstream_binding.get(
-                                "identity_source"
-                            )
-                        ),
-                        "authoritative_self_match": (
-                            target_class == "engineering_addon"
-                        ),
-                        "authoritative_upstream_match": (
-                            target_class == "upstream_ha_mcp_addon"
-                        ),
-                        "target_class": target_class,
-                    },
-                    "process_instance_id": self.process_instance_id,
-                }
-                if upstream_binding is not None:
-                    baseline["upstream_addon_identity"] = (
-                        upstream_binding
-                    )
-                if target_class in {
-                    "engineering_addon",
-                    "upstream_ha_mcp_addon",
-                }:
-                    baseline["runtime"] = self.runtime_snapshot()
             elif operation == "restart_home_assistant":
                 validation = await self.configuration_validation()
                 baseline = {
@@ -458,42 +356,17 @@ class OperationalLifecycleGateway:
                 }
             else:
                 raise LifecycleGatewayError("invalid_request")
-        except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
-            raise LifecycleGatewayError(
-                exc.category, dispatched=exc.dispatched
-            ) from None
+        except NativeOperationalError as exc:
+            raise _provider_failure(exc) from None
         return {"provider": provider_evidence, "baseline": baseline}
 
-    def _addon_restart_is_native(
-        self, target: str, provider: str | None
-    ) -> bool:
-        """Route one add-on restart by the plan's provider (HAMCP-809)."""
+    def _require_supervisor(self, provider: str | None) -> None:
+        """Only Supervisor restarts an add-on (HAMCP-809, HAMCP-898)."""
 
-        if provider == LEGACY_LIFECYCLE_PROVIDER_ID:
-            return False
-        if provider is None:
-            return self.addons is not None and not self._upstream_addon_route(
-                target
-            )
-        if provider != supervisor_addons.PROVIDER_ID:
+        if provider not in (None, supervisor_addons.PROVIDER_ID):
             raise LifecycleGatewayError("provider_identity_mismatch")
         if self.addons is None:
             raise LifecycleGatewayError("provider_unavailable")
-        return True
-
-    def _upstream_addon_route(self, target: str) -> bool:
-        """True when ``target`` may be the upstream ha-mcp add-on (e8).
-
-        A configured host that names no add-on keeps every target on the
-        ha-mcp provider: which add-on serves it cannot be known.
-        """
-
-        host = self.upstream_addon_host
-        if host is None:
-            return False
-        if not isinstance(host, str) or not _ADDON_HOSTNAME.fullmatch(host):
-            return True
-        return isinstance(target, str) and target.replace("_", "-") == host
 
     async def _native_addon_target(
         self, target: str
@@ -501,8 +374,7 @@ class OperationalLifecycleGateway:
         """Refuse every target the native slug route must never reach.
 
         Runs before any Supervisor request: the Engineering add-on (``self``
-        in any case, or its own slug), an unknown self identity, and the
-        upstream ha-mcp add-on.
+        in any case, or its own slug) and an unknown self identity.
         """
 
         if isinstance(target, str) and target.casefold() == "self":
@@ -510,10 +382,6 @@ class OperationalLifecycleGateway:
         self_identity = await self._bound_self_identity()
         if target == self_identity.slug:
             raise LifecycleGatewayError("self_target_refused")
-        if self._upstream_addon_route(target):
-            raise LifecycleGatewayError(
-                "upstream_addon_identity_unavailable"
-            )
         return self_identity
 
     async def _bound_self_identity(self) -> SupervisorSelfAddonIdentity:
@@ -536,9 +404,10 @@ class OperationalLifecycleGateway:
 
         ``self`` in any case and the bound own slug both name the
         Engineering add-on, whose restart is its own operation over the
-        caller-relative route. Without the native client every restart,
-        self included, stays on the reviewed ha-mcp provider. An unknown
-        self identity fails closed: no target can be told apart from it.
+        caller-relative route. The served runtime always wires the native
+        client; a gateway built without it has no self restart of its own.
+        An unknown self identity fails closed: no target can be told apart
+        from it.
         """
 
         if self.addons is None:
@@ -576,9 +445,7 @@ class OperationalLifecycleGateway:
         try:
             info = await self.addons.addon_info(target)
         except SupervisorAddonError as exc:
-            raise LifecycleGatewayError(
-                exc.code, dispatched=exc.dispatched
-            ) from None
+            raise _supervisor_failure(exc) from None
         if versions:
             return _native_update_record(info)
         return _native_record(info)
@@ -594,7 +461,9 @@ class OperationalLifecycleGateway:
             raise LifecycleGatewayError(
                 "self_addon_identity_unavailable"
             ) from None
-        if not _is_bound_self_record(addon, self_identity):
+        if not _identity_is_complete(addon) or not _is_bound_self_record(
+            addon, self_identity
+        ):
             raise LifecycleGatewayError("self_addon_identity_unavailable")
         return {
             "provider": supervisor_addons.provider_evidence("self_restart"),
@@ -626,6 +495,8 @@ class OperationalLifecycleGateway:
         addon = await self._native_addon_record(target)
         if addon["slug"] != target:
             raise LifecycleGatewayError("self_addon_identity_unavailable")
+        if not _identity_is_complete(addon):
+            raise LifecycleGatewayError("addon_response_contract_mismatch")
         if _self_lookalike(addon, self_identity):
             raise LifecycleGatewayError("self_addon_identity_unavailable")
         return {
@@ -654,7 +525,7 @@ class OperationalLifecycleGateway:
         """Plan one native start or stop of another add-on (D53).
 
         Only the Supervisor client starts or stops an add-on; Engineering
-        itself and the upstream ha-mcp add-on are refused before any request.
+        itself is refused before any request.
         """
 
         if provider is not None and provider != supervisor_addons.PROVIDER_ID:
@@ -699,8 +570,8 @@ class OperationalLifecycleGateway:
         The plan binds the installed and latest versions Supervisor reported
         as of its last store refresh; Engineering never reloads the store.
         Only an update Supervisor offers, to a newer or not comparable
-        version, is planned; Engineering itself and the upstream ha-mcp
-        add-on are refused before any request.
+        version, is planned; Engineering itself is refused before any
+        request.
         """
 
         if provider is not None and provider != supervisor_addons.PROVIDER_ID:
@@ -760,8 +631,8 @@ class OperationalLifecycleGateway:
         try:
             snapshot = await self.addons.options_snapshot(target)
         except SupervisorAddonError as exc:
-            raise LifecycleGatewayError(
-                _options_supervisor_code(exc.code)
+            raise _supervisor_failure(
+                exc, _options_supervisor_code(exc.code)
             ) from None
         addon = _native_record(snapshot)
         if addon["slug"] != target or _self_lookalike(addon, self_identity):
@@ -814,8 +685,8 @@ class OperationalLifecycleGateway:
             try:
                 allowed = await self.addons.options_role_allowed()
             except SupervisorAddonError as exc:
-                raise LifecycleGatewayError(
-                    _options_supervisor_code(exc.code)
+                raise _supervisor_failure(
+                    exc, _options_supervisor_code(exc.code)
                 ) from None
             if not allowed:
                 raise LifecycleGatewayError("capability_unavailable")
@@ -866,8 +737,8 @@ class OperationalLifecycleGateway:
                 target, planned.candidate, self_slug=self_identity.slug
             )
         except SupervisorAddonError as exc:
-            raise LifecycleGatewayError(
-                _options_supervisor_code(exc.code)
+            raise _supervisor_failure(
+                exc, _options_supervisor_code(exc.code)
             ) from None
         password_check = addon_options.password_check_result(
             validation.pwned
@@ -889,20 +760,12 @@ class OperationalLifecycleGateway:
         baseline["disclosures"] = list(addon_options.DISCLOSURES)
         return {"provider": evidence, "baseline": baseline}
 
-    def _provider_for(self, operation: str) -> Any:
-        if self.native is not None and operation in {
-            "controlled_reload",
-            "restart_home_assistant",
-        }:
-            return self.native
-        return self._legacy()
-
-    def _legacy(self) -> ReviewedOperationalLifecycleProvider:
-        """The ha-mcp provider: add-on restart and its reads only."""
-
-        if self.provider is None:
+    def _native_for(self, operation: str) -> NativeOperationalProvider:
+        if operation not in {"controlled_reload", "restart_home_assistant"}:
+            raise LifecycleGatewayError("invalid_request")
+        if self.native is None:
             raise LifecycleGatewayError("provider_unavailable")
-        return self.provider
+        return self.native
 
     async def configuration_validation(self) -> dict[str, Any]:
         checked_at = datetime.now(timezone.utc).isoformat()
@@ -965,15 +828,13 @@ class OperationalLifecycleGateway:
         target: str,
         *,
         before_dispatch: Callable[[], None | Awaitable[None]],
-    ) -> OperationalDispatchResult:
+    ) -> NativeDispatchResult:
         try:
-            return await self._provider_for("controlled_reload").reload(
+            return await self._native_for("controlled_reload").reload(
                 target, before_dispatch=before_dispatch
             )
-        except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
-            raise LifecycleGatewayError(
-                exc.category, dispatched=exc.dispatched
-            ) from None
+        except NativeOperationalError as exc:
+            raise _provider_failure(exc) from None
 
     async def dispatch_addon_restart(
         self,
@@ -981,25 +842,14 @@ class OperationalLifecycleGateway:
         *,
         before_dispatch: Callable[[], None | Awaitable[None]],
         provider: str | None = None,
-    ) -> OperationalDispatchResult | NativeAddonDispatchResult:
-        """Send the plan's one restart through the plan's own provider."""
+    ) -> NativeAddonDispatchResult:
+        """Send the plan's one restart through Supervisor, or refuse."""
 
-        if provider == supervisor_addons.PROVIDER_ID:
-            return await self._native_addon_restart(
-                slug, before_dispatch=before_dispatch
-            )
-        if provider != LEGACY_LIFECYCLE_PROVIDER_ID and (
-            provider is not None or self.addons is not None
-        ):
+        if provider != supervisor_addons.PROVIDER_ID:
             raise LifecycleGatewayError("provider_identity_mismatch")
-        try:
-            return await self._legacy().restart_addon(
-                slug, before_dispatch=before_dispatch
-            )
-        except OperationalLifecycleProviderError as exc:
-            raise LifecycleGatewayError(
-                exc.category, dispatched=exc.dispatched
-            ) from None
+        return await self._native_addon_restart(
+            slug, before_dispatch=before_dispatch
+        )
 
     async def _native_addon_restart(
         self,
@@ -1047,9 +897,7 @@ class OperationalLifecycleGateway:
                 before_dispatch=before_dispatch,
             )
         except SupervisorAddonError as exc:
-            raise LifecycleGatewayError(
-                exc.code, dispatched=exc.dispatched
-            ) from None
+            raise _supervisor_failure(exc) from None
         evidence = supervisor_addons.provider_evidence(action)
         return NativeAddonDispatchResult(
             provider_evidence=evidence,
@@ -1278,8 +1126,8 @@ class OperationalLifecycleGateway:
             )
         except SupervisorAddonError as exc:
             if not exc.dispatched:
-                raise LifecycleGatewayError(
-                    _options_supervisor_code(exc.code)
+                raise _supervisor_failure(
+                    exc, _options_supervisor_code(exc.code)
                 ) from None
             return NativeAddonOptionsResult(
                 provider_evidence=evidence,
@@ -1384,9 +1232,7 @@ class OperationalLifecycleGateway:
                 before_dispatch=before_dispatch,
             )
         except SupervisorAddonError as exc:
-            raise LifecycleGatewayError(
-                exc.code, dispatched=exc.dispatched
-            ) from None
+            raise _supervisor_failure(exc) from None
         evidence = supervisor_addons.provider_evidence("self_restart")
         return NativeAddonDispatchResult(
             provider_evidence=evidence,
@@ -1403,15 +1249,13 @@ class OperationalLifecycleGateway:
         self,
         *,
         before_dispatch: Callable[[], None | Awaitable[None]],
-    ) -> OperationalDispatchResult:
+    ) -> NativeDispatchResult:
         try:
-            return await self._provider_for(
+            return await self._native_for(
                 "restart_home_assistant"
             ).restart_home_assistant(before_dispatch=before_dispatch)
-        except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
-            raise LifecycleGatewayError(
-                exc.category, dispatched=exc.dispatched
-            ) from None
+        except NativeOperationalError as exc:
+            raise _provider_failure(exc) from None
 
     async def verify_config_entry_reload(self, target: str) -> dict[str, Any]:
         validation = await self.configuration_validation()
@@ -1513,49 +1357,17 @@ class OperationalLifecycleGateway:
         provider_evidence: dict[str, Any],
     ) -> dict[str, Any]:
         if (
-            isinstance(provider_evidence, dict)
-            and provider_evidence.get("provider")
-            == supervisor_addons.PROVIDER_ID
+            not isinstance(provider_evidence, dict)
+            or provider_evidence.get("provider")
+            != supervisor_addons.PROVIDER_ID
         ):
-            try:
-                addon = await self._native_addon_record(slug)
-            except LifecycleGatewayError as exc:
-                if exc.category in _NATIVE_ADDON_PENDING_READS:
-                    return {
-                        "status": "pending",
-                        "mismatch_fields": ["addon_unavailable"],
-                        "evidence": {
-                            "failure_category": exc.category,
-                            "redispatch_performed": False,
-                        },
-                    }
-                raise LifecycleGatewayError(
-                    exc.category, dispatched=True
-                ) from None
-            if baseline.get("target_class") != "other_addon":
-                return {
-                    "status": "failed",
-                    "mismatch_fields": ["addon_identity"],
-                    "evidence": {
-                        "addon": _addon_identity(addon),
-                        "redispatch_performed": False,
-                    },
-                }
-            return await self._addon_restart_outcome(
-                addon,
-                baseline=baseline,
-                provider_response_received=provider_response_received,
-                provider_evidence=provider_evidence,
+            raise LifecycleGatewayError(
+                "provider_identity_mismatch", dispatched=True
             )
         try:
-            addon = await self._legacy().get_addon(slug)
-        except OperationalLifecycleProviderError as exc:
-            if exc.category in {
-                "provider_timeout",
-                "provider_unavailable",
-                "addon_not_found",
-                "resource_not_found",
-            }:
+            addon = await self._native_addon_record(slug)
+        except LifecycleGatewayError as exc:
+            if exc.category in _NATIVE_ADDON_PENDING_READS:
                 return {
                     "status": "pending",
                     "mismatch_fields": ["addon_unavailable"],
@@ -1564,15 +1376,20 @@ class OperationalLifecycleGateway:
                         "redispatch_performed": False,
                     },
                 }
-            if exc.category in _CONCLUSIVE_PROVIDER_CONTRACT_FAILURES:
-                return _upstream_binding_verification_result(
-                    "failed",
-                    identity_status="provider_contract_mismatch",
-                    failure_category=exc.category,
-                )
             raise LifecycleGatewayError(
                 exc.category, dispatched=True
             ) from None
+        if not _identities_are_complete(baseline, addon):
+            return _identity_unproven_result()
+        if baseline.get("target_class") != "other_addon":
+            return {
+                "status": "failed",
+                "mismatch_fields": ["addon_identity"],
+                "evidence": {
+                    "addon": _addon_identity(addon),
+                    "redispatch_performed": False,
+                },
+            }
         return await self._addon_restart_outcome(
             addon,
             baseline=baseline,
@@ -1903,6 +1720,8 @@ class OperationalLifecycleGateway:
                     "redispatch_performed": False,
                 },
             }
+        if not _identities_are_complete(baseline, addon):
+            return _identity_unproven_result()
         if (
             baseline.get("target_class") != "engineering_addon"
             or addon["slug"] != slug
@@ -1998,84 +1817,7 @@ class OperationalLifecycleGateway:
                 }
             if process_restarted:
                 restart_proof = "process_identity"
-        if target_class == "upstream_ha_mcp_addon":
-            planned_identity = baseline.get(
-                "upstream_addon_identity"
-            )
-            try:
-                planned_binding = _upstream_addon_binding(
-                    planned_identity,
-                    require_provider_contract=True,
-                )
-            except LifecycleGatewayError:
-                return _upstream_binding_verification_result(
-                    "failed",
-                    identity_status="baseline_incomplete",
-                )
-            fresh_identity = addon.get("upstream_addon_identity")
-            if not isinstance(fresh_identity, dict):
-                return _upstream_binding_verification_result(
-                    "pending",
-                    identity_status="fresh_evidence_unavailable",
-                )
-            fresh_status = fresh_identity.get("status")
-            if fresh_status != "bound":
-                conclusive = _upstream_binding_failure_is_conclusive(
-                    planned_binding,
-                    fresh_identity,
-                )
-                return _upstream_binding_verification_result(
-                    "failed" if conclusive else "pending",
-                    identity_status=(
-                        fresh_status
-                        if isinstance(fresh_status, str)
-                        else "fresh_evidence_unavailable"
-                    ),
-                )
-            try:
-                admitted = await self._legacy().probe("restart_addon")
-            except OperationalLifecycleProviderError as exc:
-                if exc.category in _CONCLUSIVE_PROVIDER_CONTRACT_FAILURES:
-                    return _upstream_binding_verification_result(
-                        "failed",
-                        identity_status="provider_contract_mismatch",
-                        failure_category=exc.category,
-                    )
-                return {
-                    "status": "pending",
-                    "mismatch_fields": ["upstream_readmission"],
-                    "evidence": {
-                        "failure_category": exc.category,
-                        "redispatch_performed": False,
-                    },
-                }
-            admitted_evidence = admitted.as_dict()
-            try:
-                fresh_binding = _upstream_addon_binding(
-                    fresh_identity,
-                    provider_contract=admitted_evidence,
-                    require_provider_contract=True,
-                )
-            except LifecycleGatewayError:
-                return _upstream_binding_verification_result(
-                    "failed",
-                    identity_status="fresh_evidence_conflicting",
-                )
-            if fresh_binding != planned_binding:
-                return _upstream_binding_verification_result(
-                    "failed",
-                    identity_status="binding_mismatch",
-                )
-            if _upstream_readmission_matches(
-                provider_evidence,
-                admitted_evidence,
-                runtime,
-            ):
-                restart_proof = "upstream_readmission"
-        elif (
-            target_class == "other_addon"
-            and provider_response_received
-        ):
+        if target_class == "other_addon" and provider_response_received:
             restart_proof = "provider_acknowledgement"
         if restart_proof is None:
             return {
@@ -2195,10 +1937,10 @@ class OperationalLifecycleGateway:
             else None
         )
         try:
-            provider = await self._provider_for(
+            provider = await self._native_for(
                 "restart_home_assistant"
             ).probe("restart_home_assistant")
-        except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
+        except NativeOperationalError as exc:
             evidence = {
                 "failure_category": exc.category,
                 "home_assistant_reconnected": (
@@ -2595,27 +2337,6 @@ class OperationalLifecycleGateway:
         except LifecycleGatewayError as exc:
             return _start_evidence("unverified", exc.category)
 
-    def health_snapshot(self) -> dict[str, Any]:
-        if self.provider is None:
-            return {
-                "provider": "upstream_operational_lifecycle",
-                "configured": False,
-                "operational_status": "unavailable",
-                "fallback_count": 0,
-                "fallback_policy": "none",
-            }
-        return self.provider.health_snapshot()
-
-    async def authoritative_provider_identity(self) -> dict[str, str]:
-        """Expose only the exact bounded provider-lock identity evidence."""
-
-        try:
-            return await self._legacy().authoritative_provider_identity()
-        except Exception:
-            raise LifecycleGatewayError(
-                "upstream_addon_identity_unavailable"
-            ) from None
-
 
 def _runtime_identity_available(runtime: Any) -> bool:
     if not isinstance(runtime, dict):
@@ -2668,29 +2389,6 @@ def _engineering_runtime_ready(
     )
 
 
-def _upstream_readmission_matches(
-    planned_provider: dict[str, Any],
-    admitted_provider: dict[str, Any],
-    runtime: Any,
-) -> bool:
-    if not isinstance(runtime, dict):
-        return False
-    return (
-        _provider_contract_matches(
-            admitted_provider, planned_provider
-        )
-        and runtime.get("upstream_version")
-        == planned_provider.get("server_version")
-        and runtime.get("upstream_protocol")
-        == planned_provider.get("protocol_version")
-        and runtime.get("upstream_catalog_fingerprint")
-        == planned_provider.get("catalog_fingerprint")
-        and runtime.get("upstream_admission_status")
-        == "admitted_exact"
-        and runtime.get("fallback_count") == 0
-    )
-
-
 def _service_available(
     services: dict[str, Any], domain: str, service: str
 ) -> bool:
@@ -2738,6 +2436,47 @@ def _native_record(info: Any) -> dict[str, Any]:
         "version": record.installed_version,
         "state": record.state,
         "repository": record.repository,
+    }
+
+
+def _identity_is_complete(addon: Any) -> bool:
+    """True when a restart may compare this add-on's name and version.
+
+    The Supervisor client drops a version it cannot show and cuts a name at
+    ``TEXT_CAP``, so a missing value, or a name of that length, can stand for
+    two different add-ons (PR829-R1-H1).
+    """
+
+    if not isinstance(addon, dict):
+        return False
+    name = addon.get("name")
+    return (
+        isinstance(addon.get("version"), str)
+        and isinstance(name, str)
+        and len(name) < supervisor_addons.TEXT_CAP
+    )
+
+
+def _identities_are_complete(
+    baseline: dict[str, Any], addon: dict[str, Any]
+) -> bool:
+    """True when both sides of a restart's read-back can be compared."""
+
+    return _identity_is_complete(
+        baseline.get("addon")
+    ) and _identity_is_complete(addon)
+
+
+def _identity_unproven_result() -> dict[str, Any]:
+    """An incomplete identity after the send proves neither outcome."""
+
+    return {
+        "status": "pending",
+        "mismatch_fields": ["addon_identity"],
+        "evidence": {
+            "failure_category": "addon_identity_incomplete",
+            "redispatch_performed": False,
+        },
     }
 
 
@@ -3107,209 +2846,3 @@ def _self_lookalike(
             or addon.get("repository") == self_identity.repository
         )
     )
-
-
-def _addon_target_class(
-    slug: str,
-    addon: dict[str, Any],
-    self_identity: SupervisorSelfAddonIdentity,
-    upstream_identity: Any,
-) -> str:
-    if (
-        not isinstance(self_identity, SupervisorSelfAddonIdentity)
-        or addon.get("slug") != slug
-    ):
-        raise LifecycleGatewayError("self_addon_identity_unavailable")
-    if slug == self_identity.slug:
-        if (
-            addon.get("name") != self_identity.name
-            or addon.get("version") != self_identity.version
-            or (
-                self_identity.repository is not None
-                and addon.get("repository") is not None
-                and addon.get("repository") != self_identity.repository
-            )
-        ):
-            raise LifecycleGatewayError(
-                "self_addon_identity_unavailable"
-            )
-        return "engineering_addon"
-    if _self_lookalike(addon, self_identity):
-        raise LifecycleGatewayError("self_addon_identity_unavailable")
-    upstream = _upstream_addon_binding(upstream_identity)
-    if slug == upstream["slug"]:
-        if (
-            addon.get("name") != upstream["name"]
-            or addon.get("version") != upstream["installed_version"]
-            or (
-                upstream.get("repository") is not None
-                and addon.get("repository") is not None
-                and addon.get("repository") != upstream["repository"]
-            )
-        ):
-            raise LifecycleGatewayError(
-                "upstream_addon_identity_unavailable"
-            )
-        return "upstream_ha_mcp_addon"
-    return "other_addon"
-
-
-def _provider_contract_matches(
-    left: dict[str, Any],
-    right: dict[str, Any],
-) -> bool:
-    return (
-        isinstance(left, dict)
-        and isinstance(right, dict)
-        and all(
-            left.get(field) == right.get(field)
-            for field in UPSTREAM_PROVIDER_CONTRACT_FIELDS
-        )
-    )
-
-
-def _provider_identity_matches(
-    left: dict[str, Any],
-    right: dict[str, Any],
-) -> bool:
-    return (
-        isinstance(left, dict)
-        and isinstance(right, dict)
-        and all(
-            left.get(field) == right.get(field)
-            for field in UPSTREAM_PROVIDER_IDENTITY_FIELDS
-        )
-    )
-
-
-def _normalized_upstream_addon_binding(
-    value: Any,
-    *,
-    provider_contract: dict[str, Any] | None = None,
-    require_provider_contract: bool = False,
-) -> dict[str, Any]:
-    if not isinstance(value, dict) or value.get("status") != "bound":
-        raise LifecycleGatewayError(
-            "upstream_addon_identity_unavailable"
-        )
-    slug = value.get("slug")
-    name = _safe_identity(value.get("name"))
-    installed_version = _safe_identity(
-        value.get("installed_version")
-    )
-    repository = value.get("repository")
-    endpoint_host = value.get("endpoint_host")
-    identity_source = value.get("identity_source")
-    inventory_arguments = value.get("inventory_arguments")
-    admission_evidence = value.get("admission_evidence")
-    observed_provider_contract = (
-        provider_contract
-        if provider_contract is not None
-        else value.get("provider_contract")
-    )
-    if (
-        not isinstance(slug, str)
-        or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,127}", slug)
-        or name is None
-        or installed_version is None
-        or (
-            repository is not None
-            and _safe_identity(repository) is None
-        )
-        or not isinstance(endpoint_host, str)
-        or endpoint_host != slug.replace("_", "-")
-        or identity_source
-        != "configured_endpoint_supervisor_dns_and_reviewed_admission"
-        or inventory_arguments
-        != {"source": "installed", "include_stats": False}
-        or not isinstance(admission_evidence, dict)
-        or any(
-            field not in admission_evidence
-            for field in UPSTREAM_PROVIDER_CONTRACT_FIELDS
-        )
-        or (
-            require_provider_contract
-            and (
-                not isinstance(observed_provider_contract, dict)
-                or any(
-                    field not in observed_provider_contract
-                    for field in UPSTREAM_PROVIDER_CONTRACT_FIELDS
-                )
-            )
-        )
-    ):
-        raise LifecycleGatewayError(
-            "upstream_addon_identity_unavailable"
-        )
-    normalized = {
-        "status": "bound",
-        "slug": slug,
-        "name": name,
-        "installed_version": installed_version,
-        "repository": repository,
-        "endpoint_host": endpoint_host,
-        "identity_source": identity_source,
-        "inventory_arguments": dict(inventory_arguments),
-        "admission_evidence": {
-            key: admission_evidence.get(key)
-            for key in (
-                *UPSTREAM_PROVIDER_CONTRACT_FIELDS,
-                "reviewed_source_commit",
-                "reviewed_image_index_digest",
-                "runtime_artifact_observed",
-                "fallback",
-                "fallback_occurred",
-            )
-        },
-    }
-    if isinstance(observed_provider_contract, dict):
-        normalized["provider_contract"] = dict(
-            observed_provider_contract
-        )
-    return normalized
-
-
-def _upstream_addon_binding(
-    value: Any,
-    *,
-    provider_contract: dict[str, Any] | None = None,
-    require_provider_contract: bool = False,
-) -> dict[str, Any]:
-    return _normalized_upstream_addon_binding(
-        value,
-        provider_contract=provider_contract,
-        require_provider_contract=require_provider_contract,
-    )
-
-
-def _upstream_binding_failure_is_conclusive(
-    planned: dict[str, Any],
-    fresh: dict[str, Any],
-) -> bool:
-    status = fresh.get("status")
-    if status in {"ambiguous", "conflicting"}:
-        return True
-    endpoint_host = fresh.get("endpoint_host")
-    return (
-        isinstance(endpoint_host, str)
-        and endpoint_host != planned.get("endpoint_host")
-    )
-
-
-def _upstream_binding_verification_result(
-    status: str,
-    *,
-    identity_status: str,
-    failure_category: str | None = None,
-) -> dict[str, Any]:
-    evidence: dict[str, Any] = {
-        "identity_status": identity_status,
-        "redispatch_performed": False,
-    }
-    if failure_category is not None:
-        evidence["failure_category"] = failure_category
-    return {
-        "status": status,
-        "mismatch_fields": ["upstream_addon_identity"],
-        "evidence": evidence,
-    }

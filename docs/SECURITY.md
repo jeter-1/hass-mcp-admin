@@ -1,5 +1,39 @@
 # Beta provider security boundaries
 
+## No tool is delegated to ha-mcp (HAMCP-897)
+
+Since 2.21.0 Engineering opens no connection to ha-mcp when it starts, for its
+health or in any tool. Sections below that describe the ha-mcp read gateway, the
+delegated reads, the delegated dashboard provider, their admission or the wait
+at start describe versions until 2.4.2-beta.25.
+
+- **Retired.** The last two delegated reads, `ha_get_blueprint` and
+  `ha_get_system_health`, and the internal route `ha_search` used for sub-call
+  pages (G1 and G2). `get_blueprint`, `get_system_health` and `ha_search` read
+  Home Assistant Core themselves. No delegated name has a Core requirement any
+  more, so the table of them is empty.
+- **No fallback.** A retired name is not listed, and a call to it is refused
+  before anything is sent. When a native read fails, nothing asks ha-mcp instead.
+- **There is no address.** The option `upstream_dashboard_mcp_url` is removed,
+  with the four ha-mcp registry options (HAMCP-899). A value that is still saved
+  is not read, so it cannot stop the start. Under that option name it is still
+  hidden. Anywhere else, an ha-mcp address with a custom path is not hidden after
+  the update. The path ha-mcp makes by default still is (HAMCP-859, below). The
+  ha-mcp health blocks, `lifecycle_provider` included, say `retired`.
+- **Plans stored with ha-mcp (HAMCP-898).** The add-on holds no ha-mcp client and
+  no ha-mcp provider any more. A plan or task that an older version stored with
+  ha-mcp as its provider still loads and can be read. It is never sent, never
+  sent again and never read back through another provider. Not yet sent, it is
+  refused by name and gives its locks back. Already sent, it ends in manual
+  review with the reason `retired_provider_unverified`. A backup, reload, add-on
+  restart or Core restart then keeps its lock until 24 hours after the send; a
+  dashboard save gives its lock back at once.
+- **ha-mcp visibility.** The hidden set kept by ha-mcp has no effect on any
+  Engineering read, because none passes through ha-mcp.
+- **How it is held.** `tests/test_hamcp897_no_ha_mcp_call.py` blocks every way to
+  open an ha-mcp session and runs the start, health and every tool, also with
+  each kind of plan that an older version stored with ha-mcp.
+
 ## Source-only Alarmo inspection
 
 The [inspector](INTEGRATION_INSPECTION.md) adds one separately gated read route.
@@ -31,6 +65,9 @@ incomplete restart evidence fail closed. No direct Home Assistant or alternate
 provider fallback is attempted.
 
 ## Dev15 contract-level upstream compatibility
+
+> Until 2.4.2-beta.25. Since 2.21.0 this path is retired: see
+> [No tool is delegated to ha-mcp](#no-tool-is-delegated-to-ha-mcp-hamcp-897).
 
 [ADR-006](architecture/ADR-006-CONTRACT-LEVEL-UPSTREAM-COMPATIBILITY.md)
 supersedes the exact-version and shared all-or-nothing admission portions of
@@ -139,6 +176,9 @@ and F3 request-readiness 503 checks run before this gate and are unchanged.
 
 ## RC2dev13 reviewed read-gateway recovery
 
+> Until 2.4.2-beta.25. Since 2.21.0 this path is retired: see
+> [No tool is delegated to ha-mcp](#no-tool-is-delegated-to-ha-mcp-hamcp-897).
+
 This section records the RC2dev13 recovery design; ADR-006 supersedes its exact
 version and single-cadence rules. The generic `upstream_read_gateway` is
 separate from the unavailable legacy
@@ -156,6 +196,9 @@ is bounded and secret-free. Stateless clients must re-list or reconnect after
 recovery; no tool-list change notification is claimed.
 
 ## RC2dev9 signed upstream admission
+
+> Until 2.4.2-beta.25. Since 2.21.0 this path is retired: see
+> [No tool is delegated to ha-mcp](#no-tool-is-delegated-to-ha-mcp-hamcp-897).
 
 RC2dev9 supersedes the single-version wording below with a signed exact-release
 contract-family gate. The optional compatibility registry is a signed data
@@ -176,6 +219,9 @@ public-key value, cache path or raw exception. See
 [`UPSTREAM_TRUST_REGISTRY.md`](UPSTREAM_TRUST_REGISTRY.md).
 
 ## RC2dev10 upstream dashboard boundary
+
+> Until 2.4.2-beta.25. Since 2.21.0 this path is retired: see
+> [No tool is delegated to ha-mcp](#no-tool-is-delegated-to-ha-mcp-hamcp-897).
 
 `upstream_dashboard` is separate from the unavailable generic
 `standard_ha_mcp` gateway. It accepts one password-style, operator-configured
@@ -430,7 +476,7 @@ an add-on it is available through the fixed Supervisor Core API proxy at
 The selected Assist API does not expose exact entity-ID lookup, complete area-registry
 enumeration, or service-catalog discovery. `GetLiveContext` is therefore not used as a
 substitute. Beta 12 retains the gateway abstraction but does not configure or call the
-upstream endpoint.
+upstream endpoint. That abstraction was deleted in 2.21.0 (HAMCP-899).
 
 Any future live delegation requires an exact or explicitly reviewed loss-tolerant
 contract, fixed destination validation, bounded timeouts, redacted authentication, and
@@ -448,8 +494,15 @@ Complete authenticated paths must be redacted before diagnostics are shared.
 All System Log-derived mappings, lists, tuples, string leaves, exception text,
 tracebacks, Python representations, JSON-like text, URLs, multiline messages, and
 unknown future fields use the same recursive sanitizer used by beta logging and audit
-contexts. Key-aware rules run before free-text scanning. Redaction occurs before any
-truncation, ensuring a truncated response cannot reveal a prefix or suffix.
+contexts. Key-aware rules run before free-text scanning. Every free-text rule reads
+the original text, and the found parts are replaced together, so one rule cannot hide
+a secret from the next (HAMCP-779). Redaction occurs before any truncation, ensuring a
+truncated response cannot reveal a prefix or suffix.
+
+A configured secret of at least 8 characters, whitespace not counted, is also found
+with whitespace between its characters (HAMCP-761). A token that is not configured
+here is found only in one piece. GitHub tokens and the known `sk-` forms are found without a
+label, and so is the generated ha-mcp path of the next section (HAMCP-859).
 
 Stable markers identify only the category:
 
@@ -461,17 +514,21 @@ Stable markers identify only the category:
   keys (`network_key`, `pskc`, `pskd`, `active_dataset_tlvs`, `pending_dataset_tlvs`,
   `dataset_tlvs`, `tlv`), a second line of defense behind the `ha_get_device`
   radio-field allowlist (HAMCP-319 section 6.5);
-- `[REDACTED:url_credentials]`; and
+- `[REDACTED:url_credentials]`;
+- `[REDACTED:redaction_marker_collision]` when the original text itself reads like a
+  marker; and
 - `[REDACTED:sanitization_failure]` when a field cannot be processed safely.
 
 Markers disclose no original length, fragment, hash, prefix, suffix, character set, or
-reversible encoding. Existing markers are preserved unchanged. Sanitization is
-deterministic and idempotent. If one field raises during sanitation, that field is
+reversible encoding. No rule trusts text because it is shaped like a marker
+(HAMCP-191): such text is replaced as a whole by the collision marker. Only output that
+the sanitizer itself produced in the same request is kept, by object identity and never
+by its text. Sanitization is deterministic. If one field raises during sanitation, that field is
 replaced and a safe warning is reported; raw content is never used as a fallback.
 
 When overlapping key-aware and free-text detection identifies the same Matter setup
 payload, adjacent identical markers collapse to one stable marker. This does not skip
-either detection pass and remains idempotent.
+either detection pass.
 
 Useful diagnostics such as entity IDs, integration/logger names, filenames and line
 numbers, timestamps, occurrence counts, ordinary error codes, device names, private IP
@@ -482,6 +539,83 @@ or `authorization_code` are sensitive.
 Output telemetry is limited to `redaction_applied`, a redacted-field count, unique
 bounded category names, and fail-closed state. It contains no original value or
 one-to-one identifier.
+
+**New plans and stored records.** The complete record of a new plan is checked before
+it is stored and before it replaces an older plan. If it would hold a secret, it is
+refused with `plan_contains_prohibited_sensitive_data`; if it holds text shaped like a
+marker, with `plan_contains_text_like_a_redaction_marker`. The answer names the reason
+and the resource, never the text. A record that is already stored is judged by the
+earlier rules, so a finding of the newer rules does not make it unreadable. It can be
+read, approved, applied and undone, and its text is hidden on the way out. Nothing on
+disk is rewritten.
+
+Limits of the sanitizer:
+
+- Still visible: a configured secret of fewer than 8 characters that arrives with
+  whitespace inside; an `sk-` value of no known form, or directly after `-` or `_`,
+  without a label; a token whose own characters run into the text after it; and
+  encodings that the rules do not decode.
+- Still visible, all or in part: a token that is not configured here, when it arrives
+  with whitespace inside. This gap is also in 2.4.2-beta.25. New since then: in a
+  shortened text the end of such a token can show where 2.4.2-beta.25 cut it off, while
+  its front is now hidden. The owner accepted this limit for 2.21.0 (D214b); a fix is
+  considered for 2.22.0 (HAMCP-933).
+- Hidden without need: a harmless `sk-` followed by 32 or more letters and digits.
+- A stored text that is shortened twice within one shared pass is treated as screened,
+  and a token could stay in it. No caller in the product does this (HAMCP-931).
+- Files on disk keep their text. The audit file can hold a lower-case copy of a secret
+  in a target ID; the audit tool hides it in its reply.
+
+## Generated ha-mcp path in outgoing text (HAMCP-859)
+
+ha-mcp makes its own private path when none is set: `/private_` and 22 token
+characters. Whoever can reach the app's port with that path can use the app's
+Home Assistant authority. Engineering now recognizes the path by its shape and
+replaces it with `[REDACTED:token]`. Since 2.21.0 the shape is the only thing it
+knows of an ha-mcp address: the option that held the exact value is removed.
+
+Where it applies:
+
+- every tool reply and error, in values and mapping keys, before the size bound;
+- the process log;
+- every HTTP response, the approval page included, as a last screen. There the
+  path is replaced by asterisks of the same length, so the framing stays valid.
+
+A Home Assistant notification carries fixed text and never plan content, so
+nothing is masked in one. The shared sanitizer knows the shape too (HAMCP-779), so a new
+plan that holds a generated path is refused. The checks of stored records do not
+look for it: a record that exists is read, approved, applied and rolled back as
+before. Files on disk keep their text.
+
+The rule: the public prefix, then 22 characters of `A-Z a-z 0-9 _ -`, the last
+one of `A Q g w`, not followed by another such character, and an uppercase
+letter in the token. Without an uppercase letter (about 9 in a million tokens)
+a slash must stand before the path and digits must be mixed into the letters.
+Percent-encoded and JSON-escaped spellings count. After a slash, a path cut off
+at the end of a line or text, or at a cut mark, is masked from 12 token
+characters on. A lowercase name such as `private_office_lamp_2` is not masked:
+without an uppercase letter, a digit must stand directly before a letter at
+least twice (`1a2b`).
+
+Limits:
+
+- A custom path is not recognized: since 2.21.0 no option holds it. Only a value
+  under the old option name `upstream_dashboard_mcp_url` is still hidden.
+- Not recognized: a piece without the beginning of the path, a cut piece of
+  fewer than 12 characters or without its slash, a token changed to lowercase,
+  and a token directly followed by `-` or `_`. In an HTTP response's last
+  screen, cut pieces are not masked at all; the reply was masked before.
+- A mixed-case name of the same shape can be masked.
+- A reply can hold the marker while its `redaction_applied` is false. That
+  field reports the shared sanitizer, not this screen.
+- Two generated paths used as keys of one mapping become one key.
+- `config_hash` of an automation, script or scene is withheld whenever the reply hides
+  text in the body: it is `null`, and `config_hash_unavailable_reason` is `redacted`.
+  The hash of a dashboard still covers the whole
+  dashboard.
+- A masked configuration sent back in a write is refused, because it holds the
+  marker. A new plan that holds a generated path itself is refused as well. One
+  that 2.4.2-beta.25 or earlier stored stays, and the approver sees it masked.
 
 ## Beta 13 reliability correlation boundary
 
@@ -605,11 +739,9 @@ with bounded Engineering-owned wording when the contract is unavailable.
 Exact SDK version resolution is cached once per process. There is no alternate
 registration path or fallback.
 
-The SDK compatibility boundary also initializes outbound upstream sessions
-with reviewed protocol `2025-03-26`. A newer SDK default cannot silently
-broaden admission beyond the compiled exact `ha-mcp` 7.14.1 and 7.14.2
-release entries; a different returned protocol remains an
-incompatible-upstream failure.
+Until 2.4.2-beta.25 the same boundary also initialized outbound sessions to
+ha-mcp with reviewed protocol `2025-03-26`. Since 2.21.0 the add-on opens no MCP
+client session at all, and that half is deleted (HAMCP-899).
 
 Each reviewed read-release entry is bound to a canonical committed capture by
 repository-relative resource name and SHA-256 digest. Repository validation
@@ -1351,7 +1483,9 @@ provider, fallback, write path or tool.
 - **Permission.** `journald: true` makes the Supervisor bind-mount the host's
   `/var/log/journal` and `/run/log/journal` read-only (Supervisor 2026.09.1
   `docker/app.py`). `hassio_role` stays `homeassistant`; the `manager` log
-  routes below are still never called.
+  routes below are still never called. (Since 2.21.0 the role is `manager`,
+  for add-ons only; these log routes are still never called. See
+  [Native add-on inventory and the Supervisor manager role](#native-add-on-inventory-and-the-supervisor-manager-role-hamcp-860).)
 - **Reader.** `incident_logs/host_journal.py` is the only module that imports
   `ctypes`. It binds 14 fixed symbols (`BOUND_SYMBOLS`) of the base image's
   `libsystemd.so.0` (Debian `libsystemd0` 257.13-1~deb13u1) and reads 9 fixed
@@ -1482,10 +1616,11 @@ path. Native search is the last bullet below.
   (`search/core_contracts.py`); it reads no automation, script or scene
   configuration (S1, pinned by the AST test
   `test_no_configuration_body_read_is_reachable`).
-  - **Internal-only delegated route (G1).** The delegated `ha_search` is in
+  - **Internal-only delegated route (G1), until 2.20.** Retired in 2.21.0
+    (HAMCP-897). The delegated `ha_search` was in
     `INTERNAL_ONLY_DELEGATED_READ_TOOLS` (`ha_core_readmission/routes.py`):
-    it is never listed or aliased (no `ha_mcp__ha_search`) and is never a
-    direct read. It serves only the fixed automation, script, scene and
+    it was never listed or aliased (no `ha_mcp__ha_search`) and was never a
+    direct read. It served only the fixed automation, script, scene and
     flow-helper sub-call pages, with exact page arguments at a
     ladder size (150, 30, 6, 1), under its own Core requirement
     `core.delegated_device_effective_area`, fail-closed (G2). No fallback
@@ -1963,7 +2098,7 @@ unchanged).
 
 The 2.14.0 system health read (HAMCP-591 PR 5) adds one read-only native
 tool, `get_system_health`, the twin of the delegated `ha_get_system_health`,
-which stays (sheet B8). It adds the one WebSocket subscription in the
+which stayed until 2.21.0 (sheet B8; HAMCP-675). It adds the one WebSocket subscription in the
 client (sheet B4: "bounded subscription in the WebSocket client, with a
 security section"). It adds no permission, add-on option, Supervisor call,
 upstream route, fallback or write path.
@@ -2452,8 +2587,9 @@ timers and counters (HAMCP-551), trace watches (HAMCP-546) and cursor audit
   view name and `include_path` as a boolean. `view="full"` is the 2.11.0
   body byte for byte.
 - **History oversize redaction (HAMCP-539).** The oversize `get_history`
-  branch now redacts a configured secret path as the other branches do,
-  including in the cursor and the continuation. It removes a disclosure; it
+  branch now redacts a secret path as the other branches do,
+  including in the cursor and the continuation. Until 2.4.2-beta.25 that was
+  the configured path; since 2.21.0 it is the generated one. It removes a disclosure; it
   adds no read.
 - **Structured audit-log refusals (HAMCP-535).** `get_audit_log` refusals
   return a structured failure instead of raising; the audit record carries
@@ -2815,3 +2951,54 @@ retirement diagnosable.
 - **Health.** `home_assistant_core_authority.recovery` gains
   `last_retirement_close_cause` and `last_retirement_at`, in full and compact
   health. Both are carried across `configure()` like `retired_at`.
+
+## Native add-on inventory and the Supervisor manager role (HAMCP-860)
+
+Since 2.21.0 Engineering lists add-ons and reads their CPU and memory use from
+Supervisor itself, through the tool `ha_get_app`. The delegated ha-mcp read
+behind that name is retired and there is no fallback to it.
+
+- **Permission change, owner-approved (D50, D173b).** `hassio_role` in
+  `hass_mcp_engineering_beta/config.yaml` goes from `homeassistant` to
+  `manager`. Supervisor offers no smaller role for the add-on list, add-on
+  statistics or add-on actions, and a role cannot be limited by path
+  (Supervisor 2026.12.0, `supervisor/api/middleware/security.py`).
+- **What the role permits, disclosed.** It is much wider than what Engineering
+  uses. Supervisor would let this token install and remove add-ons, delete
+  backups, and call host, operating system, network and Supervisor routes. If
+  the Engineering process were taken over, Supervisor would not stop those
+  calls. The limits below are in Engineering's own code only.
+- **Limits in the code.** The add-on client sends only the 12 entries of a
+  closed route table (`providers/supervisor_addons.py`, `ROUTES`). No function
+  takes a path, a method or a host from a caller; a slug is checked before it
+  enters a template; one send boundary compares each request with the table.
+  Tests hold the table to a literal list, and a source scan fails when another
+  module uses the Supervisor address or token.
+- **What `ha_get_app` reaches.** Two of the 12 routes: `GET /addons` once per
+  call, and `GET /addons/<slug>/stats` on request for at most 32 started add-ons
+  of the returned page, at most 4 at once.
+- **What an add-on restart reaches.** Planning only reads: `GET /addons/self/info`
+  and `GET /addons/<slug>/info`. An approved plan that is applied sends one
+  `POST /addons/<slug>/restart`, or `POST /addons/self/restart` for Engineering
+  itself, once and never again. There is no fallback to ha-mcp.
+- **What stays unreachable.** No new plan can start, stop or update an add-on or
+  change its options: `ADDON_ACTIONS_BEYOND_RESTART_OFFERED` is `False`, and
+  `create_addon_restart_plan` refuses `action` and every other argument it does
+  not offer before it makes a plan. That switch does not decide the restarts.
+  No released version could make such a plan, so none is stored.
+- **Add-on options are not served.** `include_options` is not in the schema. It
+  is refused as `invalid_request` before any request, like any other unknown
+  argument. The options reader stays in source without a caller, and refuses
+  Engineering itself and the withheld add-ons on its own. An ha-mcp add-on whose
+  name does not contain ha_mcp is no longer recognized. Its log can then be read,
+  like that of any other add-on, and a custom ha-mcp path in it is not hidden.
+  Engineering does not show or change add-on settings in this release.
+- **Untrusted text.** Every field Supervisor returns is dropped unless it is on
+  the allowlist, and what is left passes the sanitizer with Engineering's known
+  secrets and the request's registry names. A redaction makes the read partial.
+- **Failures.** A refusal by Supervisor (HTTP 403) is `permission_failure`,
+  never an empty list. Failure replies carry closed codes and no Supervisor
+  text. The audit record holds the validated arguments, or only the names of
+  known argument fields when the call was refused.
+- **Two holders for a time.** ha-mcp keeps its own `manager` role until it is
+  uninstalled, so until then two add-ons hold it.

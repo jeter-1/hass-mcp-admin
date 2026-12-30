@@ -1,21 +1,22 @@
 """Beta application composition, validation, and structured startup."""
 
 import asyncio
-import base64
 from contextlib import contextmanager
+import functools
 import logging
 import os
 import sys
 import ipaddress
 import time
-from urllib.parse import parse_qsl, unquote, urlsplit
 
+from starlette.responses import HTMLResponse
 import uvicorn
 
 from .approval_identity import AdministratorVerifier
+from .approval_web import _page as approval_page
 from .approval_web import create_approval_application as create_ingress_web_application
 from .audit import AuditLogger
-from .bulk_executor import BULK_EXECUTOR
+from .bulk_executor import BULK_EXECUTOR, run_bulk
 from .fan.service import FAN_OPERATIONS
 from .power.service import POWER_OPERATIONS
 from .helper_value.service import HELPER_VALUE_OPERATIONS
@@ -23,13 +24,10 @@ from .device_configuration.service import DEVICE_CONFIGURATION_OPERATIONS
 from .configuration import (
     MAX_TRUSTED_PROXY_CIDRS,
     MIN_ACCESS_SECRET_LENGTH,
-    RouteOnlySecretPathError,
-    SeparatorOnlySecretPathError,
     Settings,
     load_settings,
-    parse_upstream_dashboard_endpoint,
 )
-from .errors import ConfigurationError
+from .errors import ConfigurationError, GovernanceError
 from . import secret_paths
 from . import secret_set
 from .logging_config import (
@@ -44,7 +42,7 @@ from .clients import HomeAssistantWebSocketClient
 from .clients.websocket import HeldWebSocketSession
 from .governance import GOVERNANCE
 from .governance.approval_notifications import validate_notification_service
-from .governance.validation import SENSITIVE_KEYS
+from .governance.runtime import STORAGE_REFUSAL_NEXT_STEP, storage_refusal_code
 from .dependency import DEPENDENCY_ANALYSIS
 from .reliability import RELIABILITY_ANALYSIS
 from .impact import CHANGE_IMPACT_ANALYSIS
@@ -57,13 +55,6 @@ from .providers.core_dashboard import (
     CoreDashboardSaver,
     GovernedDashboardProvider,
 )
-from .providers.upstream_dashboard import UPSTREAM_DASHBOARD
-from .providers.upstream_read_gateway import UPSTREAM_READ_GATEWAY
-from .providers.operational_lifecycle import (
-    UPSTREAM_OPERATIONAL_LIFECYCLE,
-)
-from .providers.upstream_registry import RegistryValidationError, UpstreamTrustRegistry
-from .ha_mcp_readmission.registry import TRUST_ANCHOR_KEY_ID
 from .ha_core_readmission.runtime import CORE_READMISSION
 from .trace_snapshots.runtime import TRACE_SNAPSHOTS
 from .signed_registry import (
@@ -76,11 +67,16 @@ from .inbound_topology_observer import create_mcp_listener, finish_mcp_observati
 from .inbound_security import compile_policy
 
 VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR"}
-# HAMCP-350: the longest the authenticated MCP endpoint waits, after the MCP
-# listener starts, for the first ha-mcp reconcile. 20 s covers the fifth
-# transient attempt (backoff 1, 2, 4, 8 s lands it at about 15 s).
-INITIAL_RECONCILIATION_READINESS_DEADLINE_SECONDS = 20.0
 STARTUP_PHASE_EVENT = "startup_phase_timing"
+
+
+def _direct_controls() -> tuple:
+    return (
+        FAN_OPERATIONS,
+        POWER_OPERATIONS,
+        HELPER_VALUE_OPERATIONS,
+        DEVICE_CONFIGURATION_OPERATIONS,
+    )
 
 
 def validate_settings(settings: Settings) -> None:
@@ -148,39 +144,6 @@ def validate_settings(settings: Settings) -> None:
             ipaddress.ip_network(value, strict=False)
         except ValueError:
             errors.append("trusted_proxy_cidrs contains an invalid IP address or CIDR")
-    try:
-        parse_upstream_dashboard_endpoint(settings.upstream_dashboard_mcp_url)
-    except (SeparatorOnlySecretPathError, RouteOnlySecretPathError) as exc:
-        # HAMCP-288 round 4: the specific reason; it names the option and
-        # carries no part of the value.
-        errors.append(str(exc))
-    except ValueError:
-        errors.append(
-            "upstream_dashboard_mcp_url is malformed or lacks a secret-bearing credential"
-        )
-    if settings.upstream_trust_registry_enabled:
-        try:
-            UpstreamTrustRegistry(
-                enabled=True,
-                public_key=settings.upstream_trust_registry_public_key,
-            )
-        except RegistryValidationError:
-            errors.append(
-                "upstream_trust_registry_public_key must be a base64 Ed25519 public key when the registry is enabled"
-            )
-    if settings.ha_mcp_release_registry_enabled:
-        try:
-            TrustAnchorStore.from_base64(
-                {
-                    TRUST_ANCHOR_KEY_ID: (
-                        settings.ha_mcp_release_registry_public_key
-                    )
-                }
-            )
-        except SignedRegistryValidationError:
-            errors.append(
-                "ha_mcp_release_registry_public_key must be a base64 Ed25519 public key when the registry is enabled"
-            )
     if settings.ha_core_release_registry_enabled:
         from .ha_core_readmission.registry_models import CORE_REGISTRY_KEY_ID
 
@@ -188,18 +151,6 @@ def validate_settings(settings: Settings) -> None:
             TrustAnchorStore.from_base64(
                 {CORE_REGISTRY_KEY_ID: settings.ha_core_release_registry_public_key}
             )
-            core_key = base64.b64decode(settings.ha_core_release_registry_public_key)
-            for existing in (
-                settings.ha_mcp_release_registry_public_key,
-                settings.upstream_trust_registry_public_key,
-            ):
-                try:
-                    shared_key = bool(existing) and base64.b64decode(existing, validate=True) == core_key
-                except ValueError:
-                    shared_key = False
-                if shared_key:
-                    errors.append("Core release registry requires an independent signing identity")
-                    break
         except SignedRegistryValidationError:
             errors.append(
                 "ha_core_release_registry_public_key must be a base64 Ed25519 public key when the registry is enabled"
@@ -211,36 +162,10 @@ def validate_settings(settings: Settings) -> None:
 
 
 def configure_secret_set(settings: Settings) -> None:
-    """HAMCP-726: install the known-secret set every screen reads.
+    """HAMCP-726: install the known-secret set every screen reads: the access
+    secret and the Core token."""
 
-    The access secret, the Core token and the endpoint's credential parts:
-    the fragments ``secret_paths`` matches (configured first), never an entry
-    equal to a query key name or a credential key word (``password``,
-    ``token``): as a known secret a word would be replaced before the rule
-    that reads ``password=`` sees it. The endpoint entries that hold no
-    credential part of any length (the host) are the set's public entries.
-    """
-
-    url = (settings.upstream_dashboard_mcp_url or "").strip()
-    keys: set[str] = set()
-    parts: set[str] = set()
-    public: tuple[str, ...] = ()
-    if url:
-        try:
-            parsed = urlsplit(url)
-            query = parse_qsl(parsed.query, keep_blank_values=True)
-            keys = {key for key, _item in query}
-            raw = [parsed.username, parsed.password, *(item for _key, item in query)]
-            parts = {form for item in raw if item for form in (item, unquote(item))}
-            endpoint = parse_upstream_dashboard_endpoint(url)
-        except ValueError:
-            endpoint = None
-        if endpoint is not None:
-            public = tuple(entry for entry in endpoint.secret_values
-                           if not any(part in entry for part in (*parts, *secret_paths.fragments())))
-    words = {word.casefold() for word in (*keys, *SENSITIVE_KEYS)}
-    credentials = tuple(item for item in secret_paths.fragments() if item.casefold() not in words)
-    secret_set.configure((settings.access_secret, settings.ha_token, *credentials), public=public)
+    secret_set.configure((settings.access_secret, settings.ha_token))
 
 
 def create_application(
@@ -249,9 +174,6 @@ def create_application(
     core_snapshot_source=None,
 ):
     settings = settings or load_settings()
-    # HAMCP-288: the configured ha-mcp secret path is redacted from every
-    # output before any provider, sink or listener exists.
-    secret_paths.configure(settings.upstream_dashboard_mcp_url)
     configure_secret_set(settings)
     from .audit_baseline.capture_runtime import AUTOMATION_BASELINE_CAPTURE
     from .integration_inspection.runtime import INTEGRATION_INSPECTION
@@ -333,28 +255,17 @@ def create_application(
         server.streamable_http_app(),
         settings,
         audit,
-        require_initial_catalog_reconciliation=bool(
-            parse_upstream_dashboard_endpoint(
-                settings.upstream_dashboard_mcp_url
-            )
-        ),
-        execution_readiness=lambda: (
-            GOVERNANCE.require().f3_runtime.readiness_state()
-            if GOVERNANCE.require().f3_runtime is not None else {}
-        ),
+        execution_readiness=lambda: GOVERNANCE.readiness_state(),
         core_runtime=CORE_READMISSION,
     )
-    UPSTREAM_OPERATIONAL_LIFECYCLE.configure(settings)
 
     def operational_runtime_snapshot():
         from .capabilities import (
             BETA_NATIVE_CAPABILITIES,
             CAPABILITIES,
-            dynamic_upstream_capabilities,
         )
         from .version import BUILD_SHA, SERVER_VERSION
 
-        upstream = UPSTREAM_READ_GATEWAY.health_snapshot()
         core = CORE_READMISSION.health_snapshot()
         governance = GOVERNANCE.health_summary()
         audit_state = audit.state()
@@ -363,14 +274,14 @@ def create_application(
             "server_version": SERVER_VERSION,
             "build_sha": BUILD_SHA,
             "registered_tool_count": (
-                len(CAPABILITIES)
-                + len(BETA_NATIVE_CAPABILITIES)
-                + len(dynamic_upstream_capabilities())
+                len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES)
             ),
             "engineering_tool_count": (
                 len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES)
             ),
-            "delegated_tool_count": len(dynamic_upstream_capabilities()),
+            # HAMCP-897: ha-mcp is retired. No tool is delegated and nothing
+            # falls back; the four upstream values have no source any more.
+            "delegated_tool_count": 0,
             "governance_storage_status": (
                 "healthy"
                 if governance.get("storage_status") == "healthy"
@@ -386,21 +297,16 @@ def create_application(
             "audit_write_failures": audit_state.get("write_failures", 0),
             "dependency_index_state": dependency.get("build_state"),
             "dependency_prewarm_state": dependency.get("prewarm_state"),
-            "upstream_version": upstream.get(
-                "observed_upstream_server_version"
-            ),
-            "upstream_protocol": upstream.get("observed_protocol_version"),
-            "upstream_catalog_fingerprint": upstream.get(
-                "observed_catalog_fingerprint"
-            ),
-            "upstream_admission_status": upstream.get("admission_status"),
+            "upstream_version": None,
+            "upstream_protocol": None,
+            "upstream_catalog_fingerprint": None,
+            "upstream_admission_status": None,
             "core_version": core.get("observed_core_version"),
             "core_generation": core.get("current_generation"),
             "core_identity_agreement": core.get("identity_agreement"),
-            "fallback_count": upstream.get("fallback_count", 0),
+            "fallback_count": 0,
         }
 
-    UPSTREAM_DASHBOARD.configure(settings)
     # HAMCP-640: dashboard reads are Core's own, under one CoreReadSession.
     CORE_DASHBOARD.configure(
         settings,
@@ -416,8 +322,6 @@ def create_application(
         audit,
         HomeAssistantRestClient(settings),
         HomeAssistantWebSocketClient(settings),
-        None,
-        UPSTREAM_OPERATIONAL_LIFECYCLE,
         runtime_snapshot=operational_runtime_snapshot,
         dashboard_provider=GovernedDashboardProvider(
             CORE_DASHBOARD,
@@ -477,12 +381,6 @@ def create_application(
         ha_token=settings.ha_token,
         timeout=settings.ha_timeout_seconds,
     )
-    # Generic pure reads are admitted independently per tool. The dashboard
-    # provider retains its own stricter mixed-tool contract and cannot disable
-    # unrelated generic reads when only that contract is unavailable.
-    UPSTREAM_READ_GATEWAY.configure(
-        settings, core_runtime=CORE_READMISSION
-    )
     DEPENDENCY_ANALYSIS.require().index.provider.script_reader_factory = (
         lambda: script_config.script_dependency_reader(audit=audit)
     )
@@ -496,19 +394,10 @@ def create_application(
             audit=audit, purpose="dependency_index", known_secrets=SEARCH.known_secrets)
     )
     DEPENDENCY_ANALYSIS.require().index.provider.options_reader_factory = SEARCH.options_reader
-    FAN_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
-                              HomeAssistantWebSocketClient(settings), audit=audit)
-    POWER_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
-                              HomeAssistantWebSocketClient(settings), audit=audit)
-    HELPER_VALUE_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
-                              HomeAssistantWebSocketClient(settings), audit=audit)
-    # HAMCP-297: no safety trigger in production (the empty first-build trigger).
-    DEVICE_CONFIGURATION_OPERATIONS.configure(
-        settings, CORE_READMISSION, HomeAssistantRestClient(settings),
-        HomeAssistantWebSocketClient(settings), audit=audit)
-    CORE_READMISSION.register_reconciliation_listener(
-        UPSTREAM_READ_GATEWAY.request_core_reconciliation
-    )
+    # HAMCP-297: no safety trigger in production for device configuration (the
+    # empty first-build trigger).
+    for control in _direct_controls():
+        _configure_direct_control(control, settings, audit)
     HEALTH.configure(
         settings,
         audit,
@@ -520,15 +409,77 @@ def create_application(
         CONFIGURATION_INTEGRITY_ANALYSIS,
         INCIDENT_CORRELATION,
         HANDOFF_GENERATION,
-        UPSTREAM_DASHBOARD,
-        UPSTREAM_READ_GATEWAY,
         CORE_READMISSION,
-        FAN_OPERATIONS.service,
-        POWER_OPERATIONS.service,
-        HELPER_VALUE_OPERATIONS.service,
-        DEVICE_CONFIGURATION_OPERATIONS.service,
+        *(
+            _DirectControlHealth(control.service)
+            if control.service is not None
+            else None
+            for control in _direct_controls()
+        ),
     )
     return gateway
+
+
+def _configure_direct_control(control, settings: Settings, audit) -> None:
+    """Build one direct control. HAMCP-879: when its stored records cannot be
+    read it stays off, and so does every governed change."""
+
+    control.require = functools.partial(_require_direct_control, control)
+    try:
+        control.configure(
+            settings,
+            CORE_READMISSION,
+            HomeAssistantRestClient(settings),
+            HomeAssistantWebSocketClient(settings),
+            audit=audit,
+        )
+    except Exception as exc:
+        code = storage_refusal_code(exc)
+        if code is None:
+            raise
+        control.service = None
+        GOVERNANCE.restrict(code, exc)
+        GOVERNANCE.find_damaged_records()
+
+
+def _require_direct_control(control):
+    """What a direct control's write tool gets. HAMCP-879: no new write while
+    governed changes are off; recovery and reads use ``service`` itself."""
+
+    if GOVERNANCE.restricted:
+        GOVERNANCE.require()
+    return type(control).require(control)
+
+
+class _DirectControlHealth:
+    """One direct control for health; its damaged store is an answer, not an
+    error, while governed changes are off (HAMCP-879)."""
+
+    def __init__(self, service):
+        self.service = service
+
+    def health(self) -> dict:
+        try:
+            return self.service.health()
+        except Exception as exc:
+            code = storage_refusal_code(exc)
+            if code is None or not GOVERNANCE.restricted:
+                raise
+            return {"configured": True, "status": "unavailable", "error_code": code}
+
+
+async def _governed_changes_refused(_request, _exc: Exception) -> HTMLResponse:
+    """HAMCP-879: a governed approval page while governed changes are off."""
+
+    return HTMLResponse(
+        approval_page(
+            "Governed changes are refused",
+            "<p>A stored record cannot be read. "
+            f"Error code: {GOVERNANCE.storage_error}.</p>"
+            f"<p>{STORAGE_REFUSAL_NEXT_STEP}</p>",
+        ),
+        status_code=503,
+    )
 
 
 def create_approval_application(settings=None):
@@ -540,12 +491,20 @@ def create_approval_application(settings=None):
     """
 
     settings = settings or load_settings()
-    return create_ingress_web_application(
+    verifier = AdministratorVerifier(HomeAssistantWebSocketClient(settings))
+    if not GOVERNANCE.restricted:
+        return create_ingress_web_application(
+            GOVERNANCE, administrator_verifier=verifier
+        )
+    # HAMCP-879: refused logins keep their audit entry without the service,
+    # and the governed pages say why they are closed.
+    web = create_ingress_web_application(
         GOVERNANCE,
-        administrator_verifier=AdministratorVerifier(
-            HomeAssistantWebSocketClient(settings)
-        ),
+        administrator_verifier=verifier,
+        audit_sink=GOVERNANCE.audit.write if GOVERNANCE.audit is not None else None,
     )
+    web.add_exception_handler(GovernanceError, _governed_changes_refused)
+    return web
 
 
 @contextmanager
@@ -582,16 +541,12 @@ def _startup_phase(phase: str):
         )
 
 
-def _observe_listener_start(server, started: asyncio.Event) -> bool:
-    """Time the MCP listener's startup and signal when it accepts connections.
-
-    Returns ``False`` for a listener without a uvicorn ``startup`` coroutine;
-    the caller then starts the readiness deadline without waiting for it.
-    """
+def _observe_listener_start(server) -> None:
+    """Time the MCP listener's startup, when it has a uvicorn ``startup``."""
 
     startup = getattr(server, "startup", None)
     if not callable(startup):
-        return False
+        return
     created = time.monotonic()
 
     async def observed_startup(*args, **kwargs):
@@ -614,106 +569,58 @@ def _observe_listener_start(server, started: asyncio.Event) -> bool:
                     "duration_ms": round((time.monotonic() - created) * 1000, 1),
                 },
             )
-            if listening:
-                started.set()
 
     server.startup = observed_startup
-    return True
 
 
-async def _initial_reconcile_finished_within_deadline(
-    reconcile: asyncio.Future,
-    listener_started: asyncio.Event | None,
-    deadline_seconds: float,
-) -> bool:
-    """Wait for the reconcile, or ``deadline_seconds`` after the listener starts."""
+async def _recover_direct_controls(trigger: str, *, strict: bool) -> None:
+    """HAMCP-879: a direct control has its own records and its own recovery.
 
-    if listener_started is not None:
-        waiter = asyncio.ensure_future(listener_started.wait())
-        try:
-            await asyncio.wait(
-                {reconcile, waiter}, return_when=asyncio.FIRST_COMPLETED
-            )
-        finally:
-            waiter.cancel()
-        if reconcile.done():
-            return True
-    done, _ = await asyncio.wait({reconcile}, timeout=deadline_seconds)
-    return bool(done)
-
-
-def _bounded_upstream_status() -> dict:
-    snapshot = UPSTREAM_READ_GATEWAY.health_snapshot()
-    if not isinstance(snapshot, dict):
-        return {}
-    return {
-        key: snapshot.get(key)
-        for key in (
-            "reconciliation_status",
-            "last_discovery_failure_category",
-        )
-        if isinstance(snapshot.get(key), str)
-    }
-
-
-async def _supervise_upstream_reconciliation(
-    gateway: AuthenticatedMcpGateway,
-    *,
-    listener_started: asyncio.Event | None = None,
-    deadline_seconds: float = INITIAL_RECONCILIATION_READINESS_DEADLINE_SECONDS,
-) -> None:
-    """Publish the first stable catalog, waiting a bounded time for it.
-
-    HAMCP-350 (Josh, 2026-11-09): when the first ha-mcp reconcile has not
-    returned ``deadline_seconds`` after the MCP listener starts, the endpoint
-    accepts MCP requests with the Engineering-native catalog while the same
-    reconcile keeps retrying. Delegated tools stay unregistered until it
-    admits them, and ``/ready`` stays pending until it returns.
+    It runs while governed changes are off. A control whose own records cannot
+    be read does not hold up the others.
     """
 
-    server = get_registered_server()
-    initial_snapshot = None
-    if getattr(gateway, "initial_catalog_reconciliation_required", False):
-        with _startup_phase("first_reconcile") as phase:
-            reconcile = asyncio.ensure_future(
-                UPSTREAM_READ_GATEWAY.reconcile_until_initialized(server)
+    for control in _direct_controls():
+        if control.service is None:
+            continue
+        try:
+            await control.service.recover_once()
+        except Exception as exc:
+            if strict and storage_refusal_code(exc) is None:
+                raise
+            log_event(
+                get_logger("operational_reconciliation"),
+                logging.WARNING,
+                "direct_control_recovery_pass_failed",
+                "Direct control recovery will retry.",
+                context={
+                    "control": type(control).__name__,
+                    "trigger": trigger,
+                    "error_type": type(exc).__name__,
+                },
             )
-            try:
-                if not await _initial_reconcile_finished_within_deadline(
-                    reconcile, listener_started, deadline_seconds
-                ):
-                    gateway.mark_initial_catalog_deadline_elapsed()
-                    phase["readiness_deadline_elapsed"] = True
-                    log_event(
-                        get_logger("application"),
-                        logging.WARNING,
-                        "initial_reconciliation_deadline_elapsed",
-                        "Serving Engineering-native tools; delegated ha-mcp "
-                        "tools stay unavailable until ha-mcp is admitted.",
-                        context={
-                            "deadline_seconds": deadline_seconds,
-                            **_bounded_upstream_status(),
-                        },
-                    )
-                initial_snapshot = await reconcile
-            finally:
-                if not reconcile.done():
-                    reconcile.cancel()
-            phase.setdefault("readiness_deadline_elapsed", False)
-            if isinstance(initial_snapshot, dict) and isinstance(
-                initial_snapshot.get("reconciliation_status"), str
-            ):
-                phase["reconciliation_status"] = initial_snapshot[
-                    "reconciliation_status"
-                ]
-        gateway.mark_initial_catalog_reconciled()
-    else:
-        with _startup_phase("first_reconcile") as phase:
-            phase["outcome"] = "skipped"
-    await UPSTREAM_READ_GATEWAY.supervise_reconciliation(
-        server,
-        initial_snapshot=initial_snapshot,
-    )
+
+
+async def _recover_each_direct_control() -> None:
+    """One recovery pass of every direct control; the first error ends it."""
+
+    if FAN_OPERATIONS.service is not None:
+        await FAN_OPERATIONS.service.recover_once()
+    if POWER_OPERATIONS.service is not None:
+        await POWER_OPERATIONS.service.recover_once()
+    if HELPER_VALUE_OPERATIONS.service is not None:
+        await HELPER_VALUE_OPERATIONS.service.recover_once()
+    if DEVICE_CONFIGURATION_OPERATIONS.service is not None:
+        await DEVICE_CONFIGURATION_OPERATIONS.service.recover_once()
+
+
+async def _start_restricted(trigger: str) -> None:
+    """HAMCP-879: a start with governed changes off. No job keeps using a
+    service that was built before the damage was met."""
+
+    await GOVERNANCE.close_retired()
+    GOVERNANCE.log_restricted()
+    await _recover_direct_controls(trigger, strict=True)
 
 
 async def _run_f3_recovery_pass(trigger: str, *, strict: bool = False) -> None:
@@ -722,18 +629,23 @@ async def _run_f3_recovery_pass(trigger: str, *, strict: bool = False) -> None:
     logger = get_logger("operational_reconciliation")
     service = GOVERNANCE.service
     if service is None:
+        if not GOVERNANCE.restricted:
+            return
+        if strict:
+            await _start_restricted(trigger)
+        else:
+            await _recover_direct_controls(trigger, strict=False)
         return
     try:
         if service.f3_runtime is not None:
+            # HAMCP-879: at a start the direct controls go first. A record they
+            # cannot read turns governed changes off before any of those is
+            # settled or gives back a lock.
+            if strict:
+                await _recover_each_direct_control()
             await service.f3_runtime.recover_once(trigger)
-            if FAN_OPERATIONS.service is not None:
-                await FAN_OPERATIONS.service.recover_once()
-            if POWER_OPERATIONS.service is not None:
-                await POWER_OPERATIONS.service.recover_once()
-            if HELPER_VALUE_OPERATIONS.service is not None:
-                await HELPER_VALUE_OPERATIONS.service.recover_once()
-            if DEVICE_CONFIGURATION_OPERATIONS.service is not None:
-                await DEVICE_CONFIGURATION_OPERATIONS.service.recover_once()
+            if not strict:
+                await _recover_each_direct_control()
         elif strict:
             raise RuntimeError("F3 runtime is not initialized")
         # Task rehydration validates durable authority and deadlines first.
@@ -743,7 +655,13 @@ async def _run_f3_recovery_pass(trigger: str, *, strict: bool = False) -> None:
         await service.reconcile_operational_plans(trigger=trigger)
     except Exception as exc:
         if strict:
-            raise
+            code = storage_refusal_code(exc)
+            if code is None:
+                raise
+            GOVERNANCE.restrict(code, exc)
+            await run_bulk(GOVERNANCE.find_damaged_records)
+            await _start_restricted(trigger)
+            return
         # A failed readback pass remains represented by the persisted
         # verification-required plan and is retried on the next pass.
         log_event(
@@ -756,6 +674,24 @@ async def _run_f3_recovery_pass(trigger: str, *, strict: bool = False) -> None:
                 "error_type": type(exc).__name__,
             },
         )
+        return
+    # HAMCP-879: old ended records go only at the end of a start that left
+    # governed changes on. An error here keeps the server and them running.
+    if strict and service.f3_runtime.readiness_state()["execution_ready"]:
+        try:
+            service.run_retention_cleanup()
+        except Exception as exc:
+            log_event(
+                logger,
+                logging.WARNING,
+                "governance_retention_failed",
+                "Old ended records were not all removed. The next start "
+                "tries again.",
+                context={
+                    "trigger": trigger,
+                    "error_type": type(exc).__name__,
+                },
+            )
 
 
 async def _supervise_f3_recovery(*, perform_startup: bool = True) -> None:
@@ -839,9 +775,7 @@ async def _serve(settings: Settings) -> None:
             port=settings.port,
             log_level=settings.log_level.lower(),
         )
-        listener_started = asyncio.Event()
-        if not _observe_listener_start(mcp_server, listener_started):
-            listener_started = None
+        _observe_listener_start(mcp_server)
         try:
             approval_server = uvicorn.Server(
                 uvicorn.Config(
@@ -859,12 +793,6 @@ async def _serve(settings: Settings) -> None:
             approval_server.install_signal_handlers = lambda: None
             mcp_task = asyncio.create_task(mcp_server.serve())
             approval_task = asyncio.create_task(approval_server.serve())
-            upstream_reconciliation_task = asyncio.create_task(
-                _supervise_upstream_reconciliation(
-                    gateway, listener_started=listener_started
-                ),
-                name="upstream-read-gateway-reconciliation",
-            )
             core_reconciliation_task = (
                 asyncio.create_task(
                     CORE_READMISSION.supervise(),
@@ -876,11 +804,6 @@ async def _serve(settings: Settings) -> None:
             operational_reconciliation_task = asyncio.create_task(
                 _supervise_f3_recovery(perform_startup=False),
                 name="f3-central-recovery-coordinator",
-            )
-            registry_refresh_task = (
-                asyncio.create_task(UPSTREAM_DASHBOARD.refresh_registry_at_startup())
-                if settings.upstream_trust_registry_enabled
-                else None
             )
             prewarm_task = (
                 DEPENDENCY_ANALYSIS.start_prewarm(
@@ -899,7 +822,6 @@ async def _serve(settings: Settings) -> None:
                 supervised_tasks = {
                     mcp_task,
                     approval_task,
-                    upstream_reconciliation_task,
                     operational_reconciliation_task,
                 }
                 if core_reconciliation_task is not None:
@@ -918,7 +840,6 @@ async def _serve(settings: Settings) -> None:
             finally:
                 mcp_server.should_exit = True
                 approval_server.should_exit = True
-                upstream_reconciliation_task.cancel()
                 if core_reconciliation_task is not None:
                     core_reconciliation_task.cancel()
                 operational_reconciliation_task.cancel()
@@ -927,7 +848,6 @@ async def _serve(settings: Settings) -> None:
                 if notification_task is not None:
                     notification_task.cancel()
                 await asyncio.gather(mcp_task, approval_task, return_exceptions=True)
-                await asyncio.gather(upstream_reconciliation_task, return_exceptions=True)
                 if core_reconciliation_task is not None:
                     await asyncio.gather(
                         core_reconciliation_task, return_exceptions=True
@@ -941,8 +861,6 @@ async def _serve(settings: Settings) -> None:
                     await asyncio.gather(
                         historical_validation_task, return_exceptions=True
                     )
-                if registry_refresh_task is not None:
-                    await asyncio.gather(registry_refresh_task, return_exceptions=True)
                 if FAN_OPERATIONS.service is not None:
                     await FAN_OPERATIONS.service.close()
                 if POWER_OPERATIONS.service is not None:
@@ -971,7 +889,6 @@ def main() -> None:
         log_event(get_logger("application"), logging.ERROR, "startup_validation_failed",
                   exc.safe_message, context=exc.details)
         sys.exit("FATAL: beta configuration validation failed; review structured logs")
-    secret_paths.configure(settings.upstream_dashboard_mcp_url)
     configure_secret_set(settings)
     configure_logging(settings.log_level)
     logger = get_logger("application")
@@ -1003,15 +920,6 @@ def main() -> None:
             "approval_notifications": {
                 "configured": bool(settings.approval_notification_service),
                 "authority": "none",
-            },
-            "upstream_dashboard": {
-                "configured": bool(settings.upstream_dashboard_mcp_url),
-                "credential_present": bool(
-                    parse_upstream_dashboard_endpoint(
-                        settings.upstream_dashboard_mcp_url
-                    )
-                ),
-                "trust_registry_enabled": settings.upstream_trust_registry_enabled,
             },
         },
         secret=settings.access_secret,

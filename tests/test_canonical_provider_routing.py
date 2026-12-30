@@ -15,7 +15,6 @@ from ha_mcp_engineering.observability import METRICS  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantUnavailableError  # noqa: E402
 from ha_mcp_engineering.providers import (  # noqa: E402
     CANONICAL_DISPATCHER,
-    StandardHaMcpGateway,
     DIRECT_HA_READ_POLICIES,
     DIRECT_HA_TOOL_EXCEPTIONS,
     direct_ha_exception_for_tool,
@@ -33,17 +32,12 @@ from ha_mcp_engineering.tools import (  # noqa: E402
 class CanonicalRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         METRICS.reset()
-        self.previous = CANONICAL_DISPATCHER.standard_provider
         self.telemetry, self.token = begin_request("canonical-routing-request-123")
 
     async def asyncTearDown(self):
-        CANONICAL_DISPATCHER.standard_provider = self.previous
         end_request(self.token)
 
-    async def test_search_entities_routes_direct_when_standard_is_unavailable(self):
-        gateway = StandardHaMcpGateway()
-        self.assertFalse(gateway.available)
-        CANONICAL_DISPATCHER.standard_provider = gateway
+    async def test_search_entities_routes_direct(self):
         states = [
             {
                 "entity_id": "sensor.example",
@@ -51,15 +45,12 @@ class CanonicalRoutingTests(unittest.IsolatedAsyncioTestCase):
                 "attributes": {"friendly_name": "Example", "secret_attribute": "omit"},
             }
         ]
-        with patch.object(gateway, "fetch", new=AsyncMock()) as standard, patch.object(
-            compatibility, "rest", new=AsyncMock(return_value=states)
-        ) as direct:
+        with patch.object(compatibility, "rest", new=AsyncMock(return_value=states)) as direct:
             payload = json.loads(await compatibility.search_entities("example"))
         self.assertTrue(payload["success"])
         self.assertEqual(payload["data"]["count"], 1)
         self.assertFalse(payload["data"]["truncated"])
         direct.assert_awaited_once_with("GET", "/states")
-        standard.assert_not_awaited()
         self._assert_capability_truth(payload, "bounded_entity_state_search")
         metrics = METRICS.snapshot()["provider_routing"]
         self.assertEqual(metrics["requests_by_provider"]["direct_ha_api"], 1)
@@ -423,7 +414,7 @@ class ToolListSerializationTests(unittest.TestCase):
     def test_all_registered_tools_have_serializable_json_schemas(self):
         tools = registered_tools(get_registered_server()).values()
         names = [tool.name for tool in tools]
-        self.assertEqual(len(names), 115)  # HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
+        self.assertEqual(len(names), 116)  # HAMCP-860: + native ha_get_app; HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         self.assertIn("reverify_configuration_task", names)
         self.assertEqual(len(names), len(set(names)))
         self.assertIn("entity_dependency_analysis", names)

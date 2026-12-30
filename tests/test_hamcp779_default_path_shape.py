@@ -1,0 +1,632 @@
+"""HAMCP-859 (S1a): the path ha-mcp generates by default is masked in outgoing
+text.
+
+``"/private_" + secrets.token_urlsafe(16)`` (ha-mcp 9.2.0,
+``homeassistant-addon/start.py``) is recognized by its shape: 22 base64url
+characters, the last one of ``AQgw``. This module pins
+
+- each clause of the rule, both ways, and that names a person writes are kept;
+- which functions of ``secret_paths`` know the shape; a new record with the
+  shape is refused, one stored before is judged as it was (HAMCP-779);
+- every exit: tool reply, error, approval page, process log, journal text, and
+  that a Home Assistant notification carries no plan text;
+- that text masked in a reply is refused when it is sent back in a write;
+- that no new plan holds a generated path;
+- the cost on hostile and large text;
+- that a cut of a long log line leaves no piece of the path.
+
+Every token is synthetic and assembled here. No live Home Assistant.
+"""
+
+from __future__ import annotations
+
+import copy
+import io
+import json
+from pathlib import Path
+import secrets
+import string
+import sys
+import time
+import unittest
+from unittest.mock import patch
+from urllib.parse import quote
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests"), str(ROOT)]
+
+import test_beta30_approval_notifications as beta30  # noqa: E402
+import test_f3_runtime_integration as f3_support  # noqa: E402
+import test_hamcp288_secret_path_containment as hamcp288  # noqa: E402
+from hamcp779_stored_support import FINDS, STORES, StoredCase, holds  # noqa: E402
+from test_dev14_configuration_plans import (  # noqa: E402
+    PROPOSED_AUTOMATION,
+    ConfigurationPlanTestCase,
+)
+from test_hamcp541_parity_matrix import native  # noqa: E402
+
+from ha_mcp_engineering import sanitization as S  # noqa: E402
+from ha_mcp_engineering import secret_paths as SP  # noqa: E402
+from ha_mcp_engineering.governance.approval_notifications import ApprovalNotificationManager  # noqa: E402
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.governance import GOVERNANCE  # noqa: E402
+from ha_mcp_engineering.models.responses import (  # noqa: E402
+    FailureResponse,
+    dump_json,
+    dump_json_with_truncation,
+)
+from ha_mcp_engineering.tools import compatibility  # noqa: E402
+from ha_mcp_engineering.tools.governance import create_configuration_plan  # noqa: E402
+
+M = SP.MARKER
+PREFIX = "private" + "_"
+# 22 characters, the last of ``AQgw``: the generated shape, not a real one.
+TOKEN = "SYNTHfake" + "0Path1" + "Token9" + "w"
+SECRET = PREFIX + TOKEN
+PATH = "/" + SECRET
+URL = "http://local-ha-mcp:9583" + PATH + "/mcp"
+# No uppercase letter: about nine generated tokens in a million.
+LOWER = PREFIX + "s1y2n3t4h5-fake-6p7a8" + "g"
+# Every kind of token character: "-", "_", both ends of the alphabet, a digit.
+MIXED = "SYNTHfake" + "-Zz_" + "09Piece" + "aQ"
+OTHER_SECRET = PREFIX + "SYNTHother" + "0Path2" + "Piece" + "A"
+NAMES = (
+    "private_office_lamp_brightness", "private_dining_room_light_a", "private_guest_bathroom_fan_q",
+    "private_garage_door_sensor_g", "private_upstairs_hall_window", "private_network_settings_page",
+    "private_bedroom_2_lamp_3_sw", "private_office_lamp_2", "private_zone_1_zone_2_zone_3w",
+    "private_abcdefghijklmnopqrstuw", "private_1234567890123456789012", "private_",
+)
+# The names that are exactly 22 characters after the prefix and end in a valid
+# last character are the ones only the uppercase and digits clause keeps.
+SHAPED_NAMES = tuple(PREFIX + name for name in (
+    "downstairs_hall_window", "the_morning_light_show", "main_dining_room_tv_lg", "back_garden_path_lampg",
+    "bedroom_2_ceiling_4_lg", "zone1_zone_two_lightsg"))
+
+
+def fully_spelled(path: str) -> dict[str, str]:
+    """``path`` with every character percent-encoded or JSON-escaped, nested too."""
+
+    found = {}
+    for case in ("02x", "02X"):
+        for name, form in (("percent", "%{}"), ("percent_nested", "%25{}"), ("json", "\\u00{}"),
+                           ("json_nested", "\\\\u00{}"), ("json_nested_twice", "\\\\\\\\u00{}")):
+            found[f"{name}_{case}"] = "".join(form.format(format(ord(char), case)) for char in path)
+    return found
+
+
+def out(value):
+    """``value`` as a reply shows it."""
+
+    return json.loads(dump_json({"value": value}))["value"]
+
+
+class RuleTests(unittest.TestCase):
+    def test_the_generated_shape_is_what_the_rule_says(self):
+        self.assertEqual(len(TOKEN), SP._SHAPE_LENGTH)
+        for _ in range(500):
+            token = secrets.token_urlsafe(16)
+            self.assertEqual(len(token), SP._SHAPE_LENGTH)
+            self.assertIn(token[-1], SP._SHAPE_LAST)
+            if any(char.isupper() for char in token):
+                self.assertEqual(out("/" + PREFIX + token), "/" + M)
+
+    def test_a_whole_path_is_masked_wherever_it_stands(self):
+        for text, expected in (
+            (PATH, "/" + M),
+            (SECRET, M),
+            (URL, "http://local-ha-mcp:9583/" + M + "/mcp"),
+            ("see " + SECRET + ", then restart", "see " + M + ", then restart"),
+            ("key=" + SECRET + "&x=1", "key=" + M + "&x=1"),
+            (f"{PATH}/mcp and /{OTHER_SECRET}/mcp", f"/{M}/mcp and /{M}/mcp"),
+            ("/" + LOWER, "/" + M),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(out(text), expected)
+
+    def test_every_spelling_is_masked(self):
+        for name, text in hamcp288.encodings(SECRET).items():
+            with self.subTest(form=name):
+                shown = dump_json({"value": text})
+                self.assertFalse(any(TOKEN in view for view in hamcp288.all_views(shown)))
+                self.assertIn(M, shown)
+        self.assertEqual(len(MIXED), SP._SHAPE_LENGTH)
+        for name, text in fully_spelled(PREFIX + MIXED).items():
+            with self.subTest(form=name):
+                self.assertEqual(out(text), M)
+
+    def test_every_token_character_is_masked_in_every_encoding(self):
+        alphabet = string.ascii_letters + string.digits + "-_"
+        for char in alphabet:
+            code = ord(char)
+            for form in (char, f"%{code:02x}", f"%{code:02X}", f"%25{code:02x}", f"\\u{code:04x}",
+                         f"\\u{code:04X}", f"\\\\u{code:04x}", f"\\\\\\\\u{code:04X}"):
+                text = "/" + PREFIX + TOKEN[:9] + form + TOKEN[10:]
+                with self.subTest(form=form):
+                    self.assertEqual(out(text), "/" + M)
+                    self.assertEqual(SP.mask_bytes(text.encode()), b"/" + b"*" * (len(text) - 1))
+
+    def test_each_clause_keeps_text_that_fails_it(self):
+        for name, text in {
+            "one_short": "x " + SECRET[:-2] + "w y",
+            "one_long": "x " + PATH + "w y",
+            "last_character": "x " + PATH[:-1] + "x y",
+            "continued_by_dash": "x " + PATH + "- y",
+            "no_uppercase_without_slash": "x " + LOWER + " y",
+            "prefix_case": "x /Private_" + TOKEN + " y",
+            "prefix_case_beside_a_percent_sign": "100% /Private_" + TOKEN + " y",
+        }.items():
+            with self.subTest(clause=name):
+                self.assertEqual(out(text), text)
+                self.assertEqual(SP.redact_lines(text), text)
+                self.assertEqual(SP.mask_bytes(text.encode()), text.encode())
+
+    def test_names_are_never_masked(self):
+        for name in SHAPED_NAMES:
+            self.assertEqual((len(name) - len(PREFIX), name[-1] in SP._SHAPE_LAST), (22, True), name)
+        for name in NAMES + SHAPED_NAMES:
+            for text in (name, "/" + name, "script." + name, "/lovelace/" + name, "turn on /" + name,
+                         "/" + name + "...", name + "\nnext", "%2F" + name, "/api/states/light." + name + "/x"):
+                with self.subTest(text=text):
+                    self.assertEqual(out(text), text)
+                    self.assertEqual(SP.mask_bytes(text.encode()), text.encode())
+                    self.assertEqual(SP.redact_lines(text), text)
+
+    def test_a_cut_path_is_masked_at_an_edge_and_only_there(self):
+        for kept in range(1, len(TOKEN)):
+            piece = "/" + PREFIX + TOKEN[:kept]
+            masked = kept >= 12
+            with self.subTest(kept=kept):
+                for text, tail in ((piece, ""), (piece + "...", "..."), (piece + "\u2026", "\u2026"),
+                                   (piece + "[truncated]", "[truncated]"), (piece + '"}\nnext', '"}\nnext'),
+                                   (piece + "... more text", "... more text"),
+                                   (piece + "<truncated>", "<truncated>"),
+                                   (piece + "<truncated> more text", "<truncated> more text"),
+                                   (piece + "[truncated] more text", "[truncated] more text"),
+                                   (piece + " <truncated>", " <truncated>"),
+                                   (piece + " <truncated>\nnext", " <truncated>\nnext"),
+                                   (piece + " [truncated]\nnext", " [truncated]\nnext")):
+                    self.assertEqual(out("at " + text), "at /" + (M if masked else PREFIX + TOKEN[:kept]) + tail)
+                # Not at an edge, or without the slash, it is ordinary text.
+                for text in ("at " + piece + " and more", "at " + piece[1:]):
+                    self.assertEqual(out(text), text)
+
+    def test_a_cut_lowercase_piece_needs_mixed_digits(self):
+        self.assertEqual(out("at /" + LOWER[:-3]), "at /" + M)
+        for name in ("private_office_lamp_2", "private_floor_1_lamp_2", "private_light_group_10x"):
+            self.assertEqual(out("at /" + name), "at /" + name)
+
+
+class FunctionGroupTests(unittest.TestCase):
+    """Which functions know the shape. The others are constant since ha-mcp's
+    address is no longer an option (HAMCP-899); their callers still read them."""
+
+    TEXTS = (PATH, SECRET, URL, "/" + LOWER, "at /" + SECRET[:-4], quote(URL, safe=""))
+
+    def test_the_exact_functions_do_not_know_the_shape(self):
+        for text in self.TEXTS:
+            with self.subTest(text=len(text)):
+                self.assertEqual(SP.spans(text), [])
+                self.assertEqual(SP.spans(text, per_line=True), [])
+                self.assertFalse(SP.contains(text))
+                self.assertEqual(SP.redact(text), text)
+        self.assertEqual((SP.fragments(), SP.generation()), ((), 0))
+
+    def test_the_outgoing_functions_do(self):
+        for text in self.TEXTS:
+            with self.subTest(text=len(text)):
+                self.assertNotEqual(SP.redact_tree(text), text)
+                self.assertNotEqual(SP.redact_tree({text: 1}), {text: 1})
+                self.assertNotEqual(SP.redact_tree([{"a": (text,)}]), [{"a": (text,)}])
+                self.assertNotEqual(SP.redact_lines(text + "\n"), text + "\n")
+        for text in (PATH, SECRET, URL, "/" + LOWER, quote(URL, safe="")):
+            self.assertTrue(SP.contains_bytes(text.encode()))
+            self.assertNotEqual(SP.mask_bytes(text.encode()), text.encode())
+        self.assertTrue(SP.configured())
+
+    def test_a_new_record_is_refused_and_a_stored_one_is_not(self):
+        from ha_mcp_engineering.governance import resources
+
+        value = {"description": "calls " + URL, "url": PATH}
+        result = S.sanitize_untrusted_data(value, max_string=4096)
+        # HAMCP-779: the shared sanitizer knows the shape too, so a new plan
+        # that holds it is refused. One stored before is judged as it was.
+        self.assertEqual(result.value, {
+            "description": f"calls http://local-ha-mcp:9583/{M}/mcp", "url": "/" + M})
+        self.assertTrue(result.redaction_applied)
+        self.assertEqual(resources.persistence_safety_errors(value), [
+            "secret-bearing, webhook, or other prohibited sensitive data "
+            "cannot be persisted in a change plan"])
+        self.assertEqual(resources.persistence_safety_errors(value, stored_plan=True), [])
+
+    def test_values_that_are_not_text_are_kept(self):
+        class Shown:
+            def __str__(self):
+                return "at " + PATH
+
+        shown = SP.redact_tree({"n": 1, "f": 1.5, "none": None, "flag": True, "o": Shown(), "p": SECRET})
+        self.assertEqual({key: shown[key] for key in ("n", "f", "none", "flag")},
+                         {"n": 1, "f": 1.5, "none": None, "flag": True})
+        self.assertEqual((shown["o"], shown["p"]), ("at /" + M, M))
+
+    def test_a_tree_without_the_prefix_is_returned_as_it_is(self):
+        value = {"rows": [{"name": "synthetic", "n": index} for index in range(50)]}
+        with patch.object(SP, "_redact_tree", side_effect=AssertionError("walked")):
+            self.assertIs(SP.redact_tree(value), value)
+        # A value the check cannot serialize is walked, not passed.
+        odd = {("a", 1): PATH}
+        self.assertEqual(list(SP.redact_tree(odd).values()), ["/" + M])
+
+
+class ExitTests(unittest.TestCase):
+    def test_a_reply_is_masked_before_the_size_bound(self):
+        # Cut anywhere by the bound, no piece of the path is left.
+        value = {"rows": [{"text": "at " + URL} for _ in range(200)]}
+        whole = dump_json(value)
+        self.assertNotIn(TOKEN, whole)
+        for limit in range(900, 1100, 7):
+            text, truncated = dump_json_with_truncation(value, limit)
+            self.assertTrue(truncated)
+            self.assertNotIn(TOKEN[:4], text)
+
+    def test_the_replacement_is_the_marker_not_asterisks(self):
+        self.assertEqual(SP.MARKER, "[REDACTED:token]")
+        shown = dump_json({"url": URL, PATH: 1})
+        self.assertEqual(shown.count(SP.MARKER), 2)
+        self.assertNotIn("*", shown)
+
+    def test_an_error_reply_is_masked(self):
+        shown = FailureResponse("synthetic", "failed", ErrorCode.HA_API_ERROR.value, "failed for url " + URL,
+                                {"provider_reason": {"message": "at " + PATH}}).to_json()
+        self.assertNotIn(TOKEN, shown)
+        self.assertEqual(shown.count(M), 2)
+
+    def test_the_byte_guard_masks_the_whole_path_to_the_same_length(self):
+        body = json.dumps({"text": "see " + URL}).encode()
+        header, masked = hamcp288.guard_response(URL.encode(), body)
+        for value in (header, masked):
+            self.assertNotIn(TOKEN.encode(), value)
+            self.assertIn(b"/" + b"*" * len(SECRET) + b"/mcp", value)
+        json.loads(masked)
+        plain = json.dumps({"names": ["/" + name for name in NAMES + SHAPED_NAMES]}).encode()
+        self.assertEqual(hamcp288.guard_response(b"/x", plain), (b"/x", plain))
+
+    def test_the_byte_guard_masks_every_spelling_and_whole_tokens_only(self):
+        for name, text in hamcp288.encodings(PATH).items():
+            with self.subTest(form=name):
+                masked = SP.mask_bytes(text.encode())
+                self.assertEqual(len(masked), len(text.encode()))
+                self.assertFalse(any(TOKEN in view for view in hamcp288.all_views(masked.decode())))
+        for name, text in fully_spelled(PREFIX + MIXED).items():
+            with self.subTest(form=name):
+                self.assertEqual(SP.mask_bytes(text.encode()), b"*" * len(text))
+        everything = "".join(f"%{ord(char):02x}" for char in PATH).encode()
+        self.assertEqual(SP.mask_bytes(everything), everything[:3] + b"*" * (len(everything) - 3))
+        for text in (LOWER, PATH[:-1], PATH[:-1] + "x", "/" + PREFIX + TOKEN[:14], "/" + PREFIX + TOKEN[:13] + "A"):
+            with self.subTest(kept=len(text)):
+                self.assertEqual(SP.mask_bytes(text.encode()), text.encode())
+
+    def test_the_process_log_is_masked_in_any_write_pattern(self):
+        for pieces in ([f"at {URL}\n"], [f"at {URL[:40]}", URL[40:] + "\n"], list(f"at {URL}\n")):
+            sink = io.StringIO()
+            stream = SP.RedactingStream(sink)
+            for piece in pieces:
+                stream.write(piece)
+            self.assertEqual(sink.getvalue(), f"at http://local-ha-mcp:9583/{M}/mcp\n")
+
+    def test_bounding_a_long_log_line_never_splits_the_path(self):
+        class Small(SP.RedactingStream):
+            MAX_PENDING = 4096
+
+        encoded = "".join(f"\\u{ord(char):04x}" for char in PATH)
+        for target in (PATH, quote(PATH, safe=""), encoded):
+            for shift in range(0, SP._SHAPE_WINDOW + len(target) + 4, 3):
+                line = "x" * 4096 + " " + target + " " + "y" * shift
+                sink = io.StringIO()
+                stream = Small(sink)
+                # Written up to every point behind the path, then the rest.
+                stream.write(line)
+                stream.write(" end\n")
+                shown = sink.getvalue()
+                self.assertFalse(any(TOKEN in view for view in hamcp288.all_views(shown)), shift)
+                self.assertEqual(shown.count(M), 1, shift)
+        # The bound falls inside the path: the held tail keeps it whole.
+        for offset in range(len(PATH) + 1):
+            line = "x" * 4090 + " " + PATH + " end\n"
+            sink = io.StringIO()
+            stream = Small(sink)
+            stream.write(line[:4091 + offset])
+            stream.write(line[4091 + offset:])
+            self.assertEqual(sink.getvalue().count(M), 1, offset)
+            self.assertNotIn(TOKEN[:8], sink.getvalue())
+
+
+class LongLineTests(unittest.TestCase):
+    """A line longer than ``MAX_PENDING`` is masked as the whole line is,
+    wherever the bound falls (Codex round 1 on PR #825, R1-01)."""
+
+    SLASHES = ("/", "%2F", "%252f", "\\/", "\\\\\\/", "\\u002f", "\\\\u002F")
+
+    class Small(SP.RedactingStream):
+        MAX_PENDING = 2 * SP._SHAPE_WINDOW
+
+    def shown(self, *pieces: str) -> str:
+        sink = io.StringIO()
+        stream = self.Small(sink)
+        for piece in pieces:
+            stream.write(piece)
+            self.assertLessEqual(len(stream._pending), stream.MAX_PENDING)
+        stream.drain()
+        return sink.getvalue()
+
+    def assert_same_at_every_split(self, target: str, count: int) -> None:
+        hold = self.Small.MAX_PENDING // 2
+        for held in range(hold - len(target) - 24, hold + 4):
+            # The first bound falls ``hold`` characters before the end of the
+            # first write, so inside, before or behind ``target``.
+            line = "x" * self.Small.MAX_PENDING + " " + target + "y" * held
+            whole = SP.redact_lines(line + " end\n")
+            self.assertEqual(whole.count(M), count)
+            self.assertEqual(self.shown(line, " end\n"), whole, held)
+            self.assertEqual(self.shown(line + " end\n"), whole, held)
+
+    def test_every_split_shows_what_the_whole_line_shows(self):
+        for slash in self.SLASHES:
+            for name, tail in {
+                "uppercase": SECRET + " ", "lowercase": LOWER + " ",
+                "cut": LOWER[:22] + "... ", "cut_uppercase": SECRET[:22] + "[truncated] ",
+            }.items():
+                with self.subTest(slash=slash, token=name):
+                    self.assert_same_at_every_split(slash + tail, 1)
+
+    def test_a_longer_word_is_kept_at_every_split(self):
+        # Never a cut path: the whole line shows what follows the characters.
+        self.assert_same_at_every_split("/" + PREFIX + TOKEN + "Longer ", 0)
+
+    def test_a_line_written_one_character_at_a_time(self):
+        for tail in (SECRET + " ", LOWER + " ", LOWER[:22] + "... "):
+            for before in range(0, 40, 3):
+                line = "x" * (self.Small.MAX_PENDING + before) + " /" + tail + "y" * 700 + "\n"
+                self.assertEqual(self.shown(*line), SP.redact_lines(line))
+
+    def test_paths_that_touch_do_not_empty_the_held_text(self):
+        # Every bound falls inside a path, and the last one is not whole yet.
+        chain = "/" + SECRET + "/" + LOWER
+        line = chain * (3 * self.Small.MAX_PENDING // len(chain)) + "\n"
+        for size in (1, 7, 611, len(line)):
+            pieces = [line[at:at + size] for at in range(0, len(line), size)]
+            self.assertEqual(self.shown(*pieces), SP.redact_lines(line), size)
+
+    def test_a_path_longer_than_the_bound_is_masked(self):
+        class Tiny(SP.RedactingStream):
+            MAX_PENDING = 24
+
+        for text, expected in ((PATH + " y", f"/{M} y"), ("/" + LOWER + "/mcp", f"/{M}/mcp")):
+            sink = io.StringIO()
+            stream = Tiny(sink)
+            stream.write(text)
+            self.assertLess(len(stream._pending), 12)
+            stream.write(" end\n")
+            self.assertEqual(sink.getvalue(), expected + " end\n")
+
+    def test_the_bound_moves_out_of_overlapping_matches(self):
+        for split, regions, place in (
+            (35, [(10, 30), (20, 40)], 10), (25, [(20, 40), (10, 30)], 10), (5, [(10, 30)], 5),
+            (30, [(10, 30)], 30), (10, [(10, 30)], 10), (5, [(0, 10), (5, 15), (12, 20)], 20),
+            (5, [(12, 20), (0, 40)], 40), (7, [], 7),
+            (5, [(0, 6), (6, 12)], 6),
+        ):
+            with self.subTest(split=split, regions=regions):
+                self.assertEqual(SP._clear(split, regions), place)
+
+
+class JournalTextTests(hamcp288.IncidentLogTests):
+    """An app log entry read back through ``get_incident_logs``."""
+
+    async def entry(self, text: str) -> tuple[list[str], str]:
+        journal_reader, _planned = self.recording({b"after reboot": ("saw " + text).encode()})
+        page = await self.read(self.service(journal_reader), sources=[self.OTHER])
+        shown = dump_json(page)
+        self.assertIn("Error: Connection refused", shown)
+        return [entry["message"] for entry in page["entries"]], shown
+
+    async def test_log_text_is_masked_in_the_final_reply(self):
+        # The journal's own screen already withholds an entry with a whole
+        # token of mixed case; it does not know a lowercase or a cut one.
+        for text in (PATH, URL, quote(URL, safe="")):
+            messages, shown = await self.entry(text)
+            self.assertIn("[withheld:credential_text]", messages)
+            self.assertNotIn(TOKEN, shown)
+        for text in ("/" + LOWER, "/" + SECRET[:-6]):
+            with self.subTest(length=len(text)):
+                messages, shown = await self.entry(text)
+                # HAMCP-779: masked in the entry already, not only on the way out.
+                self.assertIn("saw /" + M, messages)
+                self.assertNotIn(text, shown)
+                self.assertIn('"saw /' + M + '"', shown)
+        messages, shown = await self.entry("/" + NAMES[0])
+        self.assertIn('"saw /' + NAMES[0] + '"', shown)
+
+
+# Only its own test runs from this module, not the ones it inherits.
+for _name in dir(hamcp288.IncidentLogTests):
+    if _name.startswith("test_") and _name not in vars(JournalTextTests):
+        setattr(JournalTextTests, _name, None)
+
+
+class AutomationConfigTests(unittest.IsolatedAsyncioTestCase):
+    BODY = {"id": "gateway_fixture", "alias": "Gateway Fixture", "mode": "single",
+            "triggers": [], "conditions": [], "actions": []}
+
+    async def test_a_body_with_the_shape_has_no_hash(self):
+        for name, body in {
+            "value": dict(self.BODY, description="calls " + URL),
+            "nested": dict(self.BODY, actions=[{"action": "rest_command.synthetic", "data": {"path": PATH}}]),
+            "key": dict(self.BODY, variables={PATH: 1}),
+        }.items():
+            with self.subTest(body=name):
+                self.assertEqual(compatibility._automation_config_hash(body, "stored"), (None, "redacted"))
+        named = dict(self.BODY, description="calls /" + NAMES[0])
+        self.assertIsNotNone(compatibility._automation_config_hash(named, "stored")[0])
+
+
+class PlanBase(ConfigurationPlanTestCase):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.runtime = self.make_runtime(self.service)
+        await self.runtime.recover_once("startup")
+
+    def make_runtime(self, service):
+        runtime = f3_support.F3RuntimeIntegration(
+            service=service, storage_root=str(self.root / "plans"),
+            configuration_gateway=f3_support._ExactFakeConfigurationGateway(self.gateway),
+            backup_gateway=None, lifecycle_gateway=None,
+            retention_days=90)
+        service.f3_runtime = runtime
+        return runtime
+
+    @staticmethod
+    def operations(description: str = "calls " + URL):
+        return [{"operation_id": "update_comfort_automation", "resource_type": "automation", "action": "update",
+                 "target_id": "apply_hvac_comfort", "depends_on": [],
+                 "proposed_config": dict(copy.deepcopy(PROPOSED_AUTOMATION), description=description)}]
+
+    async def create(self, description: str = "calls " + URL, title: str = "Synthetic HAMCP-859 plan"):
+        return await self.service.create_configuration_plan(
+            title=title, description="Synthetic stored plan", operations=self.operations(description))
+
+    def writes(self) -> int:
+        return sum(call[0] == "write" for call in self.gateway.calls)
+
+
+class SentBackTests(PlanBase):
+    async def send(self, description: str) -> dict:
+        prior = GOVERNANCE.service
+        GOVERNANCE.service = self.service
+        try:
+            return json.loads(await create_configuration_plan(
+                title="Synthetic", description="Synthetic", operations=self.operations(description)))
+        finally:
+            GOVERNANCE.service = prior
+
+    async def test_a_masked_config_sent_back_is_refused(self):
+        body = dict(AutomationConfigTests.BODY, description="calls " + URL)
+        read, _calls = await native(lambda: compatibility.get_automation_config("gateway_fixture"), core=body)
+        shown = read["data"]["description"] if "data" in read else read["description"]
+        self.assertEqual(shown, "calls http://local-ha-mcp:9583/" + M + "/mcp")
+        reply = await self.send(shown)
+        self.assertEqual(reply["error_code"], ErrorCode.CONFIGURATION_VALIDATION_FAILED.value)
+        self.assertEqual((self.repository.list(), self.writes()), ([], 0))
+        # The same request without the marker is a plan.
+        self.assertNotIn("error_code", {key for key, value in (await self.send("calls nothing")).items() if value})
+        self.assertEqual(len(self.repository.list()), 1)
+
+
+class NewPlanTests(PlanBase):
+    """HAMCP-779: no new plan holds a generated path. One that 2.4.2-beta.25
+    stored lives on: ``test_hamcp779_stored_plans``, find ``generated_path``."""
+
+    async def refused(self, call) -> None:
+        with self.assertRaises(GovernanceError) as refusal:
+            await call
+        self.assertEqual(refusal.exception.code, ErrorCode.CONFIGURATION_VALIDATION_FAILED)
+        self.assertNotIn(TOKEN, str(refusal.exception) + json.dumps(refusal.exception.details))
+        self.assertEqual(self.writes(), 0)
+
+    async def test_a_plan_that_would_write_one(self):
+        for name, call in {
+            "configuration": lambda: self.create(),
+            "title": lambda: self.create("ordinary text", title="Synthetic " + PATH),
+        }.items():
+            with self.subTest(place=name):
+                await self.refused(call())
+        self.assertEqual(self.repository.list(), [])
+
+    async def test_a_plan_over_an_object_that_holds_one(self):
+        # The plan would keep the present text for its undo.
+        self.gateway.configs[("automation", "apply_hvac_comfort")]["description"] = "before " + PATH
+        await self.refused(self.create("ordinary text"))
+        self.assertEqual(self.repository.list(), [])
+
+    async def test_an_ordinary_plan(self):
+        new = await self.create("ordinary text")
+        await self.approve(new)
+        applied = await self.service.apply(new["plan_id"], new["plan_hash"])
+        self.assertEqual(applied["task_state"], "succeeded_verified")
+
+
+class NotificationTests(StoredCase):
+    async def test_a_notification_carries_no_plan_text(self):
+        store = STORES["automation_v1"]["generated_path"]
+        await self.open(store, start=False)
+        created = self.plans["open"]
+        self.assertIn(FINDS["generated_path"], self.plan_file(created["plan_id"]).read_text("utf-8"))
+        rest = beta30.FakeRestClient()
+        notifications = ApprovalNotificationManager(
+            rest, self.service.audit, service="notify.mobile_app_josh_test_phone", timeout_seconds=2,
+            addon_identity_resolver=beta30.NotificationGovernanceTests.addon_identity)
+        self.service.approval_notifications = notifications
+        self.service.approve(created["plan_id"], created["plan_hash"])
+        await notifications.process_next()
+        [(_method, _path, body)] = rest.calls
+        self.assertFalse(holds(json.dumps(body), "generated_path"))
+        self.assertNotIn("HAMCP-191 fixture", json.dumps(body))
+
+
+class CostTests(unittest.TestCase):
+    def timed(self, call) -> float:
+        started = time.perf_counter()
+        call()
+        return time.perf_counter() - started
+
+    def test_hostile_text_costs_one_pass(self):
+        size = 200_000
+        for name, unit in {
+            "backslashes": "\\", "percents": "%", "encoded_percents": "%25", "slashes": "/",
+            "escaped_slashes": "\\/", "prefixes": "/private_", "prefix_pieces": "privat",
+            "long_token": "a", "cut_paths": "/" + SECRET[:-1] + " ", "encoded_p": "%2570",
+            "decoration": "/" + SECRET[:-1] + "." * 20,
+        }.items():
+            text = "/" + PREFIX + (unit * (size // len(unit) + 1))[:size]
+            for call in (SP._shape_spans, SP.redact_tree, SP.redact_lines,
+                         lambda value: SP.mask_bytes(value.encode())):
+                with self.subTest(text=name):
+                    # Seconds would mean quadratic; one pass is milliseconds.
+                    self.assertLess(self.timed(lambda: call(text)), 2.0)
+
+    def test_long_backslash_runs_without_a_path_cost_one_pass(self):
+        # R1-03. The prefix never matches, or only at the end.
+        run = "\\" * 60_000
+        for name, text in {
+            "run": run, "run_then_path": run + PATH, "run_then_prefix": run + "u0070rivate",
+            "runs": ("\\" * 20_000 + "u00") * 3, "run_then_other": run + "u0071",
+        }.items():
+            for call in (SP._may_hold_shape, SP._shape_spans, SP.redact, SP.redact_tree, SP.redact_lines,
+                         lambda value: SP.redact_tree({"a": value, value: 1}),
+                         lambda value: SP.mask_bytes(value.encode())):
+                with self.subTest(text=name):
+                    self.assertLess(self.timed(lambda: call(text)), 1.0)
+
+    def test_a_long_run_before_a_path_hides_nothing(self):
+        run = "\\" * 5_000
+        escaped = "".join(f"u{ord(char):04x}" if at == 0 else f"\\u{ord(char):04x}"
+                          for at, char in enumerate(SECRET))
+        for text in (run + escaped, run + PATH):
+            shown = SP.redact_tree(text)
+            self.assertIn(M, shown)
+            self.assertLess(len(shown), len(run) + len(M) + 2)
+            self.assertNotIn(TOKEN[-6:], shown)
+
+    def test_ordinary_text_is_not_searched(self):
+        with patch.object(SP, "_SHAPE", None):
+            self.assertEqual(SP._shape_spans("ordinary text " * 1000), [])
+
+
+# Building a module's application would configure the process-wide screens.
+def tearDownModule():
+    from ha_mcp_engineering import secret_set
+
+    secret_set.reset()
+
+
+if __name__ == "__main__":
+    unittest.main()

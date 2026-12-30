@@ -43,11 +43,10 @@ from ha_mcp_engineering.errors import (  # noqa: E402
     AuthorizationError, ErrorCode, GovernanceError, HomeAssistantApiError, HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
 )
-from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READ_TOOLS, STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
-from ha_mcp_engineering.providers import upstream_platform_reads as twin  # noqa: E402
 from ha_mcp_engineering.search import configs, engine  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.search import core_reads  # noqa: E402
@@ -476,10 +475,13 @@ class ReplyTests(HealthBase):
                 self.assertEqual(len(reply["invalid_fields"]), 1)
 
 class TwinParityTests(HealthBase):
-    """With no value left pending, the native ``platform`` is the twin's."""
+    """With no value left pending, the native ``platform`` is the twin's.
 
-    def twin(self, event):
-        return twin._project_platform(twin._Projection(), copy.deepcopy(event), True)
+    The twin's answers were recorded from the shipped code before 2.21.0
+    removed it (see the fixture's ``provenance``).
+    """
+
+    TWIN = json.loads((ROOT / "tests/fixtures/hamcp591/system_health_twin.json").read_text(encoding="utf-8"))
 
     def resolved(self, event):
         for domain, key in (("hassio", "supervisor_api"), ("hassio", "version_api"),
@@ -493,8 +495,8 @@ class TwinParityTests(HealthBase):
 
     def test_the_kept_keys_and_cap_are_the_twins(self):
         self.assertEqual({domain: tuple(keys) for domain, keys in core.SYSTEM_HEALTH_KEYS.items()},
-                         {domain: tuple(keys) for domain, keys in twin._PLATFORM_KEYS.items()})
-        self.assertEqual(contracts.MAX_OTHER_DOMAINS, twin.CAPS["other_domains"])
+                         {domain: tuple(keys) for domain, keys in self.TWIN["platform_keys"].items()})
+        self.assertEqual(contracts.MAX_OTHER_DOMAINS, self.TWIN["other_domains_cap"])
 
     async def test_parity(self):
         typed = self.resolved(initial())
@@ -511,10 +513,10 @@ class TwinParityTests(HealthBase):
             with self.subTest(label):
                 self.values[COMMAND] = stream(event, [])
                 reply = await self.read()
-                self.assertEqual(reply["platform"], self.twin(event))
+                self.assertEqual(reply["platform"], self.TWIN["platform"][label])
 
     def test_every_twin_platform_key_is_returned(self):
-        expected = {*twin._PLATFORM_KEYS, "other_domains", "other_domains_total_count", "other_domains_truncated"}
+        expected = {*self.TWIN["platform_keys"], "other_domains", "other_domains_total_count", "other_domains_truncated"}
         self.assertEqual(set(EXPECTED_PLATFORM), expected)
 
 
@@ -712,7 +714,7 @@ class RegistrationTests(unittest.TestCase):
                                 if capability != routing.ProviderCapability.CONFIGURATION_DEFINITIONS)
         weakened = {
             "other_capability": {"capability": other_capability},
-            "delegated_route": {"route": routing.CapabilityRoute.STANDARD_MCP_PREFERRED},
+            "unavailable_route": {"route": routing.CapabilityRoute.UNAVAILABLE},
             "other_provider": {"preferred_provider": "ha_mcp"},
             "fallback_provider": {"fallback_providers": ("ha_mcp",)},
             "direct_fallback": {"explicit_direct_fallback_allowed": True},
@@ -722,11 +724,12 @@ class RegistrationTests(unittest.TestCase):
             with self.subTest(change=label), patch.object(routing, "routing_for_tool", return_value=decision):
                 self.assertFalse(routing.native_list_policy_allows_read(HEALTH.name))
 
-    def test_the_delegated_twin_stays(self):
-        # B8: ha_get_system_health stays routed.
-        self.assertEqual(twin.HEALTH, "ha_get_system_health")
-        self.assertTrue(any(row["tool"] == "ha_get_system_health" for row in capabilities.CAPABILITY_PROVIDER_MATRIX))
-        self.assertIn("ha_get_system_health", twin.PUBLIC_SCHEMAS)
+    def test_the_delegated_twin_is_retired(self):
+        # HAMCP-897: get_system_health is the one read of the system health.
+        rows = [row["tool"] for row in capabilities.CAPABILITY_PROVIDER_MATRIX]
+        self.assertNotIn("ha_get_system_health", rows)
+        self.assertIn(HEALTH.name, rows)
+        self.assertIn("ha_get_system_health", RETIRED_DELEGATED_READ_TOOLS)
 
 
 class CoreRowTests(unittest.TestCase):

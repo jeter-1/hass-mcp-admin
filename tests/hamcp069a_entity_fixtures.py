@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.clients.rest import ExpectedHttpStatus  # noqa: E402
+from ha_mcp_engineering.dependency.models import TargetReferences  # noqa: E402
 from ha_mcp_engineering.errors import (  # noqa: E402
     AuthorizationError,
     HomeAssistantApiError,
@@ -161,7 +162,11 @@ class SyntheticRegistryRest:
 
 
 def dependency_snapshot(*, profiles: tuple = (), obligations: tuple = ()) -> Any:
-    """A synthetic dependency snapshot with the attributes disclosure reads."""
+    """A synthetic dependency snapshot with the attributes disclosure reads.
+
+    ``target_references`` is read and empty; the disclosure of real target
+    references is tested in ``test_hamcp910_unreadable_membership_targets``.
+    """
 
     return SimpleNamespace(
         obligations=tuple(obligations),
@@ -169,6 +174,7 @@ def dependency_snapshot(*, profiles: tuple = (), obligations: tuple = ()) -> Any
         coverage=(),
         automation_read_failures=(),
         obligation_overflow_count=0,
+        target_references=TargetReferences(),
     )
 
 
@@ -192,10 +198,6 @@ def action_profile(
         effect_targets=(f"{services[0]}|{selector}|{value}",),
         complete=True,
     )
-
-
-async def _provider_identity() -> dict[str, Any]:
-    return {"slug": "core_ha_mcp", "evidence_hash": "a" * 64}
 
 
 class EntityMetadataServiceTestCase(unittest.IsolatedAsyncioTestCase):
@@ -242,7 +244,6 @@ class EntityMetadataServiceTestCase(unittest.IsolatedAsyncioTestCase):
             configuration_gateway=self.resource_gateway,
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime

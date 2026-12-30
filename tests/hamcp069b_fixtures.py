@@ -59,7 +59,6 @@ from tests.hamcp069a_entity_fixtures import (  # noqa: E402
     SyntheticRegistryRest,
     SyntheticRegistryWebSocket,
     UPDATE,
-    _provider_identity,
     registry_entry,
 )
 
@@ -376,7 +375,6 @@ class AvailabilityExposureServiceTestCase(EntityMetadataServiceTestCase):
             configuration_gateway=self.resource_gateway,
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
             core_runtime=self.core,
         )

@@ -147,9 +147,19 @@ key, even between two shared holders, until task-aware recovery releases,
 transfers or holds it. `lease_status` is `active` (expected release at the
 lease expiry), `conflict_hold` (expected release `null`; a governed release is
 required) or `expired_pending_recovery` (expected release `null`,
-`lease_expired_at` gives the expiry, and the recovery sweep reconciles it). A new command
-on a held fan is still refused; it is never queued and never supersedes the
-holder.
+`lease_expired_at` gives the expiry, and the recovery sweep reconciles it).
+
+A change whose stored plan or task cannot be used is set aside at the start
+(HAMCP-777), and its locks still count. Such a change comes first in
+`blocking_tasks`, with `state` `set_aside`, `lease_status`
+`reserved_by_set_aside_change` and expected release `null`. Its `release` is
+`ends_24_hours_after_the_send` or `restore_the_whole_addon_backup`; the server
+health names the damaged record and the backup rule. The list has at most four
+entries. The same holds for power, helper-value and device-configuration
+commands.
+
+A new command on a held fan is still refused; it is never queued and never
+supersedes the holder.
 
 Governed hold release (HAMCP-192). A manual-review hold is never released
 automatically. It can be released at the add-on's Ingress page

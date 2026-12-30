@@ -12,25 +12,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
-from ha_mcp_engineering import compatibility_family, inbound_topology_observer  # noqa: E402
-from ha_mcp_engineering import upstream_tool_policy  # noqa: E402
+from ha_mcp_engineering import inbound_topology_observer  # noqa: E402
 from ha_mcp_engineering.audit_baseline import capture_contracts, validation  # noqa: E402
 from ha_mcp_engineering.clients import logbook  # noqa: E402
 from ha_mcp_engineering.dashboard_analysis import contracts as dashboard_contracts  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.source import AiohttpCoreSnapshotSource  # noqa: E402
-from ha_mcp_engineering.ha_mcp_readmission import registry  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as gateway  # noqa: E402
-from ha_mcp_engineering.providers import upstream_yaml_reader  # noqa: E402
-from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
-    OperationalLifecycleProviderError,
-    ReviewedOperationalLifecycleProvider,
-)
+from ha_mcp_engineering.signed_registry import journal as registry  # noqa: E402
 from ha_mcp_engineering.providers.supervisor_self import (  # noqa: E402
     SelfAddonIdentityError,
     SupervisorSelfAddonIdentityResolver,
@@ -96,11 +88,6 @@ class PureDecoderTests(unittest.TestCase):
                 capture_contracts.CaptureError,
                 lambda exc: self.assertEqual(exc.details["reason"], "malformed_response"),
             ),
-            "upstream_yaml_reader._strict_json": (
-                upstream_yaml_reader._strict_json,
-                ValueError,
-                lambda exc: self.assertEqual(exc.args, ("non_finite_number",)),
-            ),
             "clients.logbook._decode": (
                 lambda text: logbook._decode("[%s]" % text),
                 Exception,
@@ -123,60 +110,18 @@ class PureDecoderTests(unittest.TestCase):
             with self.subTest(number=number):
                 self.assertEqual(failure('[{"x":%s}]' % number), literal)
 
-    def test_policy_file_decoders_refuse_overflow(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "document.json"
-            for number in OVERFLOWS:
-                path.write_text(document(number), encoding="utf-8")
-                with self.subTest(decoder="compatibility_family", number=number):
-                    with self.assertRaises(compatibility_family.CompatibilityFamilyError) as raised:
-                        compatibility_family.load_strict_json(path, error="synthetic_error")
-                    self.assertEqual(raised.exception.args, ("nonfinite_json_value",))
-                with self.subTest(decoder="upstream_tool_policy", number=number):
-                    with self.assertRaises(upstream_tool_policy.UpstreamToolPolicyError) as raised:
-                        upstream_tool_policy._load_strict_json(path, error="synthetic_error")
-                    self.assertEqual(raised.exception.args, ("synthetic_error",))
-                    self.assertIsInstance(raised.exception.__cause__, upstream_tool_policy.UpstreamToolPolicyError)
-                    self.assertEqual(raised.exception.__cause__.args, ("policy_nonfinite_json_constant",))
-
-    def test_reviewed_upstream_error_payload_refuses_overflow_text(self):
-        for number in OVERFLOWS:
-            with self.subTest(number=number):
-                self.assertIsNone(
-                    gateway._reviewed_upstream_error_payload(
-                        {"content": [{"type": "text", "text": document(number)}]}
-                    )
-                )
-
     def test_finite_floats_still_decode(self):
         text = '{"success":true,"nested":{"value":1.5e300,"small":-2.5e-300,"plain":0.25}}'
         expected = json.loads(text)
-        self.assertEqual(upstream_yaml_reader._strict_json(text), expected)
         self.assertEqual(validation._strict_loads(text.encode()), expected)
         self.assertEqual(signed_models._strict_json_loads(text.encode()), expected)
         self.assertEqual(registry._strict_json_document(text.encode(), "synthetic_reason"), expected)
         self.assertEqual(capture_contracts.parse(text.encode()), expected)
         self.assertEqual(dashboard_contracts.parse(text.encode()), expected)
         self.assertEqual(logbook._decode("[%s]" % text), [expected])
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "document.json"
-            path.write_text(text, encoding="utf-8")
-            self.assertEqual(compatibility_family.load_strict_json(path, error="synthetic_error"), expected)
-            self.assertEqual(upstream_tool_policy._load_strict_json(path, error="synthetic_error"), expected)
 
 
 class ProviderDecoderTests(unittest.IsolatedAsyncioTestCase):
-    def mcp_result(self, number):
-        return {"content": [{"type": "text", "text": document(number)}], "isError": False}
-
-    async def test_lifecycle_provider_refuses_overflow_as_invalid_response(self):
-        provider = ReviewedOperationalLifecycleProvider()
-        for number in OVERFLOWS:
-            with self.subTest(number=number):
-                with self.assertRaises(OperationalLifecycleProviderError) as raised:
-                    provider._decode(self.mcp_result(number), dispatched=True)
-                self.assertEqual(raised.exception.category, "invalid_response")
-                self.assertTrue(raised.exception.dispatched)
 
     async def test_supervisor_self_info_refuses_overflow_as_malformed(self):
         for number in OVERFLOWS:

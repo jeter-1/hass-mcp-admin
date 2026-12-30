@@ -104,6 +104,21 @@ class _House:
                     self.assertIn(found["status"], {"drained", "pending"})
                 self.assertEqual(expected, found)
 
+    async def test_the_operational_section_alone_is_whole_and_inside_the_limit(self):
+        # HAMCP-893: the read that a cut full answer names.
+        name = "operational_administration"
+        raw = await compatibility.get_server_health(check_ha=False, detail=name)
+        answer = json.loads(raw)
+        self.assertTrue(answer["success"], answer)
+        self.assertNotIn("response_completeness", answer)
+        self.assertLess(len(raw), RESPONSE_LIMIT)
+        full = (await self.full())["governance"][name]
+        self.assertEqual(set(full), set(answer["data"]["governance"][name]))
+        self.assertEqual(
+            set(full["operations"]),
+            set(answer["data"]["governance"][name]["operations"]),
+        )
+
 
 class SmallHouseTests(_House, unittest.IsolatedAsyncioTestCase):
     composition = load_fixture.CI_HOUSE
@@ -121,9 +136,8 @@ def tearDownModule():
     # HAMCP-288 and HAMCP-726: create_application installs the process-wide
     # secret-path redaction and known-secret set; reset both, so this module's
     # synthetic values do not reach another module in the same test process.
-    from ha_mcp_engineering import secret_paths, secret_set
+    from ha_mcp_engineering import secret_set
 
-    secret_paths.reset()
     secret_set.reset()
 
 

@@ -502,13 +502,10 @@ async def _run_disposable(lane, configured, *, expected_image, core_version, sta
                 entity_availability_exposure_gateway=resource_gateway.availability_exposure,
                 label_registry_gateway=resource_gateway.label_registry)
 
-            async def provider_identity():
-                return {"slug": "seq13_disposable_lane",
-                        "evidence_hash": hashlib.sha256(b"Seq-13 synthetic provider lock").hexdigest()}
             composed.f3_runtime = F3RuntimeIntegration(
                 service=composed, storage_root=str(root / ("plans-" + str(len(runtimes)))),
                 configuration_gateway=resource_gateway, backup_gateway=None, lifecycle_gateway=None,
-                provider_identity_reader=provider_identity, retention_days=90, core_runtime=runtime)
+                retention_days=90, core_runtime=runtime)
             return composed
 
         async def plan(runtime, arguments, target_service=None):

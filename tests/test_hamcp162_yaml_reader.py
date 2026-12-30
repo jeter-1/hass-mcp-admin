@@ -2,54 +2,33 @@
 
 Design ``docs/HAMCP_162_YAML_READER_DESIGN.md`` §8.1 groups 1-9 and 14, the
 438 assertions of the revision-4 delta probe set, and the D1 capture evidence
-(``docs/evidence/hamcp162``) replayed at ha-mcp 8.4.3 and 8.5.0.
+(``docs/evidence/hamcp162``) from ha-mcp 8.4.3 and 8.5.0.
 
-Synthetic peers only: an in-memory transport, or the real pinned MCP
-ClientSession over in-memory streams. No live Home Assistant, no deployed
-endpoint, no real credential. Secret and redaction assertions run on the
-final wrapper output (tool result, error, warnings, limitations and the
-audit record), never only on the shared sanitizer.
+Synthetic data only: no live Home Assistant, no deployed endpoint, no real
+credential. Secret and redaction assertions run on the final projected output,
+never only on the shared sanitizer.
 """
 import __future__
-import asyncio
 import base64
-from contextlib import asynccontextmanager, contextmanager
-from copy import deepcopy
-from dataclasses import replace
+from contextlib import contextmanager
 import inspect
 import json
 from pathlib import Path
 import sys
-import tempfile
 import textwrap
 from typing import Any
 import unicodedata
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, quote, unquote
-import uuid
 
-import anyio
-from mcp import types
-from mcp.server.fastmcp import FastMCP
-from mcp.shared.message import SessionMessage
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
 from ha_mcp_engineering import sanitization  # noqa: E402
-from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
-from ha_mcp_engineering.capabilities import (  # noqa: E402
-    replace_dynamic_upstream_capabilities,
-)
-from ha_mcp_engineering.clients import upstream_read  # noqa: E402
-from ha_mcp_engineering.providers import upstream_yaml_reader as y  # noqa: E402
+from ha_mcp_engineering.search import config_files  # noqa: E402
 from ha_mcp_engineering.search import yaml_redaction as ry  # noqa: E402
-from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
-    ALIAS_PREFIX,
-    UpstreamReadGateway,
-)
-from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.sanitization import (  # noqa: E402
     EngineeringMarker,
     MARKER_COLLISION,
@@ -57,44 +36,15 @@ from ha_mcp_engineering.sanitization import (  # noqa: E402
     ReferenceMarkerRegistry,
     sanitize_untrusted_data,
 )
-from test_hamcp129_platform_reads import call, ok, refused  # noqa: E402
-from test_hamcp129_platform_reads import Transport  # noqa: E402
-from test_ha_mcp_production_readmission import _settings  # noqa: E402
 import hamcp162_synthetic as syn  # noqa: E402
-from support import ha_mcp_920_receipts as receipts  # noqa: E402  (HAMCP-437)
-from test_readonly_upstream_gateway import SECRET as ACCESS_SECRET  # noqa: E402
-from test_readonly_upstream_gateway import settings as access_settings  # noqa: E402
+from support import native_yaml  # noqa: E402
 
 EVIDENCE = ROOT / "docs/evidence/hamcp162"
-VERSIONS = ("9.2.0",)
-# HAMCP-437: 9.x admits only the strict /catalog/full endpoint form; the
-# synthetic peer replaces the client, so the URL is never resolved.
-STRICT_URL = "http://synthetic.invalid/base/catalog/full"
 # HAMCP-437: the D1 corpus was captured from 8.4.3 and 8.5.0 only. The parsed
-# values still drive the version-independent projection (direct
-# project_success, no release entry); the 9.2.0 binding is exercised through
-# the committed HAMCP-371 receipts (RECEIPT_SET) instead.
+# values still drive the version-independent projection, now through the
+# native reader (HAMCP-652: the ha-mcp reader is gone).
 CORPUS_VERSIONS = ("8.4.3", "8.5.0")
-RECEIPT_SET = "B/9.2.0"
-
-
-def receipt_result(call_id, sub="calls"):
-    return receipts.receipt(call_id, RECEIPT_SET, sub)[1]
-
-
-def receipt_wire(call_id, sub="calls"):
-    return receipts.record(call_id, RECEIPT_SET, sub)["wire_arguments"]
-
-
-def sent_arguments(path):
-    """The arguments the 9.2.0 binding sends (include_content per its contract)."""
-
-    return {**y.upstream_arguments(path), "include_content": y.YAML_READ_CONTRACTS["9.2.0"].include_content}
-TOOL = y.TOOL_NAME
-# HAMCP-642: the public name is the native tool (tools/yaml_config.py, audited
-# by its own branch); the delegated reader stays reachable until the gateway
-# retires it under the alias the gateway gives a colliding optional route.
-AUDITED_NAME = ALIAS_PREFIX + TOOL
+TOOL = "ha_config_get_yaml"  # the tool name in the D1 captures
 SYN = "SYNTHETIC_VALUE_162"
 # Fragments: synthetic secrets are assembled at runtime (hamcp162_synthetic).
 SEP = syn.SCHEME_SEPARATOR
@@ -102,9 +52,9 @@ EQ = syn.EQUALS
 JWT_PREFIX = "ey" + "J"
 # Split so the repository credential-pattern scan does not match a synthetic header.
 PEM_KEY_BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
-CRED = y.CREDENTIAL_MARKER
-ENC = y.ENCODING_MARKER
-CONNSTR = y.CONNECTION_STRING_MARKER
+CRED = ry.CREDENTIAL_MARKER
+ENC = ry.ENCODING_MARKER
+CONNSTR = ry.CONNECTION_STRING_MARKER
 D1_SECRET = r"Zq7v\d{4}Xw"
 LABEL = r"^\[REDACTED:[a-z_]+\]$"
 
@@ -132,24 +82,8 @@ def assert_absent(test, text: str, secret: str) -> None:
         test.assertNotIn(form.lower(), text)
 
 
-def payload(parsed, yaml_path, *, found=True, **overrides):
-    value = {
-        "success": True,
-        "yaml_path": yaml_path,
-        "matches": (
-            [{"file": "configuration.yaml", "yaml_path": yaml_path, "parsed": parsed}]
-            if found else []
-        ),
-        "count": 1 if found else 0,
-        "files_searched": 1,
-        "files_unreadable": 0,
-    }
-    value.update(overrides)
-    return value
-
-
 def project(parsed, path="sensor.value", **kwargs):
-    return y.project_success(ok(payload(parsed, path)), path, **kwargs)
+    return native_yaml.project(parsed, path, **kwargs)
 
 
 def out(parsed, path="sensor.value"):
@@ -160,13 +94,6 @@ def pipeline(value, path=("sensor", "value")):
     """The rule model's pipeline(v, path), on the real wrapper projection."""
 
     return out(value, ".".join(path))
-
-
-def catalog(version):
-    # HAMCP-437: the exact filesystem-on capture the 9.2.0 YAML reader binds
-    # (upstream_yaml_reader._CAPTURES); the stock catalog omits the tool.
-    _commit, resource, _digest = y._CAPTURES[version]
-    return json.loads((ROOT / resource).read_text())["tools"]
 
 
 def d1_cases(version):
@@ -182,6 +109,13 @@ def d1_result(version, case_id):
         if case["id"] == case_id:
             return case["response"]["message"]["result"]
     raise KeyError(case_id)
+
+
+def d1_parsed(version, case_id):
+    """The parsed value one captured reply carries."""
+
+    reply = d1_result(version, case_id)
+    return json.loads(reply["content"][0]["text"])["matches"][0]["parsed"]
 
 
 @contextmanager
@@ -233,75 +167,11 @@ def rule_a_mutation(name):
                        "not predicate(scan.text)")
     if name == "emit_canonical":
         return mutated(
-            y._L4, "_string",
+            ry._L4, "_string",
             "    # Visible values are emitted raw, never in canonical form.\n    return value",
             "    return canonical(value)[0]",
         )
     raise KeyError(name)
-
-
-# ---------------------------------------------------------------------------
-# Gateway harnesses.
-
-
-async def yaml_gateway(version="9.2.0", tools=None, *, response_size_limit=None, core_runtime=None):
-    transport = Transport(catalog(version) if tools is None else tools, version)
-    transport.respond = lambda tool, args: ok(payload({"purge_keep_days": 10}, args["yaml_path"]))
-    configured = replace(
-        _settings("synthetic-no-key"), ha_mcp_release_registry_enabled=False,
-        upstream_dashboard_mcp_url="http://synthetic-provider:9583/synthetic-path-credential/mcp",
-    )
-    if response_size_limit is not None:
-        configured = replace(configured, response_size_limit=response_size_limit)
-    gateway = UpstreamReadGateway()
-    kwargs = {"core_runtime": core_runtime} if core_runtime is not None else {}
-    gateway.configure(configured, transport=transport, **kwargs)
-    await gateway.initialize(FastMCP(f"synthetic-hamcp162-{version}"))
-    return gateway, transport
-
-
-class YamlPeer:
-    """Synthetic ha-mcp peer over the real ClientSession framing."""
-
-    def __init__(self, tools, version):
-        self.tools, self.version = tools, version
-        self.calls = []
-        self.reply = None
-
-    async def serve(self, incoming, outgoing):
-        async with incoming, outgoing:
-            async for message in incoming:
-                request = message.message.root
-                if not isinstance(request, types.JSONRPCRequest):
-                    continue
-                if request.method == "initialize":
-                    result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
-                              "serverInfo": {"name": "ha-mcp", "version": self.version}}
-                elif request.method == "tools/list":
-                    result = {"tools": self.tools}
-                elif request.method == "tools/call":
-                    name, args = request.params["name"], request.params["arguments"]
-                    self.calls.append((name, deepcopy(args)))
-                    if name != TOOL:
-                        raise AssertionError("Unexpected synthetic dispatch")
-                    result = deepcopy(self.reply(args))
-                else:
-                    raise AssertionError("Unexpected MCP method")
-                await outgoing.send(SessionMessage(types.JSONRPCMessage(
-                    types.JSONRPCResponse(jsonrpc="2.0", id=request.id, result=result))))
-
-    @asynccontextmanager
-    async def connect(self, url, **kwargs):
-        assert url == STRICT_URL
-        session = "synthetic-session-" + uuid.uuid4().hex
-        send_to_client, read = anyio.create_memory_object_stream(10)
-        write, read_from_client = anyio.create_memory_object_stream(10)
-        async with anyio.create_task_group() as group:
-            group.start_soon(self.serve, read_from_client, send_to_client)
-            try:
-                yield read, write, lambda: session
-            finally:
-                group.cancel_scope.cancel()
 
 
 # ---------------------------------------------------------------------------
@@ -436,9 +306,9 @@ class ProbePortTests(unittest.TestCase):
             with rule_a_mutation(name):
                 failed = sum(pipeline(value) != expected for value, expected in controls)
             self.check("mutation caught " + name, failed > 0)
-        plain = y.canonical("%41+%42")[0]
+        plain = ry.canonical("%41+%42")[0]
         with rule_a_mutation("plus"):
-            plus = y.canonical("%41+%42")[0]
+            plus = ry.canonical("%41+%42")[0]
         self.check("plus mutation canonical distinction", plain == "a+b" and plus == "a b")
 
         self.assertEqual(len(self.port), 438)
@@ -554,7 +424,7 @@ class ReferenceMarkerTests(unittest.TestCase):
                 value = out({"password": raw, "broker": raw}, "mqtt")
                 self.assertRegex(value["password"], r"^\[REDACTED:")
                 self.assertNotIsInstance(value["password"], dict)
-                self.assertEqual(value["broker"], y.REFERENCE_MALFORMED_MARKER)
+                self.assertEqual(value["broker"], ry.REFERENCE_MALFORMED_MARKER)
                 self.assertNotIn(jwt_name, json.dumps(value))
 
     def test_sensitive_container_holding_a_reference_is_withheld(self):
@@ -571,7 +441,7 @@ class ReferenceMarkerTests(unittest.TestCase):
         }, "refs")
         value = result.envelope["value"]
         for key in ("a", "b", "c"):
-            self.assertEqual(value[key], y.COLLISION_MARKER)
+            self.assertEqual(value[key], ry.COLLISION_MARKER)
         self.assertRegex(value["password"], r"^\[REDACTED:")
         assert_absent(self, json.dumps(result.envelope), s)
         # A mapping with more keys than a marker is ordinary data.
@@ -675,7 +545,7 @@ class ReferenceMarkerTests(unittest.TestCase):
         # main:refs.quoted); the disclosed residual is a marker, never a value.
         for version in CORPUS_VERSIONS:
             with self.subTest(version=version):
-                envelope = y.project_success(d1_result(version, "main:refs.quoted"), "refs.quoted").envelope
+                envelope = project(d1_parsed(version, "main:refs.quoted"), "refs.quoted").envelope
                 text = json.dumps(envelope["value"])
                 self.assertIn("secret_ref", text)
                 self.assertIsNone(__import__("re").search(D1_SECRET, text))
@@ -869,15 +739,15 @@ class ConnectionTextTests(unittest.TestCase):
         # reject on their own (design §2.2 R11, §8.2), so neither can mask a
         # weakened other.
         newline = "sqlite:///x.db\n"
-        self.assertFalse(y.sqlite_visible(newline, newline, 0))
-        with patch.object(y, "_SQLITE_FORBIDDEN", y.re.compile("(?!)")):
-            self.assertFalse(y.sqlite_visible(newline, newline, 0))
-            self.assertTrue(y.sqlite_visible("sqlite:///x.db", "sqlite:///x.db", 0))
-        widened = y.re.compile(r"sqlite:///[a-z0-9_./\s-]+")
-        with patch.object(y, "_SQLITE", widened):
+        self.assertFalse(ry.sqlite_visible(newline, newline, 0))
+        with patch.object(ry, "_SQLITE_FORBIDDEN", ry.re.compile("(?!)")):
+            self.assertFalse(ry.sqlite_visible(newline, newline, 0))
+            self.assertTrue(ry.sqlite_visible("sqlite:///x.db", "sqlite:///x.db", 0))
+        widened = ry.re.compile(r"sqlite:///[a-z0-9_./\s-]+")
+        with patch.object(ry, "_SQLITE", widened):
             for raw in (newline, "sqlite:///x\r.db", "sqlite:///x .db", "sqlite:///x\x7f.db"):
                 with self.subTest(raw=raw):
-                    self.assertFalse(y.sqlite_visible(raw, raw, 0))
+                    self.assertFalse(ry.sqlite_visible(raw, raw, 0))
 
     def test_lists_under_connection_keys_are_replaced_whole(self):
         # Rule B replaces a list under a connection-shaped key; it never walks
@@ -900,7 +770,7 @@ class ConnectionTextTests(unittest.TestCase):
         self.assertEqual(result.redacted_field_count, 1)
         for value in ({}, {"name": "ha"}, {"o": {"p": 1}}):
             with self.subTest(value=value):
-                walker = y._L4((), ReferenceMarkerRegistry())
+                walker = ry._L4((), ReferenceMarkerRegistry())
                 redacted = walker.redact(value, ["influxdb", "database"], ["influxdb", "database"], 1)
                 self.assertIs(type(redacted), EngineeringMarker)
                 self.assertEqual(redacted.text, CONNSTR)
@@ -914,7 +784,7 @@ class ConnectionTextTests(unittest.TestCase):
             raw = f"note {word} here"
             # The case holds no other trigger: no other word, no C'3 label.
             self.assertEqual([w for w in words if w in raw], [word])
-            self.assertIsNone(y._DELIMITED_TOKEN.search(raw))
+            self.assertIsNone(ry._DELIMITED_TOKEN.search(raw))
             for path in self.PATHS:
                 with self.subTest(word=word, path=path):
                     self.assertEqual(self.at(raw, path), CONNSTR)
@@ -1004,60 +874,6 @@ class OtherSecretTests(unittest.TestCase):
         result = project({"note": "prefix " + s + " suffix"}, "x", known_secrets=(s,))
         self.assertTrue(hidden(result.envelope, s))
 
-# ---------------------------------------------------------------------------
-# Groups 1, 2, 5-9 and 14 through the gateway.
-
-
-class GatewayTests(unittest.IsolatedAsyncioTestCase):
-    async def _read(self, gateway, transport, case_id, path):
-        reply = receipt_result(case_id)
-        transport.respond = lambda tool, args: deepcopy(reply)
-        return await call(gateway, TOOL, {"yaml_path": path})
-
-    def test_validate_arguments_codes_and_order(self):
-        self.assertEqual(y.validate_arguments({"yaml_path": "recorder"}), "recorder")
-        self.assertEqual(y.validate_arguments({"yaml_path": "a.b", "file": "configuration.yaml"}), "a.b")
-        for arguments, code in (
-            ([], y.ARGUMENTS_INVALID), ({"yaml_path": "x", "z": "1"}, y.ARGUMENTS_INVALID),
-            ({"yaml_path": 1}, y.ARGUMENTS_INVALID), ({"file": "configuration.yaml"}, y.ARGUMENTS_INVALID),
-            ({"yaml_path": "mqtt.password", "file": "secrets.yaml"}, y.FILE_NOT_ALLOWED),
-            ({"yaml_path": "", "file": "secrets.yaml"}, y.FILE_NOT_ALLOWED),
-            ({"yaml_path": "mqtt..password"}, y.PATH_INVALID),
-            ({"yaml_path": "mqtt.password"}, y.PATH_SENSITIVE),
-        ):
-            with self.subTest(arguments=arguments):
-                with self.assertRaises(y.YamlReadRefusal) as caught:
-                    y.validate_arguments(arguments)
-                self.assertEqual(caught.exception.code, code)
-                self.assertIn(code, y.PRE_DISPATCH_CODES)
-        self.assertEqual(y.refusal_audit_details({"yaml_path": "abc", "file": "secrets.yaml", "x": "y"}),
-                         {"file_length": 12, "yaml_path_length": 3})
-        self.assertEqual(y.upstream_arguments("recorder"), {"yaml_path": "recorder", "file": "configuration.yaml",
-                                                            "include_content": False, "include_parsed": True})
-
-    def test_l1_l2_relationship(self):
-        # L1 admits exactly one value and L2 never denies it.
-        self.assertTrue(y.l1_allows("configuration.yaml"))
-        self.assertFalse(y.l2_denies("configuration.yaml"))
-        for value in ("Configuration.yaml", "configuration.yml", None, 1, b"configuration.yaml"):
-            self.assertFalse(y.l1_allows(value))
-        # L2 is an independent floor: with L1 widened to anything, it still
-        # refuses the sensitive surface.
-        for value in ("secrets.yaml", "Secrets.YAML", "PACKAGES/../secrets.yaml", ".storage/core.config",
-                      "packages/x.yaml", "www/data.yaml", "custom_components/x/__init__.py", "home-assistant_v2.db",
-                      "home-assistant.log", "approval_pin.json", "ssl/fullchain.pem", "x/.ha_mcp_tools/auth",
-                      "blueprints/a.yaml", "backups/x.tar", "id_rsa", "token.txt", "my_credentials.yaml",
-                      "core.json", "x.sqlite3", "deps/x", "tts/x.mp3", ".cloud/x", ".git/config"):
-            with self.subTest(value=value):
-                self.assertTrue(y.l2_denies(value))
-        with mutated(y, "l1_allows", 'return type(file_value) is str and file_value == ALLOWED_FILE',
-                     "return True"):
-            for value in ("secrets.yaml", "packages/x.yaml", ".storage/core.config"):
-                with self.assertRaises(y.YamlReadRefusal) as caught:
-                    y.validate_arguments({"yaml_path": "x", "file": value})
-                self.assertEqual(caught.exception.code, y.FILE_NOT_ALLOWED)
-
-
 class CorpusTests(unittest.TestCase):
     """The D1 corpus (409 values) through the projection, per group.
 
@@ -1078,10 +894,9 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual(set(fixtures["corpus_groups"]),
                          self.RAW | self.REDACTED | {"other_secrets", "r9_bounds", "r11_sqlite_variants"})
         for version in CORPUS_VERSIONS:
-            reply = d1_result(version, "main:corpus")
-            parsed = json.loads(reply["content"][0]["text"])["matches"][0]["parsed"]
+            parsed = d1_parsed(version, "main:corpus")
             self.assertEqual(parsed, {key: entry["value"] for key, entry in corpus.items()})
-            value = y.project_success(reply, "corpus").envelope["value"]
+            value = project(parsed, "corpus").envelope["value"]
             for key, entry in corpus.items():
                 raw, group, result = entry["value"], entry["group"], value[key]
                 with self.subTest(version=version, key=key, group=group):
@@ -1108,75 +923,10 @@ class CorpusTests(unittest.TestCase):
 
     def test_key_variants_mapping(self):
         for version in CORPUS_VERSIONS:
-            envelope = y.project_success(d1_result(version, "main:keys"), "keys").envelope
+            envelope = project(d1_parsed(version, "main:keys"), "keys").envelope
             # One key is encoded past the bound: the whole mapping is withheld.
             self.assertEqual(envelope["value"], ENC)
             self.assertIsNone(__import__("re").search(D1_SECRET, json.dumps(envelope)))
-
-
-class D1ReplayTests(unittest.IsolatedAsyncioTestCase):
-    """Every captured ha_config_get_yaml argument set, against the 9.2.0 binding.
-
-    HAMCP-437: the captured arguments (8.4.3 and 8.5.0) are caller inputs, so
-    the pre-dispatch refusals still apply to 9.2.0. The dispatched 8.x replies
-    and the 8.x proxy-log component-call count retired with that capture
-    shape; the 9.2.0 receipts are replayed in GatewayTests.
-    """
-
-
-class SdkSessionTests(unittest.IsolatedAsyncioTestCase):
-    """The real pinned ClientSession against a synthetic ha-mcp peer."""
-
-
-class AuditTests(unittest.IsolatedAsyncioTestCase):
-    """Group 14: audit attribution and fixed reason codes, through routing."""
-
-    async def audited(self, gateway, arguments):
-        tool = gateway._registered_tool_registry.snapshot()[TOOL]
-
-        async def app(scope, receive, send):
-            message = await receive()
-            request = json.loads(message["body"])
-            text = await tool.run(request["params"]["arguments"])
-            body = json.dumps({"jsonrpc": "2.0", "id": request["id"],
-                               "result": {"content": [{"type": "text", "text": text}], "isError": False}}).encode()
-            await send({"type": "http.response.start", "status": 200,
-                        "headers": [(b"content-type", b"application/json")]})
-            await send({"type": "http.response.body", "body": body, "more_body": False})
-
-        replace_dynamic_upstream_capabilities(({
-            "tool": AUDITED_NAME, "upstream_tool": TOOL, "status": "delegated", "category": "upstream_read_gateway",
-            "risk": "read", "operation_class": "automatic_read", "provider": "upstream_read_gateway",
-            "fallback": "none",
-        },), {})
-        try:
-            with tempfile.TemporaryDirectory() as directory:
-                audit_path = Path(directory) / "audit.jsonl"
-                routed = AuthenticatedMcpGateway(app, replace(access_settings(), audit_path=str(audit_path)),
-                                                 AuditLogger(str(audit_path), ACCESS_SECRET))
-                request = {"jsonrpc": "2.0", "id": "yaml-audit", "method": "tools/call",
-                           "params": {"name": AUDITED_NAME, "arguments": arguments}}
-                delivered = False
-
-                async def receive():
-                    nonlocal delivered
-                    if delivered:
-                        return {"type": "http.disconnect"}
-                    delivered = True
-                    return {"type": "http.request", "body": json.dumps(request).encode(), "more_body": False}
-
-                async def send(_message):
-                    return None
-
-                await routed({"type": "http", "method": "POST", "path": f"/{ACCESS_SECRET}/mcp",
-                              "raw_path": f"/{ACCESS_SECRET}/mcp".encode(),
-                              "headers": [(b"host", b"127.0.0.1:8100"), (b"content-type", b"application/json"),
-                                          (b"x-request-id", b"yaml-audit")],
-                              "client": ("127.0.0.1", 1)}, receive, send)
-                serialized = audit_path.read_text(encoding="utf-8")
-        finally:
-            replace_dynamic_upstream_capabilities((), {})
-        return serialized, json.loads(serialized.splitlines()[-1])
 
 # ---------------------------------------------------------------------------
 # HAMCP-162 Part 2 corrections: H1 (every client-visible field passes the
@@ -1213,7 +963,7 @@ def pipeline_spy():
     """Record every shared-sanitizer output and every seal vocabulary."""
 
     outputs, vocabulary = set(), set()
-    real_sanitize, real_seal = y.sanitize_untrusted_data, y.seal
+    real_sanitize, real_seal = ry.sanitize_untrusted_data, ry.seal
 
     def sanitize(value, **kwargs):
         result = real_sanitize(value, **kwargs)
@@ -1221,25 +971,15 @@ def pipeline_spy():
         return result
 
     def seal(value, known_secrets, vocabulary_=frozenset()):
-        vocabulary.update(y.ENVELOPE_VOCABULARY | vocabulary_)
+        vocabulary.update(ry.BASE_SEAL_VOCABULARY | vocabulary_)
         return real_seal(value, known_secrets, vocabulary_)
 
-    # HAMCP-642: the value pipeline lives in yaml_redaction; seal stays here.
+    # HAMCP-642: the value pipeline lives in yaml_redaction; the native reader
+    # seals its own envelope.
     with patch.object(ry, "sanitize_untrusted_data", sanitize), patch.object(
-        y, "sanitize_untrusted_data", sanitize
-    ), patch.object(y, "seal", seal):
+        config_files, "seal", seal
+    ):
         yield outputs, vocabulary
-
-
-async def known_gateway(version, **overrides):
-    """The Codex reproduction configuration: a configured known secret."""
-
-    transport = Transport(catalog(version), version)
-    gateway = UpstreamReadGateway()
-    gateway.configure(replace(_settings("synthetic-no-key"), ha_mcp_release_registry_enabled=False,
-                              **overrides), transport=transport)
-    await gateway.initialize(FastMCP(f"synthetic-hamcp162-h1-{version}"))
-    return gateway, transport
 
 
 def h1_channels(known):
@@ -1276,10 +1016,10 @@ def h3_markers(secret: str) -> list[tuple[str, str]]:
     return [
         ("exact", f"[REDACTED:{secret}]"),
         ("no_secret", "[REDACTED:token]"),
-        ("engineering_identical", y.CREDENTIAL_MARKER),
+        ("engineering_identical", ry.CREDENTIAL_MARKER),
         ("collision_identical", MARKER_COLLISION),
         ("truncated", f"[TRUNCATED:{secret}]"),
-        ("depth_identical", y.DEPTH_MARKER),
+        ("depth_identical", ry.DEPTH_MARKER),
         ("embedded", f"see [REDACTED:{secret}] here"),
         ("marker_then_secret", f"[REDACTED:token] {secret}"),
         ("lowercase", f"[redacted:{secret}]"),
@@ -1334,32 +1074,35 @@ class EnvelopeSealTests(unittest.IsolatedAsyncioTestCase):
         # source constant, for each planted channel.
         for case, path, value in h1_channels(KNOWN):
             with self.subTest(case=case), pipeline_spy() as (outputs, vocabulary):
-                result = y.project_success(ok(payload(value, path)), path, known_secrets=(KNOWN,))
+                result = project(value, path, known_secrets=(KNOWN,))
                 assert_absent(self, json.dumps(result.envelope), KNOWN)
                 for text in strings(result.envelope):
                     self.assertIn(text, outputs | vocabulary | MARKER_KEYS)
-        self.assertEqual(set(result.envelope), {"file", "yaml_path", "source", "found", "value",
-                                                "completeness", "limitations", "redaction"})
+        self.assertEqual(set(result.envelope), {
+            "file", "yaml_path", "source", "found", "value", "completeness", "limitations",
+            "redaction", "includes_followed", "files_read", "packages_merged", "not_read"})
 
     def test_path_projection(self):
         ks = (KNOWN,)
-        self.assertEqual(y.project_path(["sensor", "value"], ks), "sensor.value")
-        self.assertEqual(y.project_path(["mqtt", "broker", "port"], ks), "mqtt.broker.port")
+        self.assertEqual(ry.project_path(["sensor", "value"], ks), "sensor.value")
+        self.assertEqual(ry.project_path(["mqtt", "broker", "port"], ks), "mqtt.broker.port")
         # Connection-key names (rule B) stay visible, as in the value tree.
-        self.assertEqual(y.project_path(["recorder", "db_url"], ks), "recorder.db_url")
+        self.assertEqual(ry.project_path(["recorder", "db_url"], ks), "recorder.db_url")
         for unsafe in (KNOWN, "x" + KNOWN, quote(KNOWN), "password", "api_key", "client_secret",
                        "a b", "x" * 65, "", "%2570assword"):
             with self.subTest(unsafe=unsafe):
-                self.assertEqual(y.project_path(["a", unsafe, "b"], ks), "a.*")
-        self.assertEqual(y.project_path([f"s{i}" for i in range(20)], ks),
+                self.assertEqual(ry.project_path(["a", unsafe, "b"], ks), "a.*")
+        self.assertEqual(ry.project_path([f"s{i}" for i in range(20)], ks),
                          ".".join([f"s{i}" for i in range(16)] + ["*"]))
         # The final seal keeps an Engineering constant even when a configured
         # secret is a substring of it, and redacts everything else.
-        sealed, count, _ = y.seal({"source": "disk", "metadata": {"x": "disk"}}, ("isk",))
-        self.assertEqual(sealed["source"], "disk")
-        self.assertEqual(sealed["metadata"]["x"], "disk")
-        sealed, count, _ = y.seal({"source": "risky disk"}, ("isk",))
-        self.assertNotIn("isk", json.dumps(sealed))
+        own = config_files._NATIVE_SEAL_VOCABULARY
+        self.assertEqual(config_files.NATIVE_YAML_SOURCE, "mount")
+        sealed, count, _ = ry.seal({"source": "mount", "metadata": {"x": "mount"}}, ("oun",), own)
+        self.assertEqual(sealed["source"], "mount")
+        self.assertEqual(sealed["metadata"]["x"], "mount")
+        sealed, count, _ = ry.seal({"source": "bounded mount"}, ("oun",), own)
+        self.assertNotIn("oun", json.dumps(sealed))
         self.assertEqual(count, 1)
 
 
@@ -1375,18 +1118,18 @@ class MarkerProvenanceTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(shape=shape):
                 # A sibling list pads breadth-first order so the cap lands
                 # inside the shaped mapping, dropping exactly its last key.
-                value = {"pad": [0] * (y.MAX_NODES - 3 - kept), "m": shape}
-                kept_tree, omitted = y.truncate_breadth_first(value)
+                value = {"pad": [0] * (ry.MAX_NODES - 3 - kept), "m": shape}
+                kept_tree, omitted = ry.truncate_breadth_first(value)
                 self.assertEqual(omitted, 1)
-                self.assertIn(frozenset(kept_tree["m"]), y._COLLISION_KEY_SETS)
-                result = y.project_success(ok(payload(value, "sensor.value")), "sensor.value")
-                self.assertEqual(result.envelope["value"]["m"], y.COLLISION_MARKER)
+                self.assertIn(frozenset(kept_tree["m"]), ry._COLLISION_KEY_SETS)
+                result = project(value)
+                self.assertEqual(result.envelope["value"]["m"], ry.COLLISION_MARKER)
                 self.assertNotIn("SYNTHETIC_TRN", json.dumps(result.envelope))
                 self.assertTrue(result.partial)
                 # List form, as in the Codex reproduction.
-                listed = [0] * (y.MAX_NODES - 2 - kept) + [shape]
-                result = y.project_success(ok(payload(listed, "sensor.value")), "sensor.value")
-                self.assertEqual(result.envelope["value"][-1], y.COLLISION_MARKER)
+                listed = [0] * (ry.MAX_NODES - 2 - kept) + [shape]
+                result = project(listed)
+                self.assertEqual(result.envelope["value"][-1], ry.COLLISION_MARKER)
                 self.assertNotIn("SYNTHETIC_TRN", json.dumps(result.envelope))
 
     def test_upstream_mapping_shaped_like_a_marker_gets_no_exemption(self):
@@ -1395,14 +1138,14 @@ class MarkerProvenanceTests(unittest.IsolatedAsyncioTestCase):
             for where in ("top", "nested", "list"):
                 value = {"top": shape, "nested": {"a": shape}, "list": [shape]}[where]
                 with self.subTest(shape=shape, where=where):
-                    result = y.project_success(ok(payload(value, "sensor.value")), "sensor.value")
+                    result = project(value)
                     self.assertNotIn("SYNTHETIC_LIT", json.dumps(result.envelope))
-                    self.assertIn(y.COLLISION_MARKER, json.dumps(result.envelope))
+                    self.assertIn(ry.COLLISION_MARKER, json.dumps(result.envelope))
 
     def test_render_trusts_registry_identity_only(self):
-        registry, account = ReferenceMarkerRegistry(), y._Accounting()
+        registry, account = ReferenceMarkerRegistry(), ry._Accounting()
         minted = registry.mint(kind="secret", name="broker_pw")
-        self.assertEqual(y.render_markers({"a": minted}, registry, account),
+        self.assertEqual(ry.render_markers({"a": minted}, registry, account),
                          {"a": {"secret_ref": "broker_pw"}})
         self.assertEqual(account.redacted, 0)
         twin = ReferenceMarker(kind="secret", name="broker_pw", default_redacted=False)
@@ -1410,9 +1153,9 @@ class MarkerProvenanceTests(unittest.IsolatedAsyncioTestCase):
         for stranger in (twin, foreign, {"secret_ref": "broker_pw"}, {"env_var_ref": "N"},
                          {"env_var_ref": "N", "default_redacted": True}):
             with self.subTest(stranger=repr(stranger)):
-                account = y._Accounting()
-                self.assertEqual(y.render_markers({"a": [stranger]}, registry, account),
-                                 {"a": [y.COLLISION_MARKER]})
+                account = ry._Accounting()
+                self.assertEqual(ry.render_markers({"a": [stranger]}, registry, account),
+                                 {"a": [ry.COLLISION_MARKER]})
                 self.assertEqual(account.categories, {"reference_marker_collision"})
 
 
@@ -1469,7 +1212,7 @@ class RedactionMarkerIdentityTests(unittest.IsolatedAsyncioTestCase):
                                  ("nested_key", {"o": {marker: 1}})):
                 with self.subTest(marker=name, where=where):
                     registry = ReferenceMarkerRegistry()
-                    walker = y._L4((ACCESS_KNOWN,), registry)
+                    walker = ry._L4((ACCESS_KNOWN,), registry)
                     redacted = walker.redact(value, ["sensor", "value"], ["sensor", "value"], 1)
                     emitted = redacted["o"] if where == "nested_key" else redacted
                     self.assertIs(type(emitted), EngineeringMarker)
@@ -1542,14 +1285,14 @@ class RedactionMarkerIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sanitize_untrusted_data(f"[REDACTED:token] {KNOWN}", known_secrets=(KNOWN,)).value,
                          MARKER_COLLISION)
         self.assertEqual(
-            sanitize_untrusted_data(EngineeringMarker(y.CREDENTIAL_MARKER)).value, MARKER_COLLISION)
+            sanitize_untrusted_data(EngineeringMarker(ry.CREDENTIAL_MARKER)).value, MARKER_COLLISION)
         with self.assertRaises(TypeError):
             sanitize_untrusted_data("x", identity_markers_only=1)
 
     def test_upstream_string_identical_to_an_engineering_marker_is_not_trusted(self):
-        constants = (y.CREDENTIAL_MARKER, y.ENCODING_MARKER, y.CONNECTION_STRING_MARKER,
-                     "mqtt" + y.CONNECTION_URI_SUFFIX, y.REFERENCE_MALFORMED_MARKER, y.COLLISION_MARKER,
-                     y.INCLUDE_MALFORMED_MARKER, y.DEPTH_MARKER, MARKER_COLLISION,
+        constants = (ry.CREDENTIAL_MARKER, ry.ENCODING_MARKER, ry.CONNECTION_STRING_MARKER,
+                     "mqtt" + ry.CONNECTION_URI_SUFFIX, ry.REFERENCE_MALFORMED_MARKER, ry.COLLISION_MARKER,
+                     ry.INCLUDE_MALFORMED_MARKER, ry.DEPTH_MARKER, MARKER_COLLISION,
                      sanitization.SANITIZATION_FAILURE_MARKER, "[REDACTED:token]")
         for constant in constants:
             with self.subTest(constant=constant):
@@ -1562,28 +1305,28 @@ class RedactionMarkerIdentityTests(unittest.IsolatedAsyncioTestCase):
 
     def test_l5_and_render_trust_registry_identity_only(self):
         registry = ReferenceMarkerRegistry()
-        minted = registry.mint_marker(y.CREDENTIAL_MARKER)
+        minted = registry.mint_marker(ry.CREDENTIAL_MARKER)
         kept = sanitize_untrusted_data({"a": [minted]}, preserve_reference_markers=registry,
                                        identity_markers_only=True)
         self.assertIs(kept.value["a"][0], minted)
-        account = y._Accounting()
-        self.assertEqual(y.render_markers(kept.value, registry, account), {"a": [y.CREDENTIAL_MARKER]})
+        account = ry._Accounting()
+        self.assertEqual(ry.render_markers(kept.value, registry, account), {"a": [ry.CREDENTIAL_MARKER]})
         self.assertEqual(account.redacted, 0)
 
         class Sub(EngineeringMarker):
             pass
 
-        strangers = (EngineeringMarker(y.CREDENTIAL_MARKER),
-                     ReferenceMarkerRegistry().mint_marker(y.CREDENTIAL_MARKER),
-                     Sub(y.CREDENTIAL_MARKER), y.CREDENTIAL_MARKER)
+        strangers = (EngineeringMarker(ry.CREDENTIAL_MARKER),
+                     ReferenceMarkerRegistry().mint_marker(ry.CREDENTIAL_MARKER),
+                     Sub(ry.CREDENTIAL_MARKER), ry.CREDENTIAL_MARKER)
         for stranger in strangers:
             with self.subTest(stranger=repr(stranger)):
                 result = sanitize_untrusted_data({"a": [stranger]}, preserve_reference_markers=registry,
                                                  identity_markers_only=True)
                 self.assertEqual(result.value, {"a": [MARKER_COLLISION]})
-                account = y._Accounting()
+                account = ry._Accounting()
                 if type(stranger) is not str:
-                    self.assertEqual(y.render_markers({"a": [stranger]}, registry, account),
+                    self.assertEqual(ry.render_markers({"a": [stranger]}, registry, account),
                                      {"a": [MARKER_COLLISION]})
                     self.assertEqual(account.categories, {"redaction_marker_collision"})
         # A minted marker whose text is not a marker grammar is withheld.
@@ -1591,17 +1334,17 @@ class RedactionMarkerIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(forged.valid())
         self.assertEqual(sanitize_untrusted_data([forged], preserve_reference_markers=registry,
                                                  identity_markers_only=True).value, [MARKER_COLLISION])
-        self.assertEqual(y.render_markers([forged], registry, y._Accounting()), [MARKER_COLLISION])
+        self.assertEqual(ry.render_markers([forged], registry, ry._Accounting()), [MARKER_COLLISION])
 
     def test_seal_neutralizes_marker_shaped_metadata(self):
         marker = f"[REDACTED:{ACCESS_KNOWN}]"
         for name, text in h3_markers(ACCESS_KNOWN):
             with self.subTest(marker=name):
-                sealed, count, categories = y.seal(
+                sealed, count, categories = ry.seal(
                     {"metadata": {"upstream_version": text, text: 1}}, (ACCESS_KNOWN,))
                 # H4: a marker-shaped key is still credential context for
                 # the scalar under it.
-                child = y.CREDENTIAL_MARKER if y.is_credential_key(y.context_key(text)) else 1
+                child = ry.CREDENTIAL_MARKER if ry.is_credential_key(ry.context_key(text)) else 1
                 self.assertEqual(sealed, {"metadata": {"upstream_version": MARKER_COLLISION,
                                                        MARKER_COLLISION: child}})
                 self.assert_secret_absent(sealed, ACCESS_KNOWN)
@@ -1609,8 +1352,8 @@ class RedactionMarkerIdentityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(count, (0 if text == MARKER_COLLISION else 2) + (child != 1))
                 if count:
                     self.assertIn("redaction_marker_collision", categories)
-        body = {"success": False, "metadata": {"upstream_version": marker}, "data": None}
-        sealed = y.seal_response(body, (ACCESS_KNOWN,))
+        sealed, _count, _categories = ry.seal(
+            {"success": False, "metadata": {"upstream_version": marker}, "data": None}, (ACCESS_KNOWN,))
         self.assertEqual(sealed["metadata"]["upstream_version"], MARKER_COLLISION)
 
     def test_seal_whole_body_pass_never_skips_marker_text(self):
@@ -1622,7 +1365,7 @@ class RedactionMarkerIdentityTests(unittest.IsolatedAsyncioTestCase):
         plain = syn.needle("sealplainsecret")
         for key in ("sensor " + shaped + " " + plain, plain + " " + shaped):
             with self.subTest(key=key):
-                sealed, count, categories = y.seal({"value": {key: 1}}, (shaped, plain))
+                sealed, count, categories = ry.seal({"value": {key: 1}}, (shaped, plain))
                 self.assertEqual(list(sealed["value"]), [MARKER_COLLISION])
                 for secret in (shaped, plain):
                     self.assert_secret_absent(sealed, secret)
@@ -1668,7 +1411,7 @@ class RedactionMarkerIdentityTests(unittest.IsolatedAsyncioTestCase):
                               ("Zq7vScheme162", "Zq7vScheme162" + SEP + "user:pw@host")):
             with self.subTest(secret=secret):
                 result = project({"db_url": value}, known_secrets=(secret,))
-                self.assertEqual(result.envelope["value"], {"db_url": y.CONNECTION_STRING_MARKER})
+                self.assertEqual(result.envelope["value"], {"db_url": ry.CONNECTION_STRING_MARKER})
                 self.assert_secret_absent(result.envelope, secret)
         result = project({"db_url": "mqtt" + SEP + "user:pw@host"}, known_secrets=(KNOWN,))
         self.assertEqual(result.envelope["value"], {"db_url": "mqtt://[REDACTED:connection_uri]"})

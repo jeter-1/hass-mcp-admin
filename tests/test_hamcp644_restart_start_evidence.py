@@ -23,6 +23,9 @@ from aiohttp import web
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
+from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
+    NativeProviderEvidence,
+)
 from ha_mcp_engineering.clients import logbook  # noqa: E402
 from ha_mcp_engineering.clients.rest import HomeAssistantRestClient  # noqa: E402
 from ha_mcp_engineering.errors import (  # noqa: E402
@@ -107,12 +110,11 @@ class FakeRest:
         return dict(CONFIG)
 
 
-class Provider:
-    async def probe(self, _operation):
-        return SimpleNamespace(
-            server_version="7.14.2",
-            as_dict=lambda: {"server_version": "7.14.2"},
-        )
+class Native:
+    """The native client; its probe is code-owned evidence, not a read."""
+
+    async def probe(self, operation):
+        return NativeProviderEvidence(operation)
 
 
 def gateway(rest):
@@ -120,12 +122,12 @@ def gateway(rest):
         return {"status": "valid"}
 
     instance = OperationalLifecycleGateway(
-        Provider(),
         rest,
         None,
         configuration_validator=lambda: None,
         runtime_snapshot=lambda: deepcopy(RUNTIME),
         process_instance_id="process",
+        native=Native(),
     )
     instance.configuration_validation = valid
     return instance

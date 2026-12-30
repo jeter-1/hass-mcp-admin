@@ -18,16 +18,12 @@ from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.capabilities import (  # noqa: E402
     build_capability_catalog,
     capability_for_tool,
-    replace_dynamic_upstream_capabilities,
 )
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
 from ha_mcp_engineering.governance.runtime import GOVERNANCE  # noqa: E402
 from ha_mcp_engineering.providers.routing import (  # noqa: E402
     PREVALIDATION_ENFORCEMENT_TOOLS,
-)
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
-    UPSTREAM_DASHBOARD,
 )
 from ha_mcp_engineering.request_context import current_telemetry  # noqa: E402
 from ha_mcp_engineering.routing import (  # noqa: E402
@@ -183,7 +179,7 @@ class Rc2dev8RawPrevalidationTests(unittest.TestCase):
         )
         self.assertEqual(
             call_service["metadata"]["routing"]["provider"],
-            "standard_ha_mcp",
+            "none",
         )
         upsert, _ = self.assert_enforcement(
             "upsert_automation",
@@ -398,11 +394,6 @@ class Rc2dev8RawPrevalidationTests(unittest.TestCase):
                 "command",
                 new_callable=AsyncMock,
             ) as websocket_spy,
-            patch.object(
-                UPSTREAM_DASHBOARD,
-                "list_dashboards",
-                new_callable=AsyncMock,
-            ) as upstream_spy,
             patch.object(GOVERNANCE, "require") as governance_spy,
         ):
             for tool_name in PREVALIDATION_ENFORCEMENT_TOOLS:
@@ -419,7 +410,6 @@ class Rc2dev8RawPrevalidationTests(unittest.TestCase):
                 )
         rest_spy.assert_not_awaited()
         websocket_spy.assert_not_awaited()
-        upstream_spy.assert_not_awaited()
         governance_spy.assert_not_called()
 
     def test_unknown_tool_is_audited_as_invalid_request(self):
@@ -529,14 +519,12 @@ class McpOutcomeClassificationTests(unittest.TestCase):
             tool.name: tool
             for tool in registered_tools(get_registered_server()).values()
         }
-        self.assertEqual(len(tools), 115)  # HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
+        self.assertEqual(len(tools), 116)  # HAMCP-860: + native ha_get_app; HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
         # The counts below are the static catalog; start from the module's
         # initial empty dynamic snapshot rather than whatever an earlier test
         # module's gateway published in this process.
-        replace_dynamic_upstream_capabilities((), {})
-        self.addCleanup(replace_dynamic_upstream_capabilities, (), {})
         catalog = build_capability_catalog()
-        self.assertEqual(catalog["registered_count"], 115)  # HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
+        self.assertEqual(catalog["registered_count"], 116)  # HAMCP-860: + native ha_get_app; HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
         self.assertEqual(catalog["count"], 25)
         self.assertEqual(catalog["planned"], [])
         self.assertEqual(
@@ -574,15 +562,15 @@ class McpOutcomeClassificationTests(unittest.TestCase):
         expected_capabilities = {
             "call_service": {
                 "enforcement": "provider_unavailable",
-                "routing": "standard_mcp_preferred",
-                "provider": "standard_ha_mcp",
+                "routing": "unavailable",
+                "provider": None,
                 "fallback": "none",
                 "direct_write_allowed": False,
             },
             "reload_domain": {
                 "enforcement": "provider_unavailable",
-                "routing": "standard_mcp_preferred",
-                "provider": "standard_ha_mcp",
+                "routing": "unavailable",
+                "provider": None,
                 "fallback": "none",
                 "direct_write_allowed": False,
             },

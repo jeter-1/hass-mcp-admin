@@ -88,8 +88,10 @@ async def run_structured(
         if domain_category:
             failure_metadata.setdefault("classification", "domain_outcome")
             failure_metadata.setdefault("completeness", "not_found")
+            # HAMCP-858: a missing add-on names the provider that was asked,
+            # as the failure itself carries it; an unlabelled one says so.
             provider = (
-                "upstream_operational_lifecycle"
+                getattr(exc, "asked_provider", None) or "unknown"
                 if code.value == "addon_not_found"
                 else "engineering"
             )
@@ -100,8 +102,7 @@ async def run_structured(
             )
             upstream_attempted = bool(
                 code.value == "addon_not_found"
-                and telemetry
-                and telemetry.upstream_request_count > 0
+                and getattr(exc, "asked_provider_request_made", False)
             )
             coverage = {
                 "provider": provider,

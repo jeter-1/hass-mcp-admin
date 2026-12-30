@@ -5,11 +5,10 @@ reference markers and key-path projection that the YAML reader applies to a
 parsed value before it leaves the process. They were written for the
 ``ha_config_get_yaml`` adapter (HAMCP-162) and live here unchanged so the
 native reader (``search/config_files.py``) and every consumer share one
-implementation without depending on the adapter module, which is retired.
-``providers/upstream_yaml_reader.py`` re-exports every name below.
+implementation. The adapter is gone (HAMCP-899).
 
 This module imports only :mod:`..sanitization`; it must not import anything
-from ``providers/`` (the adapter imports it).
+from ``providers/``.
 """
 from __future__ import annotations
 

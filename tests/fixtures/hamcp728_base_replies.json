@@ -1,0 +1,222 @@
+{
+ "commit": "ee2cb6a2b09f303860471b98f5ebc95772eb7eb4",
+ "generator": "tests/generate_hamcp728_base_replies.py",
+ "replies": [
+  {
+   "known_secrets": [
+    "e1-synthetic\tpassphrase\tvalue-qz"
+   ],
+   "message": "Cookie: other=e1otherValHj8Np2Ds4FgQz; session=e1-synthetic\tpassphrase\tvalue-qz",
+   "reply": "Cookie: [REDACTED:auth_cookie]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "Cookie: other=e1otherValHj8Np2Ds4FgQz; session=e1synthCookie\tKq7RvT3mWx9Lp",
+   "reply": "Cookie: [REDACTED:auth_cookie]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "Cookie: other=e1otherValHj8Np2Ds4FgQz; session=e1synthCookie\nKq7RvT3mWx9Lp",
+   "reply": "Cookie: [REDACTED:auth_cookie]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "Cookie: other=e1otherValHj8Np2Ds4FgQz; session=e1synthCookie\r\n  Kq7RvT3mWx9Lp",
+   "reply": "Cookie: [REDACTED:auth_cookie]"
+  },
+  {
+   "known_secrets": [
+    "e1-synthetic\tpassphrase\tvalue-qz"
+   ],
+   "message": "Cookie: session=e1-synthetic\tpassphrase\tvalue-qz; other=e1otherValHj8Np2Ds4FgQz",
+   "reply": "Cookie: [REDACTED:auth_cookie]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "Cookie: session=e1synthCookie\tKq7RvT3mWx9Lp; other=e1otherValHj8Np2Ds4FgQz",
+   "reply": "Cookie: [REDACTED:auth_cookie]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "Cookie: session=e1synthCookie\nKq7RvT3mWx9Lp; other=e1otherValHj8Np2Ds4FgQz",
+   "reply": "Cookie: [REDACTED:auth_cookie]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "Cookie: session=e1synthCookie\r\n  Kq7RvT3mWx9Lp; other=e1otherValHj8Np2Ds4FgQz",
+   "reply": "Cookie: [REDACTED:auth_cookie]"
+  },
+  {
+   "known_secrets": [
+    "e1-synthetic\tpassphrase\tvalue-qz"
+   ],
+   "message": "Set-Cookie: a=e1-synthetic\tpassphrase\tvalue-qz; b=e1otherValHj8Np2Ds4FgQz",
+   "reply": "Set-Cookie: [REDACTED:auth_cookie]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "Set-Cookie: a=e1synthCookie\tKq7RvT3mWx9Lp; b=e1otherValHj8Np2Ds4FgQz",
+   "reply": "Set-Cookie: [REDACTED:auth_cookie]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "Set-Cookie: a=e1synthCookie\nKq7RvT3mWx9Lp; b=e1otherValHj8Np2Ds4FgQz",
+   "reply": "Set-Cookie: [REDACTED:auth_cookie]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "Set-Cookie: a=e1synthCookie\r\n  Kq7RvT3mWx9Lp; b=e1otherValHj8Np2Ds4FgQz",
+   "reply": "Set-Cookie: [REDACTED:auth_cookie]"
+  },
+  {
+   "known_secrets": [
+    "e1Wq7kX9vb4dR3zVwYk"
+   ],
+   "message": "bad Bearer e1Wq7kX9v\nb4dR3zVwYk here",
+   "reply": "bad Bearer [REDACTED:token] b4dR3zVwYk here"
+  },
+  {
+   "known_secrets": [
+    "e1Wq7kX9vb4dR3zVwYk"
+   ],
+   "message": "bad api_key=e1Wq7kX9v\nb4dR3zVwYk here",
+   "reply": "bad api_key=[REDACTED:token] b4dR3zVwYk here"
+  },
+  {
+   "known_secrets": [
+    "e1 kq7 home assistant passkey vw2",
+    "homeassistant"
+   ],
+   "message": "bad e1 kq7 homeassistant passkey vw2 here",
+   "reply": "bad e1 kq7 [REDACTED:token] passkey vw2 here"
+  },
+  {
+   "known_secrets": [
+    "homeassistant",
+    "e1 kq7 home assistant passkey vw2"
+   ],
+   "message": "bad e1 kq7 homeassistant passkey vw2 here",
+   "reply": "bad e1 kq7 [REDACTED:token] passkey vw2 here"
+  },
+  {
+   "known_secrets": [
+    "e1kq7Rv2e1kq7"
+   ],
+   "message": "bad e1kq7Rv2\ne1kq7Rv2e1kq7 here",
+   "reply": "bad e1kq7Rv2 [REDACTED:token] here"
+  },
+  {
+   "known_secrets": [
+    "e1Wq7kX9vb4dR3zVwYk"
+   ],
+   "message": "bad password=e1Wq7kX9v\nb4dR3zVwYk here",
+   "reply": "bad password=[REDACTED:password] b4dR3zVwYk here"
+  },
+  {
+   "known_secrets": [
+    "homeassistant",
+    "q7kX9v homeassistant b4dR3z"
+   ],
+   "message": "bad q7k\nX9v homeassistant b4dR3z here",
+   "reply": "bad q7k X9v [REDACTED:token] b4dR3z here"
+  },
+  {
+   "known_secrets": [
+    "q7kX9v homeassistant b4dR3z",
+    "homeassistant"
+   ],
+   "message": "bad q7k\nX9v homeassistant b4dR3z here",
+   "reply": "bad q7k X9v [REDACTED:token] b4dR3z here"
+  },
+  {
+   "known_secrets": [
+    "homeassistant",
+    "q7kX9v homeassistant b4dR3zVwYk"
+   ],
+   "message": "bad q7k\nX9v homeassistant b4dR3zVwYk here password=\"b4dR3zVwYk\"",
+   "reply": "bad q7k X9v [REDACTED:token] b4dR3zVwYk here password=[REDACTED:password]"
+  },
+  {
+   "known_secrets": [
+    "q7kX9v homeassistant b4dR3zVwYk",
+    "homeassistant"
+   ],
+   "message": "bad q7k\nX9v homeassistant b4dR3zVwYk here password=\"b4dR3zVwYk\"",
+   "reply": "bad q7k X9v [REDACTED:token] b4dR3zVwYk here password=[REDACTED:password]"
+  },
+  {
+   "known_secrets": [
+    "e1-synthetic\tpassphrase\tvalue-qz"
+   ],
+   "message": "password=\"e1-synthetic\tpassphrase\tvalue-qz e1otherValHj8Np2Ds4FgQz\"",
+   "reply": "password=[REDACTED:password]"
+  },
+  {
+   "known_secrets": [
+    "e1-synthetic\tpassphrase\tvalue-qz"
+   ],
+   "message": "password=\"e1otherValHj8Np2Ds4FgQz e1-synthetic\tpassphrase\tvalue-qz\"",
+   "reply": "password=[REDACTED:password]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "password=\"e1otherValHj8Np2Ds4FgQz e1synthCookie\tKq7RvT3mWx9Lp\"",
+   "reply": "password=[REDACTED:password]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "password=\"e1otherValHj8Np2Ds4FgQz e1synthCookie\nKq7RvT3mWx9Lp\"",
+   "reply": "password=[REDACTED:password]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "password=\"e1otherValHj8Np2Ds4FgQz e1synthCookie\r\n  Kq7RvT3mWx9Lp\"",
+   "reply": "password=[REDACTED:password]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "password=\"e1synthCookie\tKq7RvT3mWx9Lp e1otherValHj8Np2Ds4FgQz\"",
+   "reply": "password=[REDACTED:password]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "password=\"e1synthCookie\nKq7RvT3mWx9Lp e1otherValHj8Np2Ds4FgQz\"",
+   "reply": "password=[REDACTED:password]"
+  },
+  {
+   "known_secrets": [
+    "e1synthCookieKq7RvT3mWx9Lp"
+   ],
+   "message": "password=\"e1synthCookie\r\n  Kq7RvT3mWx9Lp e1otherValHj8Np2Ds4FgQz\"",
+   "reply": "password=[REDACTED:password]"
+  }
+ ]
+}

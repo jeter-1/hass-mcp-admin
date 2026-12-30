@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import json
 import time
@@ -16,7 +15,6 @@ from ..observability import METRICS
 from ..request_context import current_request_id, current_telemetry
 from ..tool_framework import timing_since
 from .models import (
-    EvidenceRequest,
     ProviderCompleteness,
     ProviderFailureCategory,
     ProviderResult,
@@ -29,7 +27,6 @@ from .routing import (
     requires_prevalidation_enforcement,
     routing_for_tool,
 )
-from .standard_mcp import StandardHaMcpGateway
 
 
 Action = Callable[[], Any | Awaitable[Any]]
@@ -38,8 +35,7 @@ Action = Callable[[], Any | Awaitable[Any]]
 class CanonicalProviderDispatcher:
     """Apply declared routing before invoking a canonical compatibility handler."""
 
-    def __init__(self, standard_provider=None, policy: RoutingPolicy | None = None):
-        self.standard_provider = standard_provider or StandardHaMcpGateway()
+    def __init__(self, policy: RoutingPolicy | None = None):
         self.policy = policy or RoutingPolicy()
 
     async def execute(
@@ -49,7 +45,6 @@ class CanonicalProviderDispatcher:
         *,
         arguments: dict[str, Any],
         response_limit: int,
-        _provider_dispatch_allowed: bool = True,
     ) -> str:
         started = time.perf_counter()
         decision = routing_for_tool(tool_name, self.policy)
@@ -59,15 +54,9 @@ class CanonicalProviderDispatcher:
         # HAMCP-869: filled only by _direct, never read from a reply's content.
         carried: list[dict[str, Any]] = []
         try:
-            if decision.route == CapabilityRoute.STANDARD_MCP_PREFERRED:
-                provider_result = (
-                    await self._standard(tool_name, decision.capability, arguments)
-                    if _provider_dispatch_allowed
-                    else self._unavailable_standard_result(decision.capability, started)
-                )
-                if not provider_result.succeeded:
-                    raise _provider_error(provider_result)
-                data, inner_warnings, inner_metadata = _normalize_payload(provider_result.data)
+            if decision.route == CapabilityRoute.UNAVAILABLE:
+                provider_result = _unavailable_result(decision.capability, started)
+                raise GovernanceError(ErrorCode.PROVIDER_UNAVAILABLE)
             elif decision.route in {CapabilityRoute.DIRECT_HA_REQUIRED, CapabilityRoute.TRANSITIONAL_DIRECT}:
                 if not direct_ha_exception_for_tool(tool_name):
                     if tool_name == "upsert_automation":
@@ -214,51 +203,6 @@ class CanonicalProviderDispatcher:
             lambda: None,
             arguments={},
             response_limit=response_limit,
-            _provider_dispatch_allowed=False,
-        )
-
-    async def _standard(self, tool_name, capability, arguments) -> ProviderResult:
-        started = time.perf_counter()
-        if not getattr(self.standard_provider, "available", True):
-            return self._unavailable_standard_result(capability, started)
-        try:
-            result = await self.standard_provider.fetch(
-                EvidenceRequest(capability=capability, query={"operation": tool_name, "arguments": arguments})
-            )
-        except (asyncio.TimeoutError, TimeoutError):
-            result = ProviderResult(
-                provider_id="standard_ha_mcp",
-                capability=capability,
-                completeness=ProviderCompleteness.FAILED,
-                failure=_failure(ProviderFailureCategory.TIMEOUT, "The standard provider timed out.", True),
-            )
-        except Exception:
-            result = ProviderResult(
-                provider_id="standard_ha_mcp",
-                capability=capability,
-                completeness=ProviderCompleteness.FAILED,
-                failure=_failure(ProviderFailureCategory.UPSTREAM_ERROR, "The standard provider failed.", True),
-            )
-        result.timing_ms = result.timing_ms or (time.perf_counter() - started) * 1000
-        METRICS.record_provider_result(
-            result.provider_id, result.completeness.value, dispatched=True
-        )
-        return result
-
-    @staticmethod
-    def _unavailable_standard_result(capability, started: float) -> ProviderResult:
-        return ProviderResult(
-            provider_id="standard_ha_mcp",
-            capability=capability,
-            completeness=ProviderCompleteness.UNAVAILABLE,
-            timing_ms=(time.perf_counter() - started) * 1000,
-            warnings=["Standard Home Assistant MCP delegation transport is not configured."],
-            failure=_failure(
-                ProviderFailureCategory.UNAVAILABLE,
-                "The standard Home Assistant MCP provider is unavailable.",
-                False,
-            ),
-            metadata={"implementation": "transitional_unavailable"},
         )
 
     async def _direct(self, capability, action, *, carried: list | None = None):
@@ -374,14 +318,20 @@ def _routing_metadata(tool_name, route, result, provider_id=None):
     }
 
 
-def _provider_error(result: ProviderResult) -> GovernanceError:
-    category = result.failure.category if result.failure else ProviderFailureCategory.UPSTREAM_ERROR
-    code = {
-        ProviderFailureCategory.UNAVAILABLE: ErrorCode.PROVIDER_UNAVAILABLE,
-        ProviderFailureCategory.TIMEOUT: ErrorCode.PROVIDER_TIMEOUT,
-        ProviderFailureCategory.PROHIBITED: ErrorCode.PROVIDER_PROHIBITED,
-    }.get(category, ErrorCode.PROVIDER_ERROR)
-    return GovernanceError(code)
+def _unavailable_result(capability, started: float) -> ProviderResult:
+    """No provider serves this capability, so nothing is dispatched."""
+
+    return ProviderResult(
+        provider_id="none",
+        capability=capability,
+        completeness=ProviderCompleteness.UNAVAILABLE,
+        timing_ms=(time.perf_counter() - started) * 1000,
+        warnings=["No provider serves this tool."],
+        failure=_failure(
+            ProviderFailureCategory.UNAVAILABLE,
+            "No provider serves this tool.",
+        ),
+    )
 
 
 def _failure(category, message, retryable=False):

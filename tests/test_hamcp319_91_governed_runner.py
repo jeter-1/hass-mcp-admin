@@ -4,8 +4,7 @@ Exercises ``scripts/exact_image_admission_91_governed.py`` with injected
 runners only: no Docker, no network, no live system. Every required operation
 of ``91_governed_dashboard_verified_readback`` and
 ``91_typed_public_verified_readback`` is broken one at a time -- omitted,
-failed, readback mismatch, and (for the dashboard) any peer setter or guide call -- and
-each break is followed end to end: runner command -> case file -> lane
+failed and readback mismatch -- and each break is followed end to end: runner command -> case file -> lane
 manifest -> gate, which must report the case failed, the 91_only lane FAIL and
 91_only NOT ACCEPTED. Forged ``passed`` case files and forged manifests are
 refused by the manifest writer and the gate respectively.
@@ -14,7 +13,6 @@ refused by the manifest writer and the gate respectively.
 from __future__ import annotations
 
 import copy
-import hashlib
 import io
 import json
 from contextlib import redirect_stdout
@@ -29,7 +27,7 @@ for _path in (ROOT / "tests", ROOT / "scripts", ROOT / "hass_mcp_engineering_bet
         sys.path.insert(0, str(_path))
 
 from support import governed91_evidence as ev  # noqa: E402
-from support.support_window_matrix import registry_matrix, support_window  # noqa: E402
+from support.support_window_matrix import support_window  # noqa: E402
 
 import exact_image_admission_lanes as lanes  # noqa: E402
 
@@ -47,7 +45,6 @@ DASHBOARD_FAILED = {
     "dashboard_ingress_non_supervisor_refused": {"http_status": 200},
     "dashboard_ingress_approval": {"rounds": [{"get_status": 200, "post_status": 200, "decision": "denied"}]},
     "dashboard_apply": {"success": False},
-    "dashboard_peer_unused_for_write": None,  # failure is in the peer log: a setter call happened
     "dashboard_verify": {"task_state": "verification_failed"},
     "dashboard_core_readback": None,  # failure: Core readback unavailable
 }
@@ -57,12 +54,11 @@ DASHBOARD_MISMATCH = {
     "dashboard_get": copy.deepcopy(governed.PATCHED_CONFIG),
     "dashboard_plan": {"plan_status": "approved", "plan_read_ok": True},
     "dashboard_apply_before_approval_refused": {"plan_status": "awaiting_approval", "plan_read_ok": True,
-                                                "setter_calls": 1},
+                                                **ev.FINAL_SAVES},
     "dashboard_approval_request": {"plan_status": "approved", "plan_read_ok": True},
     "dashboard_ingress_non_supervisor_refused": {"plan_status": "approved", "plan_read_ok": True},
     "dashboard_ingress_approval": {"plan_status": "awaiting_approval", "plan_read_ok": True},
-    "dashboard_apply": {"setter_calls": 1},
-    "dashboard_peer_unused_for_write": ev.bps_log(setters=1),
+    "dashboard_apply": dict(ev.ONE_SAVE, native_saves=2),
     "dashboard_verify": copy.deepcopy(governed.SEED_CONFIG),
     "dashboard_core_readback": copy.deepcopy(governed.SEED_CONFIG),
 }
@@ -84,8 +80,6 @@ def failed(case: str, op: str, core_version: str) -> list[dict]:
     specs = ev.specs_for(case, core_version)
     if is_typed(case):
         specs[op]["facts"]["success"] = False
-    elif op == "dashboard_peer_unused_for_write":
-        specs[op]["readback"] = ev.bps_log(setters=1)
     elif op == "dashboard_core_readback":
         specs[op]["readback"] = None
     else:
@@ -102,36 +96,20 @@ def mismatched(case: str, op: str, core_version: str) -> list[dict]:
     return rebuild(case, specs, core_version)
 
 
-def peer_used(core_version: str, case: str = DASH, **log) -> list[dict]:
-    specs = ev.specs_for(case, core_version)
-    specs["dashboard_peer_unused_for_write"]["readback"] = ev.bps_log(version=ev.version_of(case), **log)
-    return rebuild(case, specs, core_version)
-
-
 def other_results(row: dict) -> dict[str, dict]:
-    """Every non-governed case of an active row, passed with matching identity."""
+    """Every non-governed case of an active row, passed."""
 
     results = {}
     for case in lanes.CASES[row["configuration"]]:
-        if case.name in governed.REQUIRED_OPERATIONS:
-            continue
-        observed = {"negotiated_protocol": lanes.EXPECTED_PROTOCOL}
-        if case.name.startswith("image_identity_"):
-            role = case.name.removeprefix("image_identity_")
-            peer = row["peers"][role]
-            observed = {"role": role, "version": peer["upstream_version"],
-                        "image_digest": peer["image_index_digest"],
-                        "manifest_digest": peer["architecture_image_digests"]["linux/" + row["architecture"]],
-                        "config_digest": "sha256:" + "d" * 64}
-        results[case.name] = lanes.case_result(case.name, "passed", form=case.endpoint_form, observed=observed)
+        if case not in governed.REQUIRED_OPERATIONS:
+            results[case] = lanes.case_result(case, "passed", observed={})
     return results
 
 
 class Harness(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        sw = support_window()
-        cls.matrix = sw.strict_full_matrix(sw.load(ROOT), "pr", registry_matrix())
+        cls.matrix = support_window().strict_full_matrix()
         cls.core_version = __import__("exact_image_admission_91_typed").core_image()["version"]
 
     def setUp(self):
@@ -161,8 +139,7 @@ class Harness(unittest.TestCase):
 
     def command(self, evidence: dict, cases: Path, *, configuration="91_only", architecture="amd64",
                 raise_exc=None, argv_extra=()) -> int:
-        row = self.row(configuration, architecture)
-        argv = ["--peers", json.dumps(row["peers"]), "--architecture", architecture, "--cases-dir", str(cases),
+        argv = ["--architecture", architecture, "--cases-dir", str(cases),
                 "--configuration", configuration, "--expected-engineering-version", ev.ENGINEERING_VERSION,
                 "--work-dir", str(self.base / "work"), *argv_extra]
         with redirect_stdout(io.StringIO()):
@@ -244,8 +221,6 @@ class PositiveTests(Harness):
         self.assertEqual(result["codes"], {"91_only-amd64": 0, "91_only-arm64": 0})
         for case in governed.CASES:
             self.assertEqual(result["cases"][case]["status"], "passed", result["cases"][case]["reason"])
-            self.assertEqual(result["cases"][case]["endpoint_form"], "strict_full")
-            self.assertEqual(result["cases"][case]["observed"]["negotiated_protocol"], ev.PROTOCOL)
             entry = next(c for c in result["manifest"]["cases"] if c["name"] == case)
             self.assertEqual([o["id"] for o in entry["operations"]], list(governed.REQUIRED_OPERATIONS[case]))
             self.assertTrue(all(o["verified"] for o in entry["operations"]))
@@ -255,10 +230,9 @@ class PositiveTests(Harness):
         self.assertEqual(result["gate_code"], 0)
 
     def test_required_case_rows_are_listed_in_the_91_only_lane(self):
-        names = lanes.case_names("91_only")
+        names = lanes.CASES["91_only"]
         for case in governed.CASES:
             self.assertIn(case, names)
-            self.assertEqual(lanes.case_form("91_only", case), "strict_full")
         self.assertNotIn("91_parity_dashboard_gateway_acceptance", names)
         self.assertIn("91_parity_read_gateway_acceptance", names)
 
@@ -320,34 +294,6 @@ class RequiredOperationNegativeTests(Harness):
                     finally:
                         self.tearDown()
 
-    def test_a_peer_setter_or_guide_call_fails_the_dashboard_case_and_the_gate(self):
-        # HAMCP-641: the governed apply is the native Core save, so the ha-mcp peer must see no
-        # setter call and no guide read. Every shape of peer write traffic is refused.
-        variants = {
-            "setter only": {"guide": False, "setters": 1},
-            "guide only": {"guide": True, "setters": 0},
-            "guide and setter": {"guide": True, "setters": 1},
-            "two setters": {"guide": False, "setters": 2},
-        }
-        for label, log in variants.items():
-            with self.subTest(variant=label):
-                self.setUp()
-                try:
-                    result = self.run_break(DASH, peer_used(self.core_version, **log))
-                    self.assert_rejected(result, DASH, "dashboard setter or guide call")
-                finally:
-                    self.tearDown()
-
-    def test_an_unreadable_peer_log_fails_the_dashboard_case(self):
-        specs = ev.specs_for(DASH, self.core_version)
-        specs["dashboard_peer_unused_for_write"]["readback"] = {"not": "a list"}
-        result = self.run_break(DASH, rebuild(DASH, specs, self.core_version))
-        self.assert_rejected(result, DASH, "peer request log is unreadable")
-
-    def test_a_native_apply_with_an_unused_peer_passes_the_peer_check(self):
-        self.assertIsNone(governed.peer_unused_problem([]))
-        self.assertIsNone(governed.peer_unused_problem([{"tool": "ha_get_dashboard_config", "status": 200}]))
-
     def test_duplicated_or_unknown_operation_fails(self):
         records = ev.records(TYPED, core_version=self.core_version)
         result = self.run_break(TYPED, records + [copy.deepcopy(records[0])])
@@ -396,12 +342,8 @@ class BindingNegativeTests(Harness):
             # 9.2.0 literals, the 8.5.0 one, and another tool's native contract) stays refused.
             ("provider_contract", "ha-mcp-9.2.0-single-power-v2", "native Core control contract"),
             ("provider_contract", "ha-mcp-8.5.0-single-power-v2", "native Core control contract"),
-            ("provider_contract", governed.PROVIDER_CONTRACTS["9.2.0"]["control_fan"], "native Core control contract"),
+            ("provider_contract", governed.PROVIDER_CONTRACTS["control_fan"], "native Core control contract"),
             ("provider_attempt_count", 2, "single recorded attempt"),
-            # A control that reached the ha-mcp peer is refused, whatever the count.
-            ("upstream_dispatches", 1, "reached the ha-mcp peer"),
-            ("upstream_dispatches", 2, "reached the ha-mcp peer"),
-            ("duplicate_dispatches", 1, "duplicate request"),
             ("duplicate_same", False, "duplicate request"),
             ("arguments", {"entity_id": "light.other", "action": "turn_on"}, "public tool or arguments"),
         )
@@ -418,16 +360,17 @@ class BindingNegativeTests(Harness):
 
     def test_typed_power_without_a_recorded_core_call_fails(self):
         # HAMCP-638: the one Core call_service is proven by Core's own counter.  A readback
-        # that shows no new call is refused, and so is an expected state that drops the counter.
-        for where in ("readback", "expected"):
-            with self.subTest(where=where):
+        # that shows no new call is refused, and so is an expected state that drops the counter,
+        # and so is a second call (the replay, or a doubled call, that reached Core).
+        for where, step in (("readback", -1), ("expected", -1), ("readback", 1)):
+            with self.subTest(where=where, step=step):
                 self.setUp()
                 try:
                     specs = ev.specs_for(TYPED, self.core_version)
                     spec = specs["power_light_turn_on"]
                     target = spec["readback"] if where == "readback" else spec["facts"]["expected"]
                     self.assertGreaterEqual(target["synthetic_service_calls"], 1)
-                    target["synthetic_service_calls"] -= 1
+                    target["synthetic_service_calls"] += step
                     result = self.pipeline(self.good(typed=rebuild(TYPED, specs, self.core_version)))
                     self.assert_rejected(result, TYPED, "readback mismatch")
                 finally:
@@ -445,29 +388,14 @@ class BindingNegativeTests(Harness):
         result = self.pipeline(self.good(dashboard=rebuild(DASH, specs, self.core_version)))
         self.assert_rejected(result, DASH, "Supervisor Ingress peer")
 
-    def test_peer_log_disagreement_or_wrong_protocol_fails_both_cases(self):
-        for changes, fragment in (({"peer_log": {"forwarded": 40, "peer_posts": 39}}, "peer access log"),
-                                  ({"peer_log": {"forwarded": 0, "peer_posts": 0}}, "peer access log"),
-                                  ({"protocols": ["2025-06-18"]}, "2025-03-26"),
-                                  ({"protocols": [ev.PROTOCOL, "2025-06-18"]}, "2025-03-26"),
-                                  ({"protocols": []}, "2025-03-26")):
-            with self.subTest(changes=changes):
-                self.setUp()
-                try:
-                    result = self.pipeline(self.good(**changes))
-                    for case in governed.CASES:
-                        self.assert_rejected(result, case, fragment)
-                finally:
-                    self.tearDown()
-
     def test_lane_failure_after_full_evidence_still_fails(self):
         cases = self.base / "cases"
-        code = self.command(self.good(), cases, raise_exc=governed.LaneFailure("peer_package_version_mismatch"))
+        code = self.command(self.good(), cases, raise_exc=governed.LaneFailure("core_image_digest_mismatch"))
         self.assertEqual(code, 1)
         for case in governed.CASES:
             value = json.loads((cases / f"{case}.json").read_text())
             self.assertEqual(value["status"], "failed")
-            self.assertIn("peer_package_version_mismatch", value["reason"])
+            self.assertIn("core_image_digest_mismatch", value["reason"])
 
     def test_unexpected_exception_reports_only_its_category(self):
         cases = self.base / "cases"
@@ -484,21 +412,19 @@ class BindingNegativeTests(Harness):
         for case in governed.CASES:
             value = json.loads((cases / f"{case}.json").read_text())
             self.assertEqual(value["status"], "failed")
-            self.assertEqual(value["endpoint_form"], "strict_full")
 
     def test_engineering_image_must_be_the_lane_image(self):
         with self.assertRaises(SystemExit), redirect_stdout(io.StringIO()), \
                 unittest.mock.patch("sys.stderr", io.StringIO()):
             self.command(self.good(), self.base / "cases", argv_extra=("--engineering-image", "ghcr.io/x:latest"))
         with self.assertRaises(governed.LaneFailure):
-            plan = governed.Plan("amd64", {}, {}, "ghcr.io/x:latest", "1", self.base, "governed91-1-amd64")
+            plan = governed.Plan("amd64", {}, "ghcr.io/x:latest", "1", self.base, "governed91-1-amd64")
             governed.engineering_command(plan, governed.STAGES[0], self.base, self.base / "env")
 
     def test_ci_job_gate(self):
         cases = self.base / "cases"
         with redirect_stdout(io.StringIO()):
-            code = governed.main(["--peers", json.dumps(self.row()["peers"]), "--architecture", "amd64",
-                                  "--cases-dir", str(cases), "--configuration", "91_only",
+            code = governed.main(["--architecture", "amd64", "--cases-dir", str(cases), "--configuration", "91_only",
                                   "--expected-engineering-version", "1"],
                                  runner=self.runner(self.good()),
                                  environ={"GITHUB_ACTIONS": "true", "GITHUB_JOB": "other"})
@@ -514,7 +440,7 @@ class ForgeryTests(Harness):
         forgeries = {
             "no operations": lambda o: o.update(operations=[]),
             "unverified record": lambda o: o["operations"][2]["facts"].update(success=False),
-            "no peer log": lambda o: o.update(peer_log={}),
+            "no stage identity": lambda o: o.update(stage={}),
         }
         for label, forge_observed in forgeries.items():
             with self.subTest(forgery=label):
@@ -543,12 +469,12 @@ class ForgeryTests(Harness):
             value = json.loads(path.read_text())
             value.update(status="passed", reason="")
             path.write_text(json.dumps(value))
-        breaks = omitted(DASH, "dashboard_peer_unused_for_write", self.core_version)
+        breaks = omitted(DASH, "dashboard_verify", self.core_version)
         result = self.pipeline(self.good(dashboard=breaks), forge=forge)
         self.assertEqual(result["cases"][DASH]["status"], "failed")
         entry = next(c for c in result["manifest"]["cases"] if c["name"] == DASH)
         self.assertEqual(entry["status"], "failed")
-        self.assertIn("dashboard_peer_unused_for_write", entry["reason"])
+        self.assertIn("dashboard_verify", entry["reason"])
         self.assertEqual(result["gate"]["acceptance"]["91_only"], "NOT ACCEPTED")
 
     def forged_gate(self, mutate) -> tuple[dict, list[str]]:
@@ -592,116 +518,6 @@ class ForgeryTests(Harness):
         self.assertFalse(compact[0]["verified"])
 
 
-class ProxyLogTests(unittest.TestCase):
-    def test_guide_receipt_and_setter_key_are_recorded_only_as_digests(self):
-        receipt = ev.RECEIPT
-        body = json.dumps({"jsonrpc": "2.0", "id": 3, "result": {"content": [
-            {"type": "text", "text": "guide ... " + receipt}]}}).encode()
-        guide = governed.log_entry({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-            "name": governed.GUIDE_TOOL, "arguments": dict(governed.GUIDE_ARGUMENTS)}}, 200, "application/json", body)
-        self.assertEqual(guide["receipt_sha256"], [hashlib.sha256(receipt.encode()).hexdigest()])
-        self.assertEqual(guide["arguments"], governed.GUIDE_ARGUMENTS)
-        self.assertNotIn(receipt, json.dumps(guide))
-        setter = governed.log_entry({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
-            "name": governed.SETTER_TOOL, "arguments": {"url_path": "hamcp-governed", "config": {},
-                                                         "config_hash": "0" * 16, "MandatoryBPS": False,
-                                                         "return_screenshot": False,
-                                                         "BestPracticeKey": receipt}}}, 200, "application/json", b"{}")
-        self.assertEqual(setter["best_practice_key_sha256"], guide["receipt_sha256"][0])
-        self.assertNotIn(receipt, json.dumps(setter))
-        self.assertIsNotNone(governed.peer_unused_problem([guide, setter]))
-
-    def test_initialize_protocol_is_read_from_sse(self):
-        body = b'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}\n\n'
-        entry = governed.log_entry({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, 200,
-                                   "text/event-stream", body)
-        self.assertEqual(entry["protocol"], "2025-03-26")
-
-    def test_recording_proxy_forwards_and_logs_over_loopback(self):
-        import threading
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        import urllib.request
-
-        class Peer(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                return
-
-            def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [
-                    {"type": "text", "text": ev.RECEIPT}]}}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-        peer = ThreadingHTTPServer(("127.0.0.1", 0), Peer)
-        threading.Thread(target=peer.serve_forever, daemon=True).start()
-        proxy = governed.RecordingProxy(0, peer.server_address[1])
-        proxy.start()
-        try:
-            port = proxy.server.server_address[1]
-            payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                "name": governed.GUIDE_TOOL, "arguments": dict(governed.GUIDE_ARGUMENTS)}}).encode()
-            request = urllib.request.Request(f"http://127.0.0.1:{port}{governed.SECRET_PATH}", data=payload,
-                                             method="POST",
-                                             headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - loopback
-                self.assertIn(ev.RECEIPT, response.read().decode())
-            self.assertEqual(proxy.forwarded, 1)
-            self.assertEqual(governed.calls(proxy.since(0), governed.GUIDE_TOOL), 1)
-            self.assertEqual(proxy.since(0)[0]["receipt_sha256"], [ev.RECEIPT_SHA256])
-        finally:
-            proxy.stop()
-            peer.shutdown()
-            peer.server_close()
-
-    def test_recording_proxy_refuses_a_path_off_the_harness_routes_without_forwarding(self):
-        import threading
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        import urllib.error
-        import urllib.request
-
-        reached = []
-
-        class Peer(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                return
-
-            def do_POST(self):
-                reached.append(self.path)
-                self.send_response(200)
-                self.end_headers()
-
-            do_GET = do_DELETE = do_POST
-
-        peer = ThreadingHTTPServer(("127.0.0.1", 0), Peer)
-        threading.Thread(target=peer.serve_forever, daemon=True).start()
-        proxy = governed.RecordingProxy(0, peer.server_address[1])
-        proxy.start()
-        try:
-            port = proxy.server.server_address[1]
-            for method, path in (("POST", "/x"), ("GET", "/api/hassio/addons"),
-                                 ("DELETE", governed.SECRET_PATH + "/../../api/config"),
-                                 ("POST", governed.SECRET_PATH + "?token=synthetic")):
-                request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=b"{}" if method == "POST"
-                                                 else None, method=method)
-                with self.subTest(method=method, path=path):
-                    with self.assertRaises(urllib.error.HTTPError) as caught:
-                        urllib.request.urlopen(request, timeout=10)  # noqa: S310 - loopback
-                    self.assertEqual(caught.exception.code, 502)
-                    caught.exception.close()
-            self.assertEqual(reached, [])
-            self.assertEqual(proxy.forwarded, 0)
-            self.assertEqual(proxy.since(0), [])
-        finally:
-            proxy.stop()
-            peer.shutdown()
-            peer.server_close()
-
-
-
 class WorkflowStepTests(unittest.TestCase):
     """The governed runner is a bounded 91_only step in the lanes job; nothing else changes."""
 
@@ -741,7 +557,7 @@ class WorkflowStepTests(unittest.TestCase):
         text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertNotIn("91_parity_dashboard_gateway_acceptance", text)
         self.assertNotIn("dashboard gateway acceptance", text)
-        self.assertNotIn("91_parity_dashboard_gateway_acceptance", lanes.case_names("91_only"))
+        self.assertNotIn("91_parity_dashboard_gateway_acceptance", lanes.CASES["91_only"])
 
     def test_retired_side_by_side_stages_have_no_step(self):
         # HAMCP-437: the side_by_side stages retired with the beta.7 in-place rollback (HAMCP-405).
@@ -755,31 +571,28 @@ OTHER_IMAGE = "ghcr.io/example/engineering@sha256:" + "0" * 64
 
 
 class StageIdentityTests(Harness):
-    """The 91_only stage runs the lane-built image at the expected version against the strict 9.2.0 peer."""
+    """The 91_only stage runs the lane-built image at the expected version."""
 
     def identity_break(self, mutate) -> dict:
         return self.pipeline(self.good(identities={"91_only": mutate(ev.identity_for(STAGE["91_only"]))}))
 
-    def test_stage_table_is_the_strict_9_2_0_stage_only(self):
+    def test_stage_table_is_the_91_only_stage_only(self):
         self.assertEqual([s.key for s in governed.STAGES], ["91_only"])
         self.assertEqual(governed.CONFIGURATIONS, ("91_only",))
         stage = STAGE["91_only"]
-        self.assertEqual((stage.configuration, stage.upstream_version, stage.endpoint_form),
-                         ("91_only", "9.2.0", "strict_full"))
+        self.assertEqual(stage.configuration, "91_only")
         self.assertEqual(stage.cases, (DASH, TYPED))
         self.assertEqual(set(governed.REQUIRED_OPERATIONS), set(governed.ALL_CASES))
-        plan = governed.Plan("amd64", {}, {}, governed.LANE_IMAGE, "x", self.base, "governed91-1-amd64")
+        plan = governed.Plan("amd64", {}, governed.LANE_IMAGE, "x", self.base, "governed91-1-amd64")
         self.assertEqual(governed.stage_image(plan, stage), governed.LANE_IMAGE)
         with self.assertRaises(governed.LaneFailure):
-            governed.stage_image(governed.Plan("amd64", {}, {}, OTHER_IMAGE, "x", self.base,
+            governed.stage_image(governed.Plan("amd64", {}, OTHER_IMAGE, "x", self.base,
                                                "governed91-1-amd64"), stage)
 
-    def test_91_only_identity_must_name_the_strict_9_1_stage(self):
+    def test_91_only_identity_must_name_its_stage(self):
         for label, mutate, fragment in (
                 ("missing", lambda i: None, "stage identity was not recorded"),
                 ("other stage", lambda i: dict(i, key="stage_a"), "evidence belongs to another stage"),
-                ("legacy endpoint", lambda i: dict(i, endpoint_path=governed.SECRET_PATH), "strict_full value"),
-                ("8.5 peer", lambda i: dict(i, upstream_version="8.5.0"), "stage peer is not ha-mcp 9.2.0"),
                 ("other architecture", lambda i: dict(i, architecture="arm64"), "stage architecture"),
                 ("other image", lambda i: dict(i, engineering_image=OTHER_IMAGE), "lane-built"),
                 ("other version", lambda i: dict(i, engineering_version="2.4.2-beta.5"),
@@ -806,8 +619,7 @@ class StageIdentityTests(Harness):
         self.assertNotIn("side_by_side", governed.STAGES_BY_CONFIGURATION)
         cases = self.base / "cases"
         cases.mkdir()
-        row = self.row()
-        argv = ["--peers", json.dumps(row["peers"]), "--architecture", "amd64", "--cases-dir", str(cases),
+        argv = ["--architecture", "amd64", "--cases-dir", str(cases),
                 "--configuration", "side_by_side", "--expected-engineering-version", ev.ENGINEERING_VERSION,
                 "--work-dir", str(self.base / "work")]
         with redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -820,47 +632,14 @@ class StageIdentityTests(Harness):
                          [])
 
 
-class PeerSourceBindingTests(unittest.TestCase):
-    def test_peer_selection_is_the_reviewed_9_2_0_row(self):
-        sw = support_window()
-        matrix = sw.strict_full_matrix(sw.load(ROOT), "pr", registry_matrix())
-        typed = __import__("exact_image_admission_91_typed")
-        row = next(r for r in matrix["include"] if r["configuration"] == "91_only")
-        peer = governed.select_peer(row["peers"], "91_only", "amd64", typed.reviewed_release)
-        self.assertEqual((peer["role"], peer["version"]), ("candidate", "9.2.0"))
-        self.assertEqual(peer["image"], row["peers"]["candidate"]["upstream_image"])
-        with self.assertRaises(governed.LaneFailure):
-            bad = copy.deepcopy(row["peers"])
-            bad["candidate"]["image_index_digest"] = "sha256:" + "0" * 64
-            governed.select_peer(bad, "91_only", "amd64", typed.reviewed_release)
-        with self.assertRaises(governed.LaneFailure):
-            bad = copy.deepcopy(row["peers"])
-            bad["candidate"]["upstream_version"] = "8.5.0"
-            governed.select_peer(bad, "91_only", "amd64", typed.reviewed_release)
-
-    def test_version_bound_guide_reads_and_contracts_equal_the_runtime_source(self):
-        from ha_mcp_engineering.clients import mcp as client
+class ProviderContractTests(unittest.TestCase):
+    def test_contracts_equal_the_runtime_source(self):
         from ha_mcp_engineering.fan.contracts import FAN_NATIVE_CONTRACT
         from ha_mcp_engineering.helper_value.contracts import HELPER_NATIVE_CONTRACT
         from ha_mcp_engineering.power.contracts import POWER_NATIVE_CONTRACT
-        self.assertEqual(set(governed.GUIDE_ARGUMENTS_BY_VERSION), {"9.2.0"})
-        self.assertEqual(governed.GUIDE_ARGUMENTS_BY_VERSION["9.2.0"],
-                         {"file": "references/dashboard-guide.md"})
-        self.assertFalse(hasattr(client, "_BEST_PRACTICES_ARGUMENT_REWRITES"))  # HAMCP-641
-        self.assertEqual(set(governed.PROVIDER_CONTRACTS), {"9.2.0"})
-        self.assertEqual(governed.PROVIDER_CONTRACTS["9.2.0"], {
+        self.assertEqual(governed.PROVIDER_CONTRACTS, {
             "control_power": POWER_NATIVE_CONTRACT, "control_fan": FAN_NATIVE_CONTRACT,
             "control_helper": HELPER_NATIVE_CONTRACT})
-
-    def test_peer_access_log_pattern_matches_only_the_stage_endpoint(self):
-        legacy = governed.peer_post_pattern(governed.SECRET_PATH)
-        strict = governed.peer_post_pattern(governed.STRICT_PATH)
-        line = '"POST {} HTTP/1.1" 200'
-        self.assertTrue(legacy.search(line.format(governed.SECRET_PATH)))
-        self.assertTrue(legacy.search(line.format(governed.SECRET_PATH + "/")))
-        self.assertFalse(legacy.search(line.format(governed.STRICT_PATH)))
-        self.assertTrue(strict.search(line.format(governed.STRICT_PATH)))
-        self.assertFalse(strict.search(line.format(governed.SECRET_PATH)))
 
 
 import asyncio  # noqa: E402
@@ -884,17 +663,6 @@ NINETY_ONE_STAGE = governed.STAGES[0]
 
 async def _no_sleep(_seconds):
     return None
-
-
-class FakeProxy:
-    def __init__(self):
-        self.entries = []
-
-    def mark(self):
-        return len(self.entries)
-
-    def since(self, mark):
-        return self.entries[mark:]
 
 
 def mcp_result(payload: dict, is_error: bool):
@@ -934,9 +702,9 @@ class FakeDashboardSession:
     how an errored read looks (see ``errored_result``).
     """
 
-    def __init__(self, proxy, stage, bad="none", accepted=False, envelope="mcp_error", events=None,
+    def __init__(self, stage, bad="none", accepted=False, envelope="mcp_error", events=None,
                  save_fault=None, relay=None):
-        self.proxy, self.stage, self.bad, self.accepted, self.envelope = proxy, stage, bad, accepted, envelope
+        self.stage, self.bad, self.accepted, self.envelope = stage, bad, accepted, envelope
         self.relay = relay
         # ``events`` is the synthetic Core feed; each approved apply makes the native save Core would fire.
         # ``save_fault``: unauthorized (a save during the refused apply), between (a save between the refused
@@ -1095,8 +863,8 @@ class FakeTypedSession:
     response looks (see ``errored_result``).
     """
 
-    def __init__(self, proxy, stage, core_version, bad="none", polled=False, envelope="mcp_error"):
-        self.proxy, self.stage, self.core, self.bad, self.envelope = proxy, stage, core_version, bad, envelope
+    def __init__(self, stage, core_version, bad="none", polled=False, envelope="mcp_error"):
+        self.stage, self.core, self.bad, self.envelope = stage, core_version, bad, envelope
         self.polled = polled or bad == "poll"
         self.calls, self.current, self.counts, self.errors = {}, None, {}, []
         self.events, self.event_fault = None, None
@@ -1116,7 +884,7 @@ class FakeTypedSession:
     def receipt(self, name, terminal=True):
         receipt = {"task_id": ev.TASK_ID, "state": "succeeded_verified", "status": "succeeded_verified",
                    "terminal": True, "provider": governed.PROVIDERS[name],
-                   "provider_contract": governed.PROVIDER_CONTRACTS[self.stage.upstream_version][name],
+                   "provider_contract": governed.PROVIDER_CONTRACTS[name],
                    "provider_attempt_count": 1, "dispatch_intent_recorded": True,
                    "core_binding": {"version": self.core}}
         if not terminal:
@@ -1136,7 +904,7 @@ class FakeTypedSession:
         base = {k: v for k, v in args.items() if k != "operation_id"}
         self.current = next(k for k, v in governed.TYPED_TABLE.items() if v[0] == name and v[1] == base)
         if n == 1:
-            # Native control (HAMCP-638): one Core call_service, nothing reaches the peer.
+            # Native control (HAMCP-638): one Core call_service.
             self.counts[base["entity_id"]] = self.counts.get(base["entity_id"], 0) + 1
         if self.events is not None:
             self.emit_events(base, n)
@@ -1162,14 +930,13 @@ class FlowHarness(Harness):
     def flow_plan(self, stage, case):
         evidence = ev.evidence(stage.configuration, core_version=self.core_version)
         evidence[case] = {"operations": [], "binding": {}, "diagnostics": []}
-        plan = governed.Plan("amd64", {}, {"version": self.core_version}, governed.LANE_IMAGE,
+        plan = governed.Plan("amd64", {"version": self.core_version}, governed.LANE_IMAGE,
                              ev.ENGINEERING_VERSION, self.base / "work", "synthetic", evidence, stage.configuration)
         return plan, evidence
 
     def run_dashboard(self, stage, bad="none", accepted=False, envelope="mcp_error", save_fault=None,
                       events="live", relay="live", earlier=False):
         plan, evidence = self.flow_plan(stage, stage.dashboard_case)
-        proxy = FakeProxy()
         feed = {"live": lambda: FakeCoreEvents(), "ordered": lambda: OrderedCoreEvents(), "unsubscribed": lambda: FakeCoreEvents(subscribed=False),
                 "dead": self.dead_feed, "missing": lambda: None}[events]()
         # ``relay``: live, dead (stopped serving), broken (an unreadable stream), missing (no relay at all).
@@ -1179,8 +946,7 @@ class FlowHarness(Harness):
         if earlier:  # an earlier stage already saved this dashboard: outside this case's window
             carrier.emit_command(governed.DASHBOARD_URL_PATH)
             feed.emit_save(governed.DASHBOARD_URL_PATH)
-        session = FakeDashboardSession(proxy, stage, bad, accepted, envelope, feed or FakeCoreEvents(), save_fault,
-                                       carrier)
+        session = FakeDashboardSession(stage, bad, accepted, envelope, feed or FakeCoreEvents(), save_fault, carrier)
 
         async def ingress(_plan_id):
             session.state = "approved"
@@ -1191,7 +957,7 @@ class FlowHarness(Harness):
 
         during = {"rejected_verify_core": lambda: session.save(governed.DASHBOARD_URL_PATH, rejected=True),
                   "rejected_other_verify_core": lambda: session.save("energy", rejected=True)}.get(save_fault)
-        flow = governed.dashboard_flow(plan, stage, session, proxy, FakeCoreSocket(during), ingress, host_probe,
+        flow = governed.dashboard_flow(plan, stage, session, FakeCoreSocket(during), ingress, host_probe,
                                        feed, carrier)
         with unittest.mock.patch.object(governed.asyncio, "sleep", _no_sleep):
             asyncio.run(governed.guarded(plan, stage.dashboard_case, flow))
@@ -1216,13 +982,12 @@ class FlowHarness(Harness):
 
     def run_typed(self, stage, bad="none", polled=False, envelope="mcp_error", event_fault=None, events="live"):
         plan, evidence = self.flow_plan(stage, stage.typed_case)
-        proxy = FakeProxy()
-        session = FakeTypedSession(proxy, stage, self.core_version, bad, polled, envelope)
+        session = FakeTypedSession(stage, self.core_version, bad, polled, envelope)
         # "live" is a subscribed Core event feed, "unsubscribed" one that never subscribed, "missing" none at all.
         feed = {"live": lambda: FakeCoreEvents(), "ordered": lambda: OrderedCoreEvents(), "unsubscribed": lambda: FakeCoreEvents(subscribed=False),
                 "stale": self.stale_feed, "missing": lambda: None}[events]()
         session.events, session.event_fault = feed, event_fault
-        flow = governed.typed_flow(plan, stage, session, proxy, "http://127.0.0.1:1", "synthetic-token", feed)
+        flow = governed.typed_flow(plan, stage, session, "http://127.0.0.1:1", "synthetic-token", feed)
         with unittest.mock.patch.object(governed, "core_state", session.state), \
                 unittest.mock.patch.object(governed.asyncio, "sleep", _no_sleep):
             asyncio.run(governed.guarded(plan, stage.typed_case, flow))
@@ -1231,7 +996,7 @@ class FlowHarness(Harness):
     def assert_accepted(self, result, case):
         file = result["cases"][case]
         self.assertEqual(file["status"], "passed", file["reason"])
-        self.assertEqual(len(file["observed"]["operations"]), 11)
+        self.assertEqual(len(file["observed"]["operations"]), len(governed.REQUIRED_OPERATIONS[case]))
         self.assertEqual(result["gate"]["acceptance"][result["configuration"]], "ACCEPTED")
         self.assertEqual(result["gate_code"], 0)
 
@@ -1844,12 +1609,6 @@ class NativeSavePolicyTests(unittest.TestCase):
                     self.assertIsNotNone(governed._native_save_problem(self.readback(**{key: value}), 1))
 
 
-class StageProxy(FakeProxy):
-    def __init__(self):
-        super().__init__()
-        self.forwarded = 0
-
-
 # Health read variants, each still carrying the stage's expected version in data.server.version.
 HEALTH_VARIANTS = {
     "failed": ({"success": False}, False),
@@ -1867,10 +1626,10 @@ class FakeStageSession:
 
     TYPED_TOOLS = frozenset(entry[0] for entry in governed.TYPED_TABLE.values())
 
-    def __init__(self, proxy, stage, core_version, version, health="ok"):
-        self.proxy, self.stage, self.version, self.health = proxy, stage, version, health
-        self.dashboard = FakeDashboardSession(proxy, stage)
-        self.typed = FakeTypedSession(proxy, stage, core_version)
+    def __init__(self, stage, core_version, version, health="ok"):
+        self.stage, self.version, self.health = stage, version, health
+        self.dashboard = FakeDashboardSession(stage)
+        self.typed = FakeTypedSession(stage, core_version)
         self.typed_phase, self.calls = False, []
 
     async def __aenter__(self):
@@ -1880,13 +1639,12 @@ class FakeStageSession:
         return False
 
     async def initialize(self):
-        self.proxy.entries.extend([{"protocol": ev.PROTOCOL}, {"protocol": ev.PROTOCOL}])
-        self.proxy.forwarded += 2
+        return None
 
     async def call_tool(self, name, args):
         self.calls.append(name)
         if name == "get_server_health":
-            data = {"server": {"version": self.version}, "upstream_read_gateway": {}}
+            data = {"server": {"version": self.version}, "upstream_read_gateway": {}}  # the retired block
             if self.health == "ok":
                 return mcp_result({"success": True, "operation": name, "data": data}, False)
             envelope, is_error = HEALTH_VARIANTS[self.health]
@@ -1900,10 +1658,9 @@ class StageHealthTests(Harness):
 
     def run_stages(self, configuration, bad_stage=None, health="ok"):
         stages = governed.STAGES_BY_CONFIGURATION[configuration]
-        plan = governed.Plan("amd64", {}, {"version": self.core_version}, governed.LANE_IMAGE,
+        plan = governed.Plan("amd64", {"version": self.core_version}, governed.LANE_IMAGE,
                              ev.ENGINEERING_VERSION, self.base / "work", "governed91-health-amd64",
                              governed.empty_evidence(configuration), configuration)
-        proxy = StageProxy()
         sessions, order = [], list(stages)
         (self.base / "work").mkdir()
 
@@ -1911,7 +1668,7 @@ class StageHealthTests(Harness):
 
         def client_session(*_args, **_kwargs):
             stage = order.pop(0)
-            session = FakeStageSession(proxy, stage, self.core_version, ev.ENGINEERING_VERSION,
+            session = FakeStageSession(stage, self.core_version, ev.ENGINEERING_VERSION,
                                        health if stage.key == bad_stage else "ok")
             session.typed.events = session.dashboard.events = events
             session.dashboard.relay = relay
@@ -1944,11 +1701,10 @@ class StageHealthTests(Harness):
 
         lane = governed.LaneContext(work=self.base / "work", data=self.base / "work" / "data",
                                     core_url="http://127.0.0.1:1", token="synthetic-token", rest=None,
-                                    socket=FakeCoreSocket(), proxy=proxy, peer_container="governed91-health-peer",
-                                    upstream_version=stages[0].upstream_version, ingress=ingress,
+                                    socket=FakeCoreSocket(), ingress=ingress,
                                     host_probe=host_probe, events=events, relay=relay)
         patch = unittest.mock.patch.object
-        with patch(governed, "docker", docker), patch(governed, "peer_posts", lambda *_a: proxy.forwarded), \
+        with patch(governed, "docker", docker), \
                 patch(governed, "_wait_ready", lambda *_a: True), patch(governed, "core_state", core_state), \
                 patch(governed, "reset_core", reset_core), patch(governed.asyncio, "sleep", _no_sleep), \
                 patch(mcp, "ClientSession", client_session), \
@@ -2010,7 +1766,7 @@ class StageHealthTests(Harness):
 # --------------------------------------------------------------------------
 # HAMCP-638 R670-02: a fan or helper has no Core-side call counter, so the public lane proves
 # its one Core service call from Core's own call_service bus event, read over an own admin
-# websocket that was subscribed before the first operation.  A peer count of zero proves nothing.
+# websocket that was subscribed before the first operation.
 # --------------------------------------------------------------------------
 
 CORE_EVENT_TOOLS = ("control_fan", "control_helper")
@@ -2069,15 +1825,6 @@ class CoreCallEventRecordTests(Harness):
                     finally:
                         self.tearDown()
 
-    def test_peer_contact_is_still_refused_beside_a_correct_core_event(self):
-        for op in EVENT_OPS:
-            with self.subTest(op=op):
-                self.setUp()
-                try:
-                    self.refused(op, "upstream_dispatches", 1, "reached the ha-mcp peer")
-                finally:
-                    self.tearDown()
-
     def test_the_power_counter_is_still_the_power_proof(self):
         # R670-02 changes nothing for power: its synthetic_service_calls counter stays required.
         self.setUp()
@@ -2112,8 +1859,7 @@ class CoreCallEventFlowTests(FlowHarness):
             facts = record["facts"]
             with self.subTest(op=record["id"]):
                 self.assertIs(facts["core_event_subscription"], True)
-                self.assertEqual((facts["core_call_events"], facts["duplicate_core_call_events"], facts["upstream_dispatches"]),
-                                 (1, 0, 0))
+                self.assertEqual((facts["core_call_events"], facts["duplicate_core_call_events"]), (1, 0))
         self.assertEqual(len(session.events.events), len(governed.TYPED_TABLE))
 
     def test_no_event_two_events_or_a_replayed_core_call_is_refused_for_fan_and_helper(self):
@@ -2129,8 +1875,6 @@ class CoreCallEventFlowTests(FlowHarness):
                         expected = {"none": (0, 0), "two": (2, 0), "duplicate": (1, 1)}[mode]
                         self.assertEqual((record["facts"]["core_call_events"],
                                           record["facts"]["duplicate_core_call_events"]), expected)
-                        # Nothing reached the peer: the refusal is Core's, not the peer's.
-                        self.assertEqual(record["facts"]["upstream_dispatches"], 0)
                     finally:
                         self.tearDown()
 
@@ -2159,10 +1903,9 @@ class CoreCallEventFlowTests(FlowHarness):
             events = FakeCoreEvents()
             events.failed = True
             plan, evidence = self.flow_plan(NINETY_ONE_STAGE, TYPED)
-            proxy = FakeProxy()
-            session = FakeTypedSession(proxy, NINETY_ONE_STAGE, self.core_version)
+            session = FakeTypedSession(NINETY_ONE_STAGE, self.core_version)
             session.events = events
-            flow = governed.typed_flow(plan, NINETY_ONE_STAGE, session, proxy, "http://127.0.0.1:1", "synthetic-token",
+            flow = governed.typed_flow(plan, NINETY_ONE_STAGE, session, "http://127.0.0.1:1", "synthetic-token",
                                        events)
             with unittest.mock.patch.object(governed, "core_state", session.state), \
                     unittest.mock.patch.object(governed.asyncio, "sleep", _no_sleep):

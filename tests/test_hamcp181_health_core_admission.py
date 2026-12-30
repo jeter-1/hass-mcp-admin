@@ -128,7 +128,7 @@ class _LocalCore:
 def _runtime(**fields):
     """A runtime stand-in: health reads only its summary and ``core_runtime``."""
 
-    return SimpleNamespace(health=lambda: {}, **fields)
+    return SimpleNamespace(health=lambda **_kwargs: {}, **fields)
 
 
 class HealthCoreAdmissionTests(unittest.TestCase):

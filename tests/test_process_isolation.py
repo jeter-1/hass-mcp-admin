@@ -5,7 +5,7 @@ Serial ``unittest discover``, ``check.ps1 -Parallel`` and CI shards all import
 every test module during discovery, so the hook is active in each of them
 before any test runs. The tests below prove that a leaking module is named and
 failed, that state a test leaves behind is reset before the next test, that
-nested in-place changes to the catalog are restored by identity and value, that
+nested in-place changes to a watched global are restored by identity and value, that
 the failure reaches CI's shard manifests as an unattributed fixture error, and
 that the hook is bound to the run executing this suite.
 """
@@ -32,13 +32,25 @@ from support import process_isolation  # noqa: E402
 
 process_isolation.install()
 
-from ha_mcp_engineering import capabilities  # noqa: E402
 
 SHARD_SCRIPT = ROOT / "scripts/unit_test_shards.py"
 SYNTHETIC_ENV = "HAMCP206_SYNTHETIC_LEAK"
 SYNTHETIC_VALUE = "synthetic-value-never-reported"
 SYNTHETIC_TOOL = "hamcp206_synthetic_leaked_tool"
 NESTED_TOOL = "hamcp206_synthetic_nested_tool"
+
+# HAMCP-652: a stand-in for a runtime module with nested process-wide state.
+# The probes below watch it as PROBES watches a real module's global.
+STATE = types.ModuleType("hamcp206_synthetic_state")
+STATE.catalog, STATE.summary = (), {"status": "empty"}
+sys.modules[STATE.__name__] = STATE
+STATE_PROBES = process_isolation.PROBES + tuple(
+    process_isolation.ModuleAttributeProbe(STATE.__name__, name)
+    for name in ("catalog", "summary"))
+
+
+def _publish(catalog, summary):
+    STATE.catalog, STATE.summary = catalog, summary
 
 
 def _synthetic_module(name, **tests):
@@ -59,8 +71,7 @@ def _calls(action):
 
 
 def _leak_catalog_and_env(cls):
-    capabilities.replace_dynamic_upstream_capabilities(
-        ({"name": SYNTHETIC_TOOL},), {"status": "synthetic"})
+    _publish(({"name": SYNTHETIC_TOOL},), {"status": "synthetic"})
     os.environ[SYNTHETIC_ENV] = SYNTHETIC_VALUE
 
 
@@ -78,7 +89,7 @@ class GuardHarness:
         self.names.append(name)
         return _synthetic_module(name, **tests)
 
-    def run_guarded(self, *modules, probes=process_isolation.PROBES):
+    def run_guarded(self, *modules, probes=STATE_PROBES):
         suite = unittest.TestSuite(
             unittest.defaultTestLoader.loadTestsFromTestCase(module.Case) for module in modules)
         result = unittest.TestResult()
@@ -100,9 +111,9 @@ class GuardTests(GuardHarness, unittest.TestCase):
         clean = self.module(
             "hamcp206_synthetic_clean",
             test_sees_baseline=lambda case: observed.update(
-                catalog=capabilities._DYNAMIC_UPSTREAM_CAPABILITIES,
+                catalog=STATE.catalog,
                 env=os.environ.get(SYNTHETIC_ENV)))
-        before = capabilities._DYNAMIC_UPSTREAM_CAPABILITIES
+        before = STATE.catalog
         guard, result = self.run_guarded(leaker, clean)
 
         self.assertEqual(result.testsRun, 2)
@@ -112,8 +123,8 @@ class GuardTests(GuardHarness, unittest.TestCase):
         self.assertEqual(str(holder), "tearDownModule (hamcp206_synthetic_leaker)")
         self.assertIn("ProcessStateLeak", trace)
         self.assertIn("'hamcp206_synthetic_leaker'", trace)
-        self.assertIn(SYNTHETIC_TOOL, trace)
-        self.assertIn("_UPSTREAM_READ_GATEWAY_SUMMARY", trace)
+        self.assertIn("hamcp206_synthetic_state.catalog: changed", trace)
+        self.assertIn("hamcp206_synthetic_state.summary: changed", trace)
         self.assertIn(SYNTHETIC_ENV, trace)
         self.assertNotIn(SYNTHETIC_VALUE, trace)
         self.assertEqual([module for module, _ in guard.leaks], ["hamcp206_synthetic_leaker"])
@@ -122,7 +133,7 @@ class GuardTests(GuardHarness, unittest.TestCase):
         # see neither the leaked catalog nor the leaked variable.
         self.assertIsNone(observed["env"])
         self.assertNotIn(SYNTHETIC_TOOL, json.dumps(observed["catalog"], default=str))
-        self.assertIs(capabilities._DYNAMIC_UPSTREAM_CAPABILITIES, before)
+        self.assertIs(STATE.catalog, before)
         self.assertNotIn(SYNTHETIC_ENV, os.environ)
 
     def test_leak_in_module_teardown_is_attributed_to_that_module(self):
@@ -137,13 +148,12 @@ class GuardTests(GuardHarness, unittest.TestCase):
         seen = []
 
         def leaks(case):
-            capabilities.replace_dynamic_upstream_capabilities(
-                ({"name": SYNTHETIC_TOOL},), {"status": "synthetic"})
+            _publish(({"name": SYNTHETIC_TOOL},), {"status": "synthetic"})
             os.environ[SYNTHETIC_ENV] = SYNTHETIC_VALUE
             sys.path.append("/hamcp206-synthetic-path")
 
         def checks(case):
-            seen.append((SYNTHETIC_TOOL in json.dumps(capabilities._DYNAMIC_UPSTREAM_CAPABILITIES),
+            seen.append((SYNTHETIC_TOOL in json.dumps(STATE.catalog),
                          os.environ.get(SYNTHETIC_ENV), "/hamcp206-synthetic-path" in sys.path))
 
         module = self.module("hamcp206_synthetic_body_leak", test_a_leaks=leaks, test_b_checks=checks)
@@ -201,8 +211,9 @@ class DeepRestoreTests(GuardHarness, unittest.TestCase):
 
     def setUp(self):
         super().setUp()
-        # Published inside this test, so the process guard resets it afterwards.
-        capabilities.replace_dynamic_upstream_capabilities(
+        # The process guard does not watch this stand-in: reset it here.
+        self.addCleanup(_publish, STATE.catalog, STATE.summary)
+        _publish(
             ({"name": NESTED_TOOL,
               "schema": {"type": "object", "properties": {"q": {"type": "string"}}},
               "tags": ["read", {"scope": ["state"]}]},),
@@ -214,8 +225,8 @@ class DeepRestoreTests(GuardHarness, unittest.TestCase):
     def containers():
         """Every container code may hold, from the two globals inward."""
 
-        catalog = capabilities._DYNAMIC_UPSTREAM_CAPABILITIES
-        summary = capabilities._UPSTREAM_READ_GATEWAY_SUMMARY
+        catalog = STATE.catalog
+        summary = STATE.summary
         entry = catalog[0]
         return {"catalog": catalog, "summary": summary, "entry": entry,
                 "schema": entry["schema"], "properties": entry["schema"]["properties"],
@@ -225,8 +236,8 @@ class DeepRestoreTests(GuardHarness, unittest.TestCase):
 
     @staticmethod
     def values():
-        return copy.deepcopy((capabilities._DYNAMIC_UPSTREAM_CAPABILITIES,
-                              capabilities._UPSTREAM_READ_GATEWAY_SUMMARY))
+        return copy.deepcopy((STATE.catalog,
+                              STATE.summary))
 
     def observe(self):
         return self.containers(), self.values()
@@ -243,7 +254,7 @@ class DeepRestoreTests(GuardHarness, unittest.TestCase):
         observed, later = [], []
 
         def mutate(case):
-            capabilities._DYNAMIC_UPSTREAM_CAPABILITIES[0]["schema"]["type"] = "leaked"
+            STATE.catalog[0]["schema"]["type"] = "leaked"
 
         mutating = self.module("hamcp206_synthetic_nested_mutation", test_a_mutate=mutate,
                                test_b_observe=lambda case: observed.append(self.observe()))
@@ -262,10 +273,10 @@ class DeepRestoreTests(GuardHarness, unittest.TestCase):
         seen = []
 
         def leak(cls):
-            entry = capabilities._DYNAMIC_UPSTREAM_CAPABILITIES[0]
+            entry = STATE.catalog[0]
             entry["schema"]["properties"]["q"]["type"] = "leaked"
             entry["tags"][1]["scope"].append("write")
-            capabilities._UPSTREAM_READ_GATEWAY_SUMMARY["nested"]["counts"].append(3)
+            STATE.summary["nested"]["counts"].append(3)
 
         leaker = self.module("hamcp206_synthetic_nested_fixture",
                              setUpClass=classmethod(leak), test_runs=lambda case: None)
@@ -278,8 +289,8 @@ class DeepRestoreTests(GuardHarness, unittest.TestCase):
         self.assertEqual([str(holder) for holder, _ in result.errors],
                          ["tearDownModule (hamcp206_synthetic_nested_fixture)"])
         trace = result.errors[0][1]
-        self.assertIn(f"changed {NESTED_TOOL}", trace)
-        self.assertIn("keys changed: nested", trace)
+        self.assertIn("hamcp206_synthetic_state.catalog: changed", trace)
+        self.assertIn("hamcp206_synthetic_state.summary: changed", trace)
         self.assertNotIn("NOT restorable", trace)
         self.assertEqual([module for module, _ in guard.leaks], ["hamcp206_synthetic_nested_fixture"])
         self.assertEqual(guard.modules_checked, 3)
@@ -290,7 +301,7 @@ class DeepRestoreTests(GuardHarness, unittest.TestCase):
 
     def test_nested_shapes_and_held_references_are_restored_by_identity_and_value(self):
         held = self.held
-        catalog = lambda: capabilities._DYNAMIC_UPSTREAM_CAPABILITIES  # noqa: E731
+        catalog = lambda: STATE.catalog  # noqa: E731
         mutations = {
             "dict_in_dict": lambda: catalog()[0]["schema"]["properties"]["q"].update(
                 type="leaked", extra=1),
@@ -299,12 +310,12 @@ class DeepRestoreTests(GuardHarness, unittest.TestCase):
             "key_removed": lambda: catalog()[0].pop("schema"),
             "held_reference": lambda: (held["q"].__setitem__("type", "leaked"),
                                        held["counts"].append(3), held["entry"].clear()),
-            "summary_nested": lambda: capabilities._UPSTREAM_READ_GATEWAY_SUMMARY[
+            "summary_nested": lambda: STATE.summary[
                 "nested"]["counts"].pop(),
             "equal_inner_replacement": lambda: catalog()[0].__setitem__(
                 "schema", copy.deepcopy(held["schema"])),
             "equal_global_replacement": lambda: setattr(
-                capabilities, "_DYNAMIC_UPSTREAM_CAPABILITIES", copy.deepcopy(held["catalog"])),
+                STATE, "catalog", copy.deepcopy(held["catalog"])),
         }
         for label, mutate in mutations.items():
             with self.subTest(label):

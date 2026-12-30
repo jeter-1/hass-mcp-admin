@@ -1,5 +1,131 @@
 # Changelog
 
+## 2.4.2-beta.26 - 2.21.0 build: remove ha-mcp, native add-on list, stats and restart, recovery, secret screening (HAMCP-896)
+
+Builds on 2.4.2-beta.25 (2.20.0 build, HAMCP-866, #821). Its items landed in
+`release/2.21.0`; the release pull request's description states its Evidence,
+release CI, catalog and rollback. Known limitations, and what changes on
+upgrade, are in the `V2_4_2_BETA26` release notes.
+
+- Version materialized on `release/2.21.0`, created from `main` at
+  a1ccce95, so item pull requests carry no version change. The release
+  transition is from 2.4.2-beta.25 to 2.4.2-beta.26 (owner decision D171b).
+- New `V2_4_2_BETA26` release notes and acceptance contract.
+- Native add-on list and statistics: `ha_get_app` reads Supervisor itself and
+  no longer goes through ha-mcp, so it also works while Home Assistant Core is
+  down. The name, `slug` and `include_stats` are kept. The list is now paged:
+  new `offset` and `limit`, 50 add-ons per page by default. Add-on options are
+  not offered (HAMCP-860 part; supersedes HAMCP-460).
+- **Permission change:** `hassio_role` is now `manager` (owner decisions D50
+  and D173b). The role is much wider than what Engineering uses; see
+  `docs/SECURITY.md` (HAMCP-860).
+- An `addon_not_found` failure names the provider that was asked, or `unknown`,
+  and says a request was attempted only when one was (HAMCP-858).
+- Native add-on restart: a new `create_addon_restart_plan` plan, also one for
+  Engineering itself, is carried out through Supervisor and no longer through
+  ha-mcp. The add-on that serves ha-mcp is restarted like any other. Approval by an administrator is still needed.
+  Start, stop, update and option changes stay refused (HAMCP-860 part,
+  HAMCP-857 part, HAMCP-250, HAMCP-151, HAMCP-436 part).
+- `create_addon_restart_plan` refuses an argument it does not offer. Before, it
+  dropped the argument, so `action: stop` planned a restart. Its schema gains
+  `additionalProperties: false`; name, description, inputs and defaults are
+  unchanged.
+- The audit record of that tool has a closed set of fields, on success and on
+  refusal, and never holds a refused value (HAMCP-900).
+- `get_server_health` adds `native_addon_holds` to
+  `governance.f3.downgrade_inventory` (HAMCP-857). The supported way back is
+  2.4.2-beta.25 only (owner decision D190b): it needs `status: drained`, this
+  count at 0 and no damaged or set-aside record. Otherwise restore the whole
+  add-on backup made before the update; see `OBSERVABILITY.md`.
+- Engineering no longer contacts ha-mcp at start, for health or in any tool. The
+  last delegated reads `ha_get_blueprint` and `ha_get_system_health` are retired
+  (use `get_blueprint` and `get_system_health`), and so is the internal ha-mcp
+  route behind `ha_search`. All 116 tools are native, none is delegated
+  (HAMCP-897, HAMCP-675, HAMCP-731).
+- The ha-mcp client and its dashboard and lifecycle providers are deleted
+  (HAMCP-652 in part, HAMCP-826, HAMCP-559, HAMCP-470). A plan that an older
+  version stored with ha-mcp still loads, but it is refused before anything is
+  sent, with `retryable: false`: make the plan again. One that was already sent
+  ends in manual review. Its locks end (HAMCP-898).
+- `list_capabilities` names `core_dashboard` as the provider of
+  `create_dashboard_update_plan`. The old name was wrong since the native save
+  (HAMCP-641).
+- Health reports ha-mcp as `retired`, not as a failure. A start no longer waits
+  up to 20 seconds for ha-mcp (HAMCP-897).
+- The read gateway and the automatic readmission of ha-mcp are deleted
+  (HAMCP-652, in part). The MCP endpoint is always stateless, so each call has
+  its own record and its own Core check (HAMCP-877).
+- The rest of ha-mcp is deleted (HAMCP-652, HAMCP-465, HAMCP-467, HAMCP-468,
+  HAMCP-899): the read policy, the ha-mcp release registry, the pinned 9.2.0
+  contracts, the ha-mcp CI lanes and the two workflows that prepared ha-mcp
+  registry entries. Home Assistant Core keeps its own signed registry and its
+  own lanes.
+- Five add-on options are removed: `upstream_dashboard_mcp_url`,
+  `upstream_trust_registry_enabled`, `upstream_trust_registry_public_key`,
+  `ha_mcp_release_registry_enabled` and `ha_mcp_release_registry_public_key`
+  (HAMCP-899). An ha-mcp address with a custom path is not hidden any more after
+  the update, except under the old option name; the default form still is.
+- A former delegated name still gets its own answer: it says that the read came
+  from ha-mcp and that `list_capabilities` names the native tools.
+- The generated private path of ha-mcp is hidden in replies, errors, the log and
+  the approval pages, also when no ha-mcp address is configured (HAMCP-859).
+- Shared sanitizer: every rule reads the original text; a configured secret of
+  at least 8 characters is found with whitespace inside; GitHub and known `sk-`
+  tokens are found without a label (HAMCP-779, HAMCP-761, HAMCP-859). A new plan that would
+  store such text is refused with `plan_contains_prohibited_sensitive_data` or
+  `plan_contains_text_like_a_redaction_marker`. Stored records keep the earlier
+  verdict and are hidden on the way out. `config_hash` of an automation, script or
+  scene is `null` whenever its reply hides text, with the reason `redacted` in
+  `config_hash_unavailable_reason`.
+- A stored record that cannot be read no longer stops the start (HAMCP-879); the
+  release notes name the rare exceptions. One
+  damaged plan or task sets only its own change aside: it is never sent again and
+  keeps its locks, and other changes go on (HAMCP-777). When its locks cannot be
+  proven, the server opens with governed changes and new direct control writes off.
+  In both cases health names the record and the next step.
+- One damaged record no longer fails the whole answer of health or of the plan list;
+  health is `degraded` and adds `damaged_records`, `damaged_record_count` and
+  `damaged_records_next_step` (HAMCP-829, HAMCP-830). A file that holds the record of
+  another change is refused (HAMCP-833). An interrupted set-up of a change is finished
+  at the next change or start (HAMCP-913).
+- Known limit, accepted by the owner (D217b): when a stored plan is damaged while the
+  server runs, no further change is made until the add-on is restarted once
+  (HAMCP-937). The release notes have the details.
+- A plan and its task are no longer removed after 90 days while a lock, a hold, an
+  unfinished step or an owed audit entry needs them (HAMCP-878, HAMCP-892). A
+  backup, reload or restart that stopped before it was sent gives its lock back
+  (HAMCP-880).
+- Not in this release: an administrator's release of a lock whose plan is already gone,
+  and an administrator page for a set-aside change. Both are planned for 2.22.0 (owner
+  decision D231b). Never delete a stored record to get rid of a lock.
+- A task no longer ends as succeeded while one of its steps is open, and an ended
+  task no longer keeps locks for a step that never started (HAMCP-881, HAMCP-886,
+  HAMCP-888 in part, HAMCP-889).
+- Reads say "incomplete" where a reference or a hidden value cannot be read
+  (HAMCP-872); five lists hide secrets before they fill a page (HAMCP-876);
+  handoffs list `verification_required` changes (HAMCP-885); `ha_search` counts all
+  records on the page (HAMCP-558); shortened health names the call for left-out
+  operation counters and says that other parts have no separate read (HAMCP-893); a busy
+  `dashboard_integrity_analysis` says when to try again (HAMCP-894).
+- The operation counters include changes carried out as tasks, with
+  `counter_sources.dispatch` (HAMCP-873).
+- Label and area changes show automations that reach an entity through a label, an
+  area, a floor or a template. Some of these changes are rated HIGH now
+  (HAMCP-910).
+- CI support window: Core 2026.12.3 current, 2026.12.2 rollback, no candidate;
+  2026.12.1 left the window (HAMCP-901).
+- After a restart, a change with several steps continues, each step at most once and
+  only while the approval is valid (HAMCP-911; owner decision D201b). One stop point is
+  an accepted exception (HAMCP-934, owner decision D215b); the release notes have the
+  way out.
+- A finished change whose plan said something else after a crash is corrected at the
+  next start, with the audit event `f3_plan_result_corrected` (HAMCP-883). The locks of
+  a step whose record disappears during a send stay (HAMCP-882). A step that is refused
+  because its approval or plan has ended says so (HAMCP-912).
+- A step record, a list of steps or a lock file with a bad encoding or nested too deep
+  opens the server with governed changes off instead of stopping the start (HAMCP-878 in
+  part); the page of one stored record says when a lookup failed (HAMCP-900 in part).
+
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 
 Builds on 2.4.2-beta.24 (2.19.0 build, HAMCP-816, #793). Its

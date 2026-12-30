@@ -169,7 +169,6 @@ class PromptVerificationTests(unittest.TestCase):
                 configuration_gateway=house.gateway,
                 backup_gateway=gateway,
                 lifecycle_gateway=None,
-                provider_identity_reader=load_fixture._provider_identity,
                 retention_days=90,
                 core_runtime=house.core,
             )

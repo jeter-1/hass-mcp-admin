@@ -134,6 +134,15 @@ def record_fingerprint(view: dict[str, Any]) -> str:
     return _digest([material])
 
 
+def _is_approval_event(value: Any) -> bool:
+    text = getattr(value, "value", value)
+    return (
+        isinstance(text, str)
+        and _TOKEN.fullmatch(text) is not None
+        and _APPROVAL_EVENT.search(text) is not None
+    )
+
+
 def _event_rows(
     events: list[tuple[Any, ...]],
     fields: tuple[tuple[str, Any], ...],
@@ -146,9 +155,10 @@ def _event_rows(
         for index, row in enumerate(events, 1)
     ]
     # Taken from every event, not only the displayed rows, with its own bound.
+    # Judged by the stored name: a name that is hidden still counts.
     approval = [
-        row["event"] for row in rows
-        if row["event"] and _APPROVAL_EVENT.search(row["event"])
+        shown["event"] for shown, stored in zip(rows, events)
+        if _is_approval_event(stored[0])
     ]
     return {
         "approval_event_sequence": approval[:MAX_INSPECTED_EVENTS],

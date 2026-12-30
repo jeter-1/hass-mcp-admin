@@ -2,9 +2,7 @@ import asyncio
 from collections import Counter
 from contextlib import redirect_stderr
 import copy
-from dataclasses import replace
 import importlib.util
-import inspect
 import io
 import json
 import logging
@@ -34,7 +32,6 @@ assert production_spec.loader is not None
 production_spec.loader.exec_module(production_server)
 
 from ha_mcp_engineering.application import create_application  # noqa: E402
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.logging_config import JsonFormatter  # noqa: E402
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
@@ -58,26 +55,10 @@ from ha_mcp_engineering.integrity import CONFIGURATION_INTEGRITY_ANALYSIS  # noq
 from ha_mcp_engineering.integrity.models import IntegrityAnalysisOutput  # noqa: E402
 from ha_mcp_engineering.incident import INCIDENT_CORRELATION  # noqa: E402
 from ha_mcp_engineering.incident.models import IncidentAnalysisOutput  # noqa: E402
-from ha_mcp_engineering.providers import CANONICAL_DISPATCHER, StandardHaMcpGateway  # noqa: E402
-from ha_mcp_engineering.clients.mcp import (  # noqa: E402
-    McpDashboardHandshake,
-    McpDashboardRead,
-    REQUIRED_DASHBOARD_TOOL,
-)
-from ha_mcp_engineering.clients.upstream_read import (  # noqa: E402
-    McpReadResult,
-)
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
-    UPSTREAM_DASHBOARD,
-    _engineering_config_hash,
-    _upstream_config_hash,
-)
+from ha_mcp_engineering.providers import supervisor_addons  # noqa: E402
+from ha_mcp_engineering.providers.dashboard_results import _engineering_config_hash
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
     OperationalLifecycleGateway,
-)
-from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
-    APP_READ_TOOL,
-    ReviewedOperationalLifecycleProvider,
 )
 from ha_mcp_engineering.providers.supervisor_self import (  # noqa: E402
     SupervisorSelfAddonIdentity,
@@ -135,73 +116,6 @@ class FakeSession:
 
     def request(self, *args, **kwargs):
         return FakeResponse(self.status, self.body)
-
-
-class FakeDashboardMcpTransport:
-    def __init__(self):
-        self.calls = []
-        reviewed_tool = json.loads(
-            (
-                BETA_DIR
-                / "ha_mcp_engineering"
-                / "providers"
-                / "contracts"
-                / "ha_mcp_7_13_dashboard_read_v1.json"
-            ).read_text(encoding="utf-8")
-        )
-        self.handshake = McpDashboardHandshake(
-            protocol_version="2025-03-26",
-            server_name="ha-mcp",
-            server_version="7.13.0",
-            tools=(reviewed_tool,),
-            connection_latency_ms=1.5,
-        )
-
-    async def discover(self):
-        return self.handshake
-
-    async def execute_dashboard_read(self, arguments, validator):
-        validator(self.handshake)
-        self.calls.append(dict(arguments))
-        if arguments.get("list_only"):
-            payload = {
-                "success": True,
-                "action": "list",
-                "dashboards": [
-                    {
-                        "id": "fixture_dashboard",
-                        "url_path": "fixture-dashboard",
-                        "title": "Fixture dashboard",
-                        "show_in_sidebar": True,
-                        "require_admin": False,
-                    }
-                ],
-                "count": 1,
-            }
-        else:
-            config = {
-                "views": [
-                    {
-                        "title": "Fixture",
-                        "cards": [{"type": "entities"}],
-                    }
-                ]
-            }
-            payload = {
-                "success": True,
-                "action": "get",
-                "url_path": arguments["url_path"],
-                "config": config,
-                "config_hash": _upstream_config_hash(config),
-            }
-        return McpDashboardRead(
-            handshake=self.handshake,
-            call_result={
-                "content": [{"type": "text", "text": json.dumps(payload)}],
-                "isError": False,
-            },
-            tool_call_latency_ms=1.0,
-        )
 
 
 def beta_settings(audit_path: str) -> Settings:
@@ -519,7 +433,6 @@ class AddonIsolationTests(unittest.TestCase):
             "routing.py",
             "clients/rest.py",
             "clients/websocket.py",
-            "clients/mcp.py",
             "configuration.py",
             "models/responses.py",
             "models/failures.py",
@@ -537,9 +450,9 @@ class AddonIsolationTests(unittest.TestCase):
             "providers/base.py",
             "providers/models.py",
             "providers/routing.py",
-            "providers/standard_mcp.py",
             "providers/direct_ha.py",
-            "providers/upstream_dashboard.py",
+            "providers/core_dashboard.py",
+            "providers/dashboard_results.py",
             "dependency/models.py",
             "dependency/extraction.py",
             "dependency/provider.py",
@@ -588,7 +501,7 @@ class ToolParityTests(unittest.TestCase):
 
     def test_all_25_tools_are_registered(self):
         self.assertEqual(len(self.production_tools), 25)
-        self.assertEqual(len(self.beta_tools), 115)  # HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events)
+        self.assertEqual(len(self.beta_tools), 116)  # HAMCP-860: + native ha_get_app; HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events)
         self.assertEqual(
             set(self.production_tools),
             set(self.beta_tools)
@@ -606,6 +519,7 @@ class ToolParityTests(unittest.TestCase):
                 "ha_search",  # HAMCP-501 W6: native, not a v1 tool
                 "ha_config_get_yaml",  # HAMCP-642: native, not a v1 tool
                 "ha_get_skill_guide",  # HAMCP-640 (D28): native, not a v1 tool
+                "ha_get_app",  # HAMCP-860: native, not a v1 tool
                 "get_core_log_history",
                 "get_server_health",
                 "list_dashboards",
@@ -771,7 +685,7 @@ class ToolParityTests(unittest.TestCase):
         self.assertEqual(beta_catalog["delete_automation"]["enforcement"], "prohibited")
         for name in ("call_service", "reload_domain"):
             self.assertEqual(beta_catalog[name]["enforcement"], "provider_unavailable")
-            self.assertEqual(beta_catalog[name]["provider"], "standard_ha_mcp")
+            self.assertIsNone(beta_catalog[name]["provider"])
             self.assertEqual(beta_catalog[name]["fallback"], "none")
         counts = Counter(item["status"] for item in CAPABILITIES)
         self.assertEqual(
@@ -786,7 +700,7 @@ class ToolParityTests(unittest.TestCase):
         self.assertEqual(result["data"]["server"]["id"], "hass-mcp-engineering-beta")
         self.assertEqual(result["data"]["server"]["name"], "HA MCP Engineering Server Beta")
         self.assertEqual(result["data"]["server"]["version"], SERVER_VERSION)
-        self.assertEqual(result["data"]["tool_count"], 115)  # HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
+        self.assertEqual(result["data"]["tool_count"], 116)  # HAMCP-860: + native ha_get_app; HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         self.assertEqual(result["data"]["canonical_tool_count"], 25)
 
     def test_list_capabilities_reports_expected_catalog(self):
@@ -796,7 +710,7 @@ class ToolParityTests(unittest.TestCase):
         self.assertTrue(result["success"])
         catalog = result["data"]
         self.assertEqual(catalog["count"], 25)
-        self.assertEqual(catalog["registered_count"], 115)  # HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events)
+        self.assertEqual(catalog["registered_count"], 116)  # HAMCP-860: + native ha_get_app; HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events)
         self.assertEqual(len(catalog["planned"]), 0)
         self.assertEqual(
             [item["tool"] for item in catalog["beta_native"]],
@@ -839,6 +753,7 @@ class ToolParityTests(unittest.TestCase):
                 "get_script_config",  # HAMCP-592 PR-5
                 "ha_config_get_yaml",  # HAMCP-642
                 "ha_get_skill_guide",  # HAMCP-640 (D28)
+                "ha_get_app",  # HAMCP-860
                 "get_core_log_history",
                 "get_incident_logs",
                 "get_history_slices",
@@ -926,13 +841,13 @@ class ToolParityTests(unittest.TestCase):
             {"native": 8, "transitional": 14, "deprecated": 3},
         )
         provider_matrix = section("provider_matrix")
-        self.assertEqual(len(provider_matrix), 62)  # HAMCP-735: - retired ha_get_integration; + HAMCP-621 list_themes; + HAMCP-501 W6 native ha_search; + HAMCP-311 control_helper, HAMCP-297 control_device_configuration, HAMCP-476 get_automation_run_counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-640: + ha_get_skill_guide
+        self.assertEqual(len(provider_matrix), 61)  # HAMCP-897: - ha_get_system_health, the last upstream_platform_reads row; HAMCP-735: - retired ha_get_integration; + HAMCP-621 list_themes; + HAMCP-501 W6 native ha_search; + HAMCP-311 control_helper, HAMCP-297 control_device_configuration, HAMCP-476 get_automation_run_counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-640: + ha_get_skill_guide
         self.assertEqual(
             {item["selected_provider"] for item in provider_matrix},
             {"direct_ha_api", "supervisor_core_logs", "supervisor_incident_logs", "engineering", "upstream_typed_fan", "upstream_typed_power",
              "upstream_typed_helper_value",  # + HAMCP-311
-             "direct_home_assistant_device_configuration",  # + HAMCP-297
-             "upstream_platform_reads"},  # HAMCP-642: ha_config_get_yaml was the last ha_mcp_delegated row; HAMCP-640: no row selects upstream_dashboard any more
+             "direct_home_assistant_device_configuration"},  # + HAMCP-297
+            # HAMCP-642: ha_config_get_yaml was the last ha_mcp_delegated row; HAMCP-640: no row selects upstream_dashboard any more
         )
         # HAMCP-668: grown past one reply, the matrix pages and the same
         # reader recovers every row, in order.
@@ -1075,7 +990,7 @@ class BetaApplicationTests(unittest.TestCase):
         )
         names = [tool["name"] for tool in listing["result"]["tools"]]
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(names), 115)  # HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
+        self.assertEqual(len(names), 116)  # HAMCP-860: + native ha_get_app; HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         dashboard_descriptors = {
             tool["name"]: tool
             for tool in listing["result"]["tools"]
@@ -1085,11 +1000,6 @@ class BetaApplicationTests(unittest.TestCase):
             set(dashboard_descriptors),
             {"list_dashboards", "get_dashboard_config"},
         )
-        # Registration is invariant: an unconfigured/unavailable provider must
-        # fail calls safely, never make its public tools disappear.
-        provider_health = UPSTREAM_DASHBOARD.health_snapshot()
-        self.assertFalse(provider_health["configured"])
-        self.assertEqual(provider_health["capability_status"], "unconfigured")
         self.assertEqual(
             set(
                 dashboard_descriptors["list_dashboards"]["inputSchema"][
@@ -1543,12 +1453,8 @@ class BetaApplicationTests(unittest.TestCase):
             [("GET", "/states/sensor.facilitated"), ("GET", "/config")],
         )
 
-    def test_entity_search_routes_direct_via_real_mcp_when_standard_is_unavailable(self):
+    def test_entity_search_routes_direct_via_real_mcp(self):
         request_id = "direct-search-provider-integration-123"
-        gateway = StandardHaMcpGateway()
-        self.assertFalse(gateway.available)
-        previous = CANONICAL_DISPATCHER.standard_provider
-        CANONICAL_DISPATCHER.standard_provider = gateway
         states = [
             {
                 "entity_id": "cover.garage",
@@ -1556,20 +1462,15 @@ class BetaApplicationTests(unittest.TestCase):
                 "attributes": {"friendly_name": "Garage Door", "arbitrary": "omit"},
             }
         ]
-        try:
-            with patch.object(gateway, "fetch", new=AsyncMock()) as standard, patch.object(
-                compatibility, "rest", new=AsyncMock(return_value=states)
-            ) as direct:
-                response, call = self.rpc(
-                    "tools/call",
-                    {
-                        "name": "search_entities",
-                        "arguments": {"query": "garage", "domain": "cover", "limit": 10},
-                    },
-                    request_id=request_id,
-                )
-        finally:
-            CANONICAL_DISPATCHER.standard_provider = previous
+        with patch.object(compatibility, "rest", new=AsyncMock(return_value=states)) as direct:
+            response, call = self.rpc(
+                "tools/call",
+                {
+                    "name": "search_entities",
+                    "arguments": {"query": "garage", "domain": "cover", "limit": 10},
+                },
+                request_id=request_id,
+            )
         payload = json.loads(call["result"]["content"][0]["text"])
         self.assertEqual(response.status_code, 200)
         self.assertTrue(payload["success"])
@@ -1584,7 +1485,6 @@ class BetaApplicationTests(unittest.TestCase):
         self.assertNotEqual(payload.get("error_code"), "provider_unavailable")
         self.assertEqual(payload["request_id"], request_id)
         direct.assert_awaited_once_with("GET", "/states")
-        standard.assert_not_awaited()
 
     def test_system_log_payload_is_sanitized_before_response_logging_and_audit(self):
         request_id = "beta11-system-log-audit-123"
@@ -1824,59 +1724,8 @@ class BetaApplicationTests(unittest.TestCase):
         self.assertEqual(plan_read["properties"]["page_size"]["maximum"], 100)
 
     def test_missing_addon_proposal_audit_is_bounded_domain_outcome(self):
-        # HAMCP-437 I2a-D: the reviewed 9.2.0 catalog (the 7.14.2 row is
-        # retired); the empty inventory carries the structured envelope.
-        from tests.test_hamcp401_lifecycle_9_2_0 import catalog_920
-
-        inventory = {
-            "success": True,
-            "addons": [],
-            "summary": {
-                "total_installed": 0,
-                "running": 0,
-                "stopped": 0,
-                "updates_available": 0,
-            },
-        }
-
-        class MissingAddonTransport:
-            def __init__(self):
-                self.catalog = catalog_920()
-                self.calls = []
-
-            async def discover(self):
-                return self.catalog
-
-            async def execute_read(
-                self,
-                tool_name,
-                arguments,
-                *,
-                timeout_seconds,
-                catalog_validator,
-                before_dispatch=None,
-            ):
-                del timeout_seconds
-                catalog_validator(self.catalog)
-                if before_dispatch is not None:
-                    prepared = before_dispatch()
-                    if inspect.isawaitable(prepared):
-                        await prepared
-                self.calls.append((tool_name, copy.deepcopy(arguments)))
-                return McpReadResult(
-                    protocol_version=self.catalog.protocol_version,
-                    server_name=self.catalog.server_name,
-                    server_version=self.catalog.server_version,
-                    call_result={
-                        "content": [
-                            {"type": "text", "text": json.dumps(inventory)}
-                        ],
-                        "structuredContent": copy.deepcopy(inventory),
-                        "isError": False,
-                    },
-                    connection_latency_ms=1.0,
-                    tool_call_latency_ms=1.0,
-                )
+        # HAMCP-898: Supervisor answers that it does not know the add-on.
+        from tests.test_hamcp809_addon_lifecycle import FakeSupervisor
 
         async def self_identity():
             return SupervisorSelfAddonIdentity(
@@ -1888,29 +1737,15 @@ class BetaApplicationTests(unittest.TestCase):
 
         service = GOVERNANCE.require()
         previous_gateway = service.lifecycle_gateway
-        transport = MissingAddonTransport()
-        provider = ReviewedOperationalLifecycleProvider()
-        provider.configure(
-            replace(
-                beta_settings(
-                    str(Path(self.tempdir.name) / "audit.jsonl")
-                ),
-                upstream_dashboard_mcp_url=(
-                    "http://ha-mcp:9583/"
-                    "synthetic-fastmcp-dashboard-secret/mcp"
-                ),
-            ),
-            transport=transport,
-        )
-        asyncio.run(provider.probe("restart_addon"))
+        supervisor = FakeSupervisor({})
         service.lifecycle_gateway = OperationalLifecycleGateway(
-            provider,
             None,
             None,
             configuration_validator=AsyncMock(),
             runtime_snapshot=lambda: {},
             process_instance_id="missing-addon-process",
             self_addon_identity_resolver=self_identity,
+            addons=supervisor_addons.SupervisorAddonClient(transport=supervisor),
         )
         self.addCleanup(
             setattr,
@@ -1932,11 +1767,6 @@ class BetaApplicationTests(unittest.TestCase):
         approvals_before = {
             key: governance_before[key] for key in approval_keys
         }
-        provider_before = copy.deepcopy(
-            governance_before["operational_administration"][
-                "lifecycle_provider"
-            ]
-        )
         restart_counters_before = copy.deepcopy(
             governance_before["operational_administration"][
                 "operations"
@@ -1974,7 +1804,7 @@ class BetaApplicationTests(unittest.TestCase):
         )
         coverage = payload["metadata"]["source_coverage"][0]
         self.assertEqual(
-            coverage["provider"], "upstream_operational_lifecycle"
+            coverage["provider"], supervisor_addons.PROVIDER_ID
         )
         self.assertEqual(
             coverage["source_type"], "installed_addon_inventory"
@@ -1986,16 +1816,9 @@ class BetaApplicationTests(unittest.TestCase):
         )
         self.assertTrue(coverage["upstream_attempted"])
         self.assertFalse(coverage["fallback_occurred"])
-        self.assertTrue(payload["timing"]["upstream_attempted"])
-        self.assertEqual(payload["timing"]["upstream_request_count"], 1)
         self.assertEqual(
-            transport.calls,
-            [
-                (
-                    APP_READ_TOOL,
-                    {"source": "installed", "include_stats": False},
-                )
-            ],
+            [(r.method, r.route_key, r.values) for r in supervisor.requests],
+            [("GET", "info", ("ha_mcp",))],
         )
 
         _, health_call = self.rpc(
@@ -2010,9 +1833,10 @@ class BetaApplicationTests(unittest.TestCase):
             health_call["result"]["content"][0]["text"]
         )["data"]
         governance_after = health["governance"]
-        provider_after = governance_after[
-            "operational_administration"
-        ]["lifecycle_provider"]
+        self.assertEqual(
+            governance_after["operational_administration"]["lifecycle_provider"],
+            {"status": "retired"},
+        )
         metrics_after = METRICS.snapshot()
         self.assertEqual(
             health["domain_outcome_counts"].get(
@@ -2030,32 +1854,6 @@ class BetaApplicationTests(unittest.TestCase):
             routing_failures_before,
         )
         self.assertEqual(
-            provider_after["failure_counts"],
-            provider_before["failure_counts"],
-        )
-        self.assertEqual(
-            provider_after["operational_status"],
-            provider_before["operational_status"],
-        )
-        self.assertTrue(provider_after["configured"])
-        self.assertEqual(
-            provider_after["selected_compatibility_entry_id"],
-            provider_before["selected_compatibility_entry_id"],
-        )
-        self.assertEqual(
-            provider_after["observed_upstream_version"],
-            provider_before["observed_upstream_version"],
-        )
-        self.assertEqual(
-            provider_after["domain_outcome_counts"].get(
-                "addon_not_found", 0
-            )
-            - provider_before["domain_outcome_counts"].get(
-                "addon_not_found", 0
-            ),
-            1,
-        )
-        self.assertEqual(
             governance_after["total_plans"],
             governance_before["total_plans"],
         )
@@ -2064,14 +1862,6 @@ class BetaApplicationTests(unittest.TestCase):
                 key: governance_after[key] for key in approval_keys
             },
             approvals_before,
-        )
-        self.assertEqual(
-            provider_after["dispatch_counts"],
-            provider_before["dispatch_counts"],
-        )
-        self.assertEqual(
-            provider_after["fallback_count"],
-            provider_before["fallback_count"],
         )
         self.assertEqual(
             governance_after["operational_administration"][
@@ -2083,7 +1873,7 @@ class BetaApplicationTests(unittest.TestCase):
         self.assertEqual(record["access"], "proposal")
         self.assertEqual(record["error_code"], "addon_not_found")
         self.assertEqual(
-            record["parameters"], {"argument_fields": ["addon_slug"]}
+            record["parameters"], {"acknowledged": False, "action": "restart"}
         )
         self.assertEqual(
             record["analysis_summary"],
@@ -2144,7 +1934,7 @@ class BetaApplicationTests(unittest.TestCase):
             "self_addon_identity_unavailable",
         )
         self.assertEqual(
-            record["parameters"], {"argument_fields": ["addon_slug"]}
+            record["parameters"], {"acknowledged": False, "action": "restart"}
         )
         self.assertEqual(
             record["analysis_summary"],
@@ -2521,7 +2311,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

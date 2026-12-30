@@ -12,7 +12,7 @@ sub-call and no fallback to the delegated route. Each reply's
 ``data_providers`` names only the providers that call reached (HAMCP-700).
 
 The public schema is ha-mcp 9.2.0's ``ha_search`` schema
-(``upstream_reads_9_2.PUBLIC_SCHEMAS``) with one change: the
+(:mod:`..search.public_schema`) with one change: the
 ``search_types`` description gains design section 4's sentence (J3). The
 9.2.0 schema and its fingerprint stay unchanged.
 """
@@ -26,16 +26,14 @@ from typing import Any, Callable, Mapping
 from mcp.server.fastmcp.tools.base import Tool
 from mcp.types import ToolAnnotations
 
-from ..configuration import parse_upstream_dashboard_endpoint
 from ..errors import ErrorCode, GovernanceError
 from ..providers.routing import native_search_policy_allows_read
-from ..providers.upstream_reads_9_2 import PUBLIC_SCHEMAS
 from ..request_context import current_telemetry
 from ..search import config_files, engine
 from ..native_reads.options_reader import read_entry_options
+from ..search.public_schema import HA_SEARCH_SCHEMA, schema_fingerprint
 from ..search.reply import SearchError, warning_codes
 from ..tool_framework import run_structured
-from ..upstream_tool_policy import schema_fingerprint
 from .compatibility import SETTINGS
 
 NAME = "ha_search"
@@ -57,7 +55,7 @@ SEARCH_TYPES_SENTENCE = (
 
 
 def _native_schema() -> dict:
-    schema = deepcopy(PUBLIC_SCHEMAS[NAME])
+    schema = deepcopy(HA_SEARCH_SCHEMA)
     search_types = schema["properties"]["search_types"]
     search_types["description"] = f"{search_types['description']} {SEARCH_TYPES_SENTENCE}"
     return schema
@@ -101,15 +99,11 @@ class SearchRuntime:
 
     def configure(self, settings, *, session_factory: Callable[[tuple], Any]) -> None:
         self.session_factory = session_factory
-        # The gateway's redaction set (HAMCP-537, design section 4.2): the
-        # access secret, the Core token and the upstream endpoint's secret
-        # values. The configuration files read withholds any value equal to
-        # one of them.
-        endpoint = parse_upstream_dashboard_endpoint(settings.upstream_dashboard_mcp_url)
+        # The redaction set (HAMCP-537, design section 4.2): the access secret
+        # and the Core token. The configuration files read withholds any value
+        # equal to one of them.
         self.known_secrets = tuple(dict.fromkeys(
-            value for value in (settings.access_secret, settings.ha_token,
-                                *(endpoint.secret_values if endpoint else ()))
-            if value
+            value for value in (settings.access_secret, settings.ha_token) if value
         ))
 
     def config_reader(self) -> Callable[[], Any]:

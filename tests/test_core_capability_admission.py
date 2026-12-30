@@ -39,11 +39,14 @@ from ha_mcp_engineering.ha_core_readmission.registry import (
     CORE_REGISTRY_URL, CoreReleaseRegistry)
 from ha_mcp_engineering.ha_core_readmission.registry_models import CoreRegistryEnvelope
 from ha_mcp_engineering.ha_core_readmission.routes import (
-    DEVICE_DEPENDENT_DELEGATED_TOOLS, RETIRED_DELEGATED_READS, delegated_provider_compatibility,
-    delegated_requirements)
+    DEVICE_DEPENDENT_DELEGATED_TOOLS,
+    delegated_provider_compatibility,
+    delegated_requirements,
+)
 from ha_mcp_engineering.ha_core_readmission.runtime import CoreRuntime
 from ha_mcp_engineering.ha_core_readmission.source import (
     capability_evidence_for_probes)
+from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
 
 UNLISTED = "2099.1.0"
 FIELDS = ("profile_id", "profile_version", "adapter_id", "contract_fingerprint")
@@ -147,8 +150,9 @@ class AdmissionBase(unittest.IsolatedAsyncioTestCase):
                 if capabilities is None or c in capabilities}
 
     def device_route(self, adapter="9.2.0"):
+        # The capability itself: no delegated name has a requirement row any more.
         return self.core.route_status(
-            delegated_requirements(DEVICE_TOOL), delegated_tool=DEVICE_TOOL,
+            (DEVICE_CAPABILITY,), delegated_tool=DEVICE_TOOL,
             delegated_adapter_version=adapter)
 
 
@@ -200,10 +204,11 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
         route = self.device_route("9.2.0")
         self.assertTrue(route["available"], route)
         self.assertEqual(route["disposition"], "admitted")
-        # HAMCP-652: ha_get_entity is retired, so it has no route to admit.
-        for tool in sorted(DEVICE_DEPENDENT_DELEGATED_TOOLS - RETIRED_DELEGATED_READS):
+        # HAMCP-652: every delegated name is retired, so none has a route to admit.
+        self.assertLessEqual(DEVICE_DEPENDENT_DELEGATED_TOOLS, RETIRED_DELEGATED_READS)
+        for tool in sorted(DEVICE_DEPENDENT_DELEGATED_TOOLS):
             with self.subTest(tool=tool):
-                self.assertTrue(self.core.route_status(
+                self.assertFalse(self.core.route_status(
                     delegated_requirements(tool), delegated_tool=tool,
                     delegated_adapter_version="9.2.0")["available"])
         self.assertTrue(delegated_provider_compatibility(
@@ -576,18 +581,21 @@ class UnverifiableProfileMechanismTests(AdmissionBase):
 
 
 class OperationalPinsUnaffectedTests(unittest.TestCase):
-    """The lifecycle and backup providers gate on the ha-mcp version, never on Core."""
+    """The operational providers never gate on a selected Core release."""
 
-    def test_operational_gates_key_on_the_upstream_version_and_not_on_core_selection(self):
-        base = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering/providers"
-        # HAMCP-644: backup create no longer has an ha-mcp gate (native
-        # provider); only the add-on-restart lifecycle provider keeps one.
-        for name, provider in (("operational_lifecycle.py", "lifecycle"),):
+    def test_operational_providers_do_not_key_on_core_selection(self):
+        base = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
+        # HAMCP-898: every one of them is native; none has an ha-mcp gate.
+        for name in (
+            "providers/native_operational.py",
+            "providers/operational_backup.py",
+            "providers/supervisor_addons.py",
+            "governance/operational_lifecycle.py",
+        ):
             source = (base / name).read_text()
             with self.subTest(file=name):
-                self.assertIn("registry.by_version.get(catalog.server_version)", source)
-                self.assertIn('self._fail("upstream_version_mismatch", dispatched=False)', source)
-                self.assertIn(f'release.provider_disposition("{provider}") != "admitted"', source)
+                self.assertNotIn("registry.by_version", source)
+                self.assertNotIn("provider_disposition(", source)
                 self.assertNotIn("CoreReleaseRegistry", source)
                 self.assertNotIn("ha_core_readmission.registry", source)
                 self.assertNotIn(".selections(", source)

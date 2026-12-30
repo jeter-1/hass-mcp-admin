@@ -45,13 +45,12 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
-from ha_mcp_engineering.providers import upstream_yaml_reader as reader  # noqa: E402
 from ha_mcp_engineering.sanitization import (  # noqa: E402
     EngineeringMarker,
     ReferenceMarker,
     ReferenceMarkerRegistry,
 )
-from ha_mcp_engineering.search import config_files  # noqa: E402
+from ha_mcp_engineering.search import config_files, yaml_redaction  # noqa: E402
 
 MODULE_PATH = Path(config_files.__file__)
 KNOWN = "synthetic_known_secret_537"
@@ -2177,7 +2176,7 @@ def to_reader(value):
 
 
 def oracle(value):
-    return reader._L4((KNOWN,), ReferenceMarkerRegistry()).redact(to_reader(value), [], [], 2)
+    return yaml_redaction._L4((KNOWN,), ReferenceMarkerRegistry()).redact(to_reader(value), [], [], 2)
 
 
 def assert_subsumed(ours, theirs, path="$"):

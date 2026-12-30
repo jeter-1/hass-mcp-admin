@@ -108,11 +108,15 @@ PINS: dict[str, dict[str, int]] = {
     },
     # HAMCP-738 D2: the F3 runtime sites read the task index, not list();
     # what remains is each F3 parent's own read (ruling D2-3).
+    # HAMCP-883: once per start the recovery looks for a verified task whose
+    # plan was not saved: one read more of each F3 task, and of the plan of each
+    # verified one.
     "startup: runtime recovery and first pass": {
-        "plan_records_deserialized": 8,
-        "task_records_deserialized": 316,
-        "task_terminal_records_deserialized": 288,
-        "task_name_checks": 194,
+        "plan_records_deserialized": 72,
+        "plan_terminal_records_deserialized": 64,
+        "task_records_deserialized": 386,
+        "task_terminal_records_deserialized": 356,
+        "task_name_checks": 265,
     },
     "list_change_plans cold": {
         "plan_records_deserialized": 20,
@@ -182,16 +186,20 @@ PINS: dict[str, dict[str, int]] = {
         "task_full_history_scans": 1,
         "task_name_checks": 1,
     },
+    # HAMCP-777: the older open plans are looked through before the new one is
+    # stored, so the new one is not read again: one read less.
     "create plan": {
-        "plan_records_deserialized": 17,
+        "plan_records_deserialized": 16,
         "task_name_checks": 9,
     },
     # HAMCP-738 D2: ownership uniqueness answers from a current task index
     # (ruling D2-1) and the legacy conflict check reads only nonterminal
     # tasks. Not a page, so it stays pinned (reported, not gated, by the
     # Evidence probe).
+    # HAMCP-881, HAMCP-886: the stored plan is read once more just before each
+    # send, so an apply reads one plan record more for each step it sends.
     "apply (new task save)": {
-        "plan_records_deserialized": 6,
+        "plan_records_deserialized": 7,
         "plan_terminal_records_deserialized": 1,
         "task_records_deserialized": 27,
         "task_terminal_records_deserialized": 8,

@@ -172,9 +172,16 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
         if query["include_governance_context"]:
             plans, plan_coverage, read_ids = self._governance_read(query)
             coverage.append(plan_coverage)
-            coverage.append(_complete("change_verification", "engineering", "exact_verification", len(plans), cached=True, upstream=False))
+            # HAMCP-879: a failed read says nothing about any plan, and with
+            # governed changes off there is no service to ask.
+            read_failed = plan_coverage.completeness == "failed"
+            coverage.append(
+                _failed("change_verification", "engineering", "exact_verification", upstream=False)
+                if read_failed
+                else _complete("change_verification", "engineering", "exact_verification", len(plans), cached=True, upstream=False)
+            )
             payloads["governance_plans"] = plans
-            governance_service = self.governance.require()
+            governance_service = None if read_failed else self.governance.require()
             for plan in plans:
                 items.append(
                     self._plan_item(
@@ -187,7 +194,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
                     )
                 )
             found_ids = {plan.plan_id for plan in plans}
-            for plan_id in query["change_plan_ids"]:
+            for plan_id in () if read_failed else query["change_plan_ids"]:
                 # Withheld, unreadable and over-budget plans were not absent:
                 # the coverage row counts them under their own reasons.
                 if plan_id in found_ids or plan_id in read_ids:
@@ -602,6 +609,8 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
         # HAMCP-870: expiry ends authority to send; it says nothing about
         # whether a change already went out.
         expired_after_send = status == "expired" and sent is not False
+        # HAMCP-885: governance ended the task without a confirmed result.
+        unconfirmed = status == "verification_required" and not verified
         historical = status in {
             "draft", "validation_failed", "expired", "superseded", "rolled_back",
             "rejected", "invalidated", "cancelled", "prohibited",
@@ -619,6 +628,12 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
             summary = (
                 f"Plan {plan.plan_id} expired, but its change may have been sent. "
                 "Check the target by hand before assuming nothing changed."
+            )
+        elif unconfirmed:
+            section, public_status, severity = "outstanding_work", "pending", "high"
+            summary = (
+                f"Plan {plan.plan_id} ended with a result that could not be confirmed. "
+                "Check the target by hand; it is not verified completed work."
             )
         elif historical:
             section = "confirmed_findings"
@@ -657,7 +672,7 @@ class EngineeringHandoffProvider(EngineeringEvidenceProvider):
         ref = _reference(evidence, "governance_plans", plan.plan_id, summary, timestamp=plan.updated_at)
         return _item(section, "fact", f"Change plan: {plan.title[:120]}", summary, public_status, severity,
                      plans=(plan.plan_id,), refs=(ref,),
-                     manual=active_failure or expired_after_send,
+                     manual=active_failure or expired_after_send or unconfirmed,
                      requires_authorization=requires_authorization,
                      authorization_type=authorization_type,
                      key=(plan.plan_id, status, approval_state, verification_status), timestamp=plan.updated_at)

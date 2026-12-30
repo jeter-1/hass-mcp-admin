@@ -134,6 +134,10 @@ the check order L365-383.
 | `host` | `/host/logs` | ROLE_MANAGER `/host/.+` (L149) | refused (403) | `unavailable`, `authority_not_granted` |
 | `addon:<slug>` (other add-on) | `/addons/<slug>/logs` | ROLE_MANAGER `/addons/<slug>/(?!security).+` (L137) | refused (403) | `unavailable`, `authority_not_granted` |
 
+Later change: since 2.21.0 the role is `manager` (HAMCP-860, D173b), for add-on
+reads only. This tool still sends no request to the three routes marked refused
+above; it reads those sources from the host journal (HAMCP-224).
+
 **Reading Supervisor, host or other add-on logs would need role `manager`.**
 The task does not allow adding a role. Each such source is therefore reported
 as unavailable with exact data and **zero requests**:

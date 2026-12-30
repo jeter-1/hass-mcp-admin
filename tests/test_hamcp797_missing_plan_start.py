@@ -62,9 +62,6 @@ class StartWithRemovedPlanTests(writers._Parents):
             patch.object(
                 application, "create_approval_application", return_value=object()
             ),
-            patch.object(
-                application, "_supervise_upstream_reconciliation", side_effect=forever
-            ),
             patch.object(application.TRACE_SNAPSHOTS, "start_poller", return_value=None),
             patch.object(core, "reconcile_until_initialized", AsyncMock()),
             patch.object(core, "supervise", side_effect=forever),
@@ -95,9 +92,8 @@ def tearDownModule():
     # HAMCP-288 and HAMCP-726: create_application installs the process-wide
     # secret-path redaction and known-secret set; reset both, so this module's
     # synthetic values do not reach another module in the same test process.
-    from ha_mcp_engineering import secret_paths, secret_set
+    from ha_mcp_engineering import secret_set
 
-    secret_paths.reset()
     secret_set.reset()
 
 

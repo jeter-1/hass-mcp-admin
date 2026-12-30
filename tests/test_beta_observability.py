@@ -20,7 +20,6 @@ sys.path.insert(0, str(BETA_DIR))
 sys.path.insert(0, str(PRODUCTION_DIR))
 
 from ha_mcp_engineering.application import create_application, validate_settings  # noqa: E402
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger, AuditRecord  # noqa: E402
 from ha_mcp_engineering.clients.rest import HomeAssistantRestClient  # noqa: E402
 from ha_mcp_engineering.clients.paths import rest_path  # noqa: E402
@@ -82,7 +81,7 @@ def preserve_create_application_state(test):
 
     import logging
 
-    from ha_mcp_engineering import application, capabilities
+    from ha_mcp_engineering import application
     from ha_mcp_engineering.audit_baseline.capture_runtime import (
         AUTOMATION_BASELINE_CAPTURE,
     )
@@ -106,9 +105,6 @@ def preserve_create_application_state(test):
         application.HEALTH,
         application.GOVERNANCE,
         application.CORE_READMISSION,
-        application.UPSTREAM_READ_GATEWAY,
-        application.UPSTREAM_DASHBOARD,
-        application.UPSTREAM_OPERATIONAL_LIFECYCLE,
         application.DEPENDENCY_ANALYSIS,
         application.RELIABILITY_ANALYSIS,
         application.CHANGE_IMPACT_ANALYSIS,
@@ -147,11 +143,6 @@ def preserve_create_application_state(test):
         (vars(item), {name: (value, contents(value)) for name, value in vars(item).items()})
         for item in singletons
     ]
-    published = (
-        capabilities._DYNAMIC_UPSTREAM_CAPABILITIES,
-        capabilities._UPSTREAM_READ_GATEWAY_SUMMARY,
-        contents(capabilities._UPSTREAM_READ_GATEWAY_SUMMARY),
-    )
     root = logging.getLogger()
     root_filters = list(root.filters)
 
@@ -162,9 +153,6 @@ def preserve_create_application_state(test):
                 if copied is not None:
                     refill(value, copied)
                 state[name] = value
-        capabilities._DYNAMIC_UPSTREAM_CAPABILITIES = published[0]
-        capabilities._UPSTREAM_READ_GATEWAY_SUMMARY = published[1]
-        refill(published[1], published[2])
         root.filters[:] = root_filters
 
     if isinstance(test, type):
@@ -294,7 +282,11 @@ class ResponseContractTests(unittest.TestCase):
         )
 
         def missing_addon():
-            raise GovernanceError(ErrorCode.ADDON_NOT_FOUND)
+            # HAMCP-858: the failure names the provider that was asked.
+            error = GovernanceError(ErrorCode.ADDON_NOT_FOUND)
+            error.asked_provider = "upstream_operational_lifecycle"
+            error.asked_provider_request_made = True
+            raise error
 
         try:
             payload = json.loads(
@@ -874,7 +866,7 @@ class GatewayAndHealthTests(unittest.TestCase):
         self.assertTrue(payload["success"])
         health = payload["data"]
         self.assertEqual(health["server"]["version"], SERVER_VERSION)
-        self.assertEqual(health["registered_tool_count"], 115)  # HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
+        self.assertEqual(health["registered_tool_count"], 116)  # HAMCP-860: + native ha_get_app; HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
         helper_provider = health["governance"][
             "operational_administration"
         ]["helper_state_provider"]
@@ -908,7 +900,7 @@ class GatewayAndHealthTests(unittest.TestCase):
         self.assertFalse(health["transport"]["session_lifetime_in_latency"])
         self.assertEqual(
             health["provider_routing"]["standard_ha_mcp_delegation"],
-            "unavailable",
+            "retired",
         )
         self.assertTrue(
             health["provider_routing"]["direct_fallback_requires_explicit_policy"]
@@ -926,182 +918,7 @@ class GatewayAndHealthTests(unittest.TestCase):
         self.assertEqual(health["provider_routing"]["standard_ha_mcp_exact_mapping_count"], 0)
         self.assertEqual(
             health["upstream_dashboard"],
-            {
-                "configured": False,
-                "credential_present": False,
-                "reachable": None,
-                "operational_status": "unavailable",
-                "contract_status": "unknown",
-                "reachability_source": "cached",
-                "reachability_checked_at": None,
-                "reachability_age_seconds": None,
-                "reachability_freshness_seconds": 120.0,
-                "last_successful_handshake_at": None,
-                "last_successful_call_at": None,
-                "last_failed_call_at": None,
-                "last_failure_category": None,
-                # HAMCP-319 section 3.3: fixed operator text, None when healthy.
-                "operator_remediation": None,
-                "capability_status": "unconfigured",
-                "upstream_server_name": None,
-                "upstream_server_version": None,
-                "mcp_protocol_version": None,
-                "upstream_tool_count": 0,
-                "required_tool_present": False,
-                "required_schema_compatible": False,
-                "required_schema_fingerprint": None,
-                "required_contract_fingerprint": None,
-                "expected_input_schema_fingerprint": None,
-                "observed_input_schema_fingerprint": None,
-                "input_schema_match": False,
-                "expected_reviewed_security_contract_fingerprint": None,
-                "observed_reviewed_security_contract_fingerprint": None,
-                "reviewed_security_contract_match": False,
-                "expected_fixture_runtime_descriptor_fingerprint": None,
-                "expected_published_runtime_descriptor_fingerprint": None,
-                "observed_runtime_descriptor_fingerprint": None,
-                "runtime_descriptor_match": False,
-                "published_runtime_descriptor_match": False,
-                "runtime_descriptor_drift": "not_observed",
-                "catalog_fingerprint": None,
-                "trust_mode": None,
-                "trust_profile": None,
-                "pinned_server_name": "ha-mcp",
-                "pinned_server_version": None,
-                "reviewed_contract_match": False,
-                "admission_status": "not_evaluated",
-                "admission_source": None,
-                "contract_family": None,
-                "compiled_contract_family_count": 2,
-                "enabled_upstream_capabilities": [
-                    "list_dashboards",
-                    "get_dashboard_config",
-                ],
-                "ordinary_dashboard_read_route": {
-                    "route_class": "ordinary_read_provider",
-                    "required_tool": "ha_config_get_dashboard",
-                    "enabled_capabilities": [
-                        "list_dashboards",
-                        "get_dashboard_config",
-                    ],
-                    "publicly_registered": True,
-                    "writes_allowed": False,
-                    "fallback": "none",
-                },
-                "governed_dashboard_write_route": {
-                    "route_class": "f3_external_approval_only",
-                    "required_tools": [],  # HAMCP-641: the native Core save needs no ha-mcp tool
-                    "publicly_registered": False,
-                    "admission_evaluated_per_operation": True,
-                    "exactly_one_dispatch": True,
-                    "blind_redispatch_allowed": False,
-                    "direct_home_assistant_fallback": False,
-                    "fallback": "none",
-                },
-                "attestation_entry_id": None,
-                "attested_upstream_version": None,
-                "observed_upstream_version": None,
-                "attested_source_commit": None,
-                "attested_image_index_digest": None,
-                "input_contract_fingerprint": None,
-                "security_contract_fingerprint": None,
-                "output_contract_fingerprint": None,
-                "normalized_runtime_contract_fingerprint": None,
-                "release_runtime_contract_fingerprint_model": None,
-                "expected_release_runtime_contract_fingerprint": None,
-                "observed_release_runtime_contract_fingerprint": None,
-                "release_runtime_contract_match": False,
-                "runtime_contract_diff_fields": [],
-                "runtime_policy_fingerprint_model": None,
-                "runtime_policy_state_normalized": None,
-                "input_contract_match": False,
-                "security_contract_match": False,
-                "output_contract_match": False,
-                "runtime_contract_match": False,
-                "revocation_status": "not_evaluated",
-                "validation_reason": None,
-                "argument_constraints_active": True,
-                "screenshots_allowed": False,
-                "preference_writes_allowed": False,
-                "last_successful_handshake_timestamp": None,
-                "last_successful_dashboard_call_timestamp": None,
-                "connection_latency": {
-                    "count": 0,
-                    "average_ms": None,
-                    "maximum_ms": None,
-                },
-                "tool_call_latency": {
-                    "count": 0,
-                    "average_ms": None,
-                    "maximum_ms": None,
-                },
-                "request_count": 0,
-                "success_count": 0,
-                "failure_counts": {
-                    "not_configured": 0,
-                    "authentication_failed": 0,
-                    "endpoint_rejected": 0,
-                    # HAMCP-319 design §3: endpoint and redirect refusals.
-                    "upstream_redirect_refused": 0,
-                    "upstream_endpoint_rejected": 0,
-                    "upstream_catalog_mode_unadmitted": 0,
-                    "upstream_catalog_selector_invalid": 0,
-                    "connection_failed": 0,
-                    "timeout": 0,
-                    "protocol_error": 0,
-                    "invalid_response": 0,
-                    "required_tool_missing": 0,
-                    "schema_incompatible": 0,
-                    "server_identity_mismatch": 0,
-                    "upstream_version_mismatch": 0,
-                    "upstream_attestation_missing": 0,
-                    "upstream_attestation_revoked": 0,
-                    "upstream_registry_unavailable": 0,
-                    "upstream_registry_invalid_signature": 0,
-                    "upstream_registry_expired": 0,
-                    "upstream_registry_rollback": 0,
-                    "upstream_registry_replay_conflict": 0,
-                    "upstream_contract_family_unknown": 0,
-                    "upstream_input_contract_mismatch": 0,
-                    "upstream_security_contract_mismatch": 0,
-                    "upstream_output_contract_mismatch": 0,
-                    "upstream_runtime_contract_mismatch": 0,
-                    "unsupported_protocol_version": 0,
-                    "reviewed_contract_mismatch": 0,
-                    "reviewed_annotation_mismatch": 0,
-                    "input_schema_mismatch": 0,
-                    "security_contract_mismatch": 0,
-                    "runtime_descriptor_semantic_drift": 0,
-                    "annotation_mismatch": 0,
-                    "output_contract_mismatch": 0,
-                    "unsupported_trust_profile": 0,
-                    "prohibited_argument": 0,
-                    "hash_contract_mismatch": 0,
-                    "upstream_error": 0,
-                    "response_too_large": 0,
-                    "dashboard_not_found": 0,
-                    "internal_error": 0,
-                },
-                "timeout_count": 0,
-                "reconnect_count": 0,
-                "session_state": "unconfigured",
-                "required_tool": "ha_config_get_dashboard",
-                "allowlisted_tool_count": 1,
-                "writes_allowed": False,
-                "registry_enabled": False,
-                "registry_sequence": None,
-                "registry_generated_at": None,
-                "registry_age_seconds": None,
-                "registry_refresh_status": "disabled",
-                "last_successful_registry_refresh": None,
-                "last_registry_failure_category": None,
-                "signature_valid": None,
-                "cache_status": "not_loaded",
-                "cache_age_seconds": None,
-                "registry_refresh_interval_seconds": 21600.0,
-                "registry_cache_hard_age_seconds": 604800.0,
-                "registry_location": "fixed_repository_https",
-            },
+            {"status": "retired"},  # HAMCP-897: ha-mcp is no longer used
         )
         self.assertIn("dependency_analysis", health)
         dependency = health["dependency_analysis"]
@@ -1264,7 +1081,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

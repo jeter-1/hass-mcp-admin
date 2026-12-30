@@ -15,7 +15,6 @@ synthetic values only; nothing is contacted.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 from pathlib import Path
 import sys
@@ -324,10 +323,7 @@ class ConditionRead(Loopback):
 
 PLANTED_ACCESS = "synthetic-710-access-secret-value"
 PLANTED_TOKEN = "synthetic-710-ha-token-value"
-PLANTED_ENDPOINT = "synthetic710endpointsecretsegment"
-ENDPOINT_URL = f"https://synthetic-ha.invalid/{PLANTED_ENDPOINT}/mcp"
-CLASSES = (("access_secret", PLANTED_ACCESS), ("ha_token", PLANTED_TOKEN),
-           ("endpoint_secret", PLANTED_ENDPOINT))
+CLASSES = (("access_secret", PLANTED_ACCESS), ("ha_token", PLANTED_TOKEN))
 
 
 class Tool(unittest.IsolatedAsyncioTestCase):
@@ -347,9 +343,7 @@ class Tool(unittest.IsolatedAsyncioTestCase):
             with patch.object(compatibility, "rest", new=rest), \
                     patch.object(compatibility, "WEBSOCKET_CLIENT", new=client), \
                     patch.object(compatibility, "ACCESS_SECRET", PLANTED_ACCESS), \
-                    patch.object(compatibility, "HA_TOKEN", PLANTED_TOKEN), \
-                    patch.object(compatibility, "SETTINGS", dataclasses.replace(
-                        compatibility.SETTINGS, upstream_dashboard_mcp_url=ENDPOINT_URL)):
+                    patch.object(compatibility, "HA_TOKEN", PLANTED_TOKEN):
                 text = await compatibility.render_template(**arguments)
         finally:
             end_request(token)
@@ -492,9 +486,7 @@ class Tool(unittest.IsolatedAsyncioTestCase):
             with patch.object(compatibility, "rest", new=rest), \
                     patch.object(compatibility, "WEBSOCKET_CLIENT", new=client), \
                     patch.object(compatibility, "ACCESS_SECRET", PLANTED_ACCESS), \
-                    patch.object(compatibility, "HA_TOKEN", PLANTED_TOKEN), \
-                    patch.object(compatibility, "SETTINGS", dataclasses.replace(
-                        compatibility.SETTINGS, upstream_dashboard_mcp_url=ENDPOINT_URL)):
+                    patch.object(compatibility, "HA_TOKEN", PLANTED_TOKEN):
                 text = await compatibility.render_template(condition=CONDITION)
         finally:
             end_request(token)
@@ -545,9 +537,7 @@ class Tool(unittest.IsolatedAsyncioTestCase):
             with patch.object(compatibility, "rest", new=AsyncMock()), \
                     patch.object(compatibility, "WEBSOCKET_CLIENT", new=client), \
                     patch.object(compatibility, "ACCESS_SECRET", PLANTED_ACCESS), \
-                    patch.object(compatibility, "HA_TOKEN", PLANTED_TOKEN), \
-                    patch.object(compatibility, "SETTINGS", dataclasses.replace(
-                        compatibility.SETTINGS, upstream_dashboard_mcp_url=ENDPOINT_URL)):
+                    patch.object(compatibility, "HA_TOKEN", PLANTED_TOKEN):
                 text = await compatibility.render_template(condition=CONDITION)
         finally:
             end_request(token)
@@ -661,8 +651,7 @@ class Lease(Loopback):
 # a leaked leading slice is never confused with other synthetic text.
 CUT_ACCESS = "kq3v-access-710-secret-straddle"
 CUT_TOKEN = "mw8p-token-710-secret-straddle"
-CUT_ENDPOINT = "zr5tendpoint710secretstraddle"
-CUT_CLASSES = (("access_secret", CUT_ACCESS), ("ha_token", CUT_TOKEN), ("endpoint_secret", CUT_ENDPOINT))
+CUT_CLASSES = (("access_secret", CUT_ACCESS), ("ha_token", CUT_TOKEN))
 PATTERN_ONLY = "uq9zpatternonly710value"  # known to no class; the shared rules withhold it
 
 
@@ -679,13 +668,10 @@ class SecretAcrossTheCut(Loopback):
         self.peer.frames = frames
         self.peer.received.clear()
         self.peer.done.clear()
-        endpoint = f"https://synthetic-ha.invalid/{CUT_ENDPOINT}/mcp"
         with patch.object(compatibility, "rest", new=AsyncMock(return_value="unused")), \
                 patch.object(compatibility, "WEBSOCKET_CLIENT", new=self.client), \
                 patch.object(compatibility, "ACCESS_SECRET", CUT_ACCESS), \
-                patch.object(compatibility, "HA_TOKEN", CUT_TOKEN), \
-                patch.object(compatibility, "SETTINGS", dataclasses.replace(
-                    compatibility.SETTINGS, upstream_dashboard_mcp_url=endpoint)):
+                patch.object(compatibility, "HA_TOKEN", CUT_TOKEN):
             text = await compatibility.render_template(**arguments)
         return json.loads(text), text
 

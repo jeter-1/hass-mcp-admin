@@ -8,8 +8,9 @@ from contextvars import ContextVar
 from copy import copy
 from typing import Any, Callable, Iterator
 from bisect import insort
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from heapq import merge
 from itertools import islice
 import hashlib
@@ -44,6 +45,8 @@ QUARANTINED_RECORD_NAME = re.compile(r"^([a-f0-9]{32})\.([0-9]{1,20})\.corrupt$"
 MAX_QUARANTINE_RESTORE_ENTRIES = 4096
 MAX_QUARANTINE_RESTORE_BYTES = 16 * 1024 * 1024
 MAX_QUARANTINE_RESTORE_REPORTED = 32
+# HAMCP-777: how many later seconds a taken quarantine name may move on to.
+MAX_QUARANTINE_NAME_ATTEMPTS = 4096
 # A dispatched plan keeps its record until recovery settles it.
 EFFECT_UPGRADE_DEFERRED_STATUSES = frozenset(
     {
@@ -105,7 +108,9 @@ def is_terminal_plan(plan: ChangePlan) -> bool:
 
 
 class ChangePlanStorageError(RuntimeError):
-    pass
+    # HAMCP-937: True only when the file itself was found to be no usable
+    # record. A file that could not be read may be a good one.
+    file_refused = False
 
 
 class PlanHealthSnapshotSuperseded(ChangePlanStorageError):
@@ -327,7 +332,7 @@ def _plan_output_registry() -> ReferenceMarkerRegistry | None:
 
 
 _PLAN_NAVIGATION_FIELDS = (
-    "_entries", "_ordered_keys", "_status_keys", "_active_ids",
+    "_entries", "_unread", "_ordered_keys", "_status_keys", "_active_ids",
     "_approval_candidate_ids", "_recovery_candidate_ids", "_active_keys",
     "_approval_candidate_keys", "_recovery_candidate_keys",
     "_expected_active_count", "_expected_approval_candidate_count",
@@ -399,6 +404,100 @@ def quarantine_listing(*directories: Path) -> tuple[str, ...] | None:
         except OSError:
             return None
     return tuple(sorted(names))
+
+
+@dataclass(frozen=True)
+class SetAsideRecords:
+    """HAMCP-777: the changes the survey of a start took out of use.
+
+    Every record of a plan in ``plan_ids``, and every task in ``task_ids``,
+    is left out of listings and refused by id; its files are not touched.
+    The steps in ``step_ids`` are only left out of listings.
+    ``bad_plans`` and ``bad_tasks`` name the records that are damaged
+    themselves, each once.
+    """
+
+    plan_ids: frozenset[str] = field(default_factory=frozenset)
+    task_ids: frozenset[str] = field(default_factory=frozenset)
+    step_ids: frozenset[str] = field(default_factory=frozenset)
+    bad_plans: frozenset[str] = field(default_factory=frozenset)
+    bad_tasks: frozenset[str] = field(default_factory=frozenset)
+
+
+NOTHING_SET_ASIDE = SetAsideRecords()
+
+
+def file_stamp(path: Path) -> tuple[int, int, int, int] | None:
+    """A file's identity and change stamp, or ``None`` without one."""
+
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    return (
+        status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
+    )
+
+
+def fence_follows(fence: Any, index: int) -> Callable[[Path], None]:
+    """HAMCP-829: a health scan's fence takes over the scan's own move.
+
+    Called right after ``collect_health`` moved a corrupt record, with no
+    ``await`` in between, so no other writer's change is taken over.
+    """
+
+    def moved(path: Path) -> None:
+        fence.files.pop(path, None)
+        fence.file_codes.pop(path, None)
+        tokens = list(fence.tokens)
+        tokens[index] = fence.sources[index][1]()
+        fence.tokens = tuple(tokens)
+
+    return moved
+
+
+def name_is_free(path: Path) -> bool:
+    """Only "not found" says that nothing is there. Any other error is raised."""
+
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def known_gone(path: Path) -> bool:
+    """Whether nothing is there. A name that cannot be looked up may exist."""
+
+    try:
+        return name_is_free(path)
+    except OSError:
+        return False
+
+
+def move_to_quarantine(path: Path, directory: Path) -> str | None:
+    """HAMCP-777: move one record away without losing it or another copy.
+
+    The name is ``<record>.<seconds>.corrupt``; a name in use is never
+    replaced, the seconds go up instead. ``moved``, or ``failed`` with the
+    record left where it is, or ``None`` when the record was already gone. A
+    name that cannot be looked up is not known to be free: ``failed``.
+    """
+
+    seconds = int(datetime.now().timestamp())
+    try:
+        for later in range(MAX_QUARANTINE_NAME_ATTEMPTS):
+            destination = directory / f"{path.stem}.{seconds + later}.corrupt"
+            if name_is_free(destination):
+                os.replace(path, destination)
+                return "moved"
+    except OSError:
+        try:
+            if name_is_free(path):
+                return None
+        except OSError:
+            pass
+    return "failed"
 
 
 class TerminalRecordMemo:
@@ -495,7 +594,13 @@ class PlanNavigationEntry:
 
 
 class ChangePlanRepository:
-    def __init__(self, root: str | Path, *, retention_days: int = 90):
+    def __init__(
+        self,
+        root: str | Path,
+        *,
+        retention_days: int = 90,
+        set_aside: SetAsideRecords = NOTHING_SET_ASIDE,
+    ):
         self.root = Path(root)
         self.quarantine = self.root / "quarantine"
         self.operational_root = self.root / OPERATIONAL_NAMESPACE
@@ -503,7 +608,15 @@ class ChangePlanRepository:
             self.operational_root / "quarantine"
         )
         self.retention_days = retention_days
-        self.corruption_count = 0
+        self._set_aside = set_aside
+        # HAMCP-777: the plans whose record this process could not use. Only
+        # a new start forgets one.
+        self._unusable: set[str] = set()
+        self._unmoved: set[str] = set()
+        self._counted: set[str] = set()
+        # HAMCP-830: not usable when last read.
+        self._lost: set[str] = set()
+        self.corruption_count = len(set_aside.bad_plans)
         self.write_failures = 0
         self.content_redactions = 0
         self.content_refusals = 0
@@ -523,6 +636,12 @@ class ChangePlanRepository:
         self._known_secrets: Callable[[], tuple[str, ...]] = tuple
         self._lock = threading.RLock()
         self._entries: dict[str, PlanNavigationEntry] = {}
+        # HAMCP-777: by plan id, the files that a scan could not read and
+        # that had no entry before it. The next look tries them again.
+        self._unread: dict[str, Path] = {}
+        # HAMCP-937: the files the last full scan read and refused, as it
+        # found them. A file it could not read is not one of them.
+        self._refused: dict[Path, tuple[int, int, int, int] | None] = {}
         self._ordered_keys: list[tuple[float, str]] = []
         self._status_keys: dict[str, list[tuple[float, str]]] = {}
         self._active_ids: set[str] = set()
@@ -622,6 +741,7 @@ class ChangePlanRepository:
         )
 
     def _remove_entry(self, plan_id: str) -> None:
+        self._unread.pop(plan_id, None)
         entry = self._entries.pop(plan_id, None)
         if entry is None:
             return
@@ -653,34 +773,146 @@ class ChangePlanRepository:
 
     def _put_entry(self, plan: ChangePlan, *, count_update: bool = True) -> None:
         self._remove_entry(plan.plan_id)
-        entry = self._navigation_entry(plan)
-        self._entries[plan.plan_id] = entry
+        self._insert_entry(self._navigation_entry(plan))
+        if count_update:
+            self.generation += 1
+            self.index_update_count += 1
+
+    def _keep_unread(
+        self, path: Path, earlier: dict[str, PlanNavigationEntry]
+    ) -> None:
+        """A scan could not read this file: that says nothing about its plan.
+
+        The plan stays indexed as it was. One that had no entry is noted, so
+        that the next look tries this one file again.
+        """
+
+        if path.stem in self._entries or path.stem in self._unread:
+            raise ChangePlanStorageError(
+                "Ambiguous governance record identifier"
+            )
+        entry = earlier.get(path.stem)
+        if entry is None:
+            self._unread[path.stem] = path
+        else:
+            self._insert_entry(entry)
+
+    def _read_again(self) -> None:
+        """Try the files that no scan could read, up to the first that fails.
+
+        So a look costs one failed read while the disk keeps failing, not one
+        for each file. The failed file goes to the end of the line.
+        """
+
+        for plan_id, path in tuple(self._unread.items()):
+            stamp = file_stamp(path)
+            try:
+                plan = self._load(path)
+            except ChangePlanStorageError as exc:
+                self._unread.pop(plan_id, None)
+                if not exc.file_refused:
+                    self._unread[plan_id] = path
+                    return
+                self._refused[path] = stamp
+                continue
+            self._unread.pop(plan_id, None)
+            if plan is not None:
+                self._put_entry(plan)
+                # The list projection was made without this plan.
+                self.index_rebuild_count += 1
+
+    def _insert_entry(self, entry: PlanNavigationEntry) -> None:
+        self._entries[entry.plan_id] = entry
         insort(self._ordered_keys, entry.order_key)
         insort(
             self._status_keys.setdefault(entry.effective_status, []),
             entry.order_key,
         )
         if not entry.terminal:
-            self._active_ids.add(plan.plan_id)
+            self._active_ids.add(entry.plan_id)
             insort(self._active_keys, entry.order_key)
             self._expected_active_count += 1
         if entry.approval_candidate:
-            self._approval_candidate_ids.add(plan.plan_id)
+            self._approval_candidate_ids.add(entry.plan_id)
             insort(self._approval_candidate_keys, entry.order_key)
             self._expected_approval_candidate_count += 1
         if entry.recovery_candidate:
-            self._recovery_candidate_ids.add(plan.plan_id)
+            self._recovery_candidate_ids.add(entry.plan_id)
             insort(self._recovery_candidate_keys, entry.order_key)
             self._expected_recovery_candidate_count += 1
         self._refresh_expected_active_signatures()
-        if count_update:
+
+    @property
+    def set_aside(self) -> SetAsideRecords:
+        return self._set_aside
+
+    def replace_set_aside(self, records: SetAsideRecords) -> None:
+        """HAMCP-777: take the set of a repeated survey, before any use.
+
+        The first survey can name a plan that then returns from quarantine.
+        A record that is no longer left out is read; without one the index
+        is not built a second time.
+        """
+
+        with self._lock:
+            before, self._set_aside = self._set_aside, records
+            self.corruption_count += (
+                len(records.bad_plans) - len(before.bad_plans)
+            )
+            for plan_id in records.plan_ids:
+                self._remove_entry(plan_id)
             self.generation += 1
-            self.index_update_count += 1
+            if any(
+                not known_gone(path)
+                for plan_id in before.plan_ids - records.plan_ids
+                for path in self._read_paths(plan_id) or ()
+            ):
+                self.rebuild_navigation_index()
+
+    def unusable_plan_ids(self) -> tuple[str, ...]:
+        """HAMCP-777: plans whose record could not be used since the start."""
+
+        with self._lock:
+            return tuple(sorted(self._unusable))
+
+    def unlisted_plan_ids(self) -> tuple[str, ...]:
+        """HAMCP-830: the plans that have a record but no usable one.
+
+        Set aside at the start, or not usable when last read.
+        """
+
+        with self._lock:
+            return tuple(sorted(self._set_aside.plan_ids | self._lost))
+
+    def is_listed(self, plan_id: str) -> bool:
+        return plan_id in self._entries
+
+    def is_unlisted(self, plan_id: str) -> bool:
+        return plan_id in self._set_aside.plan_ids or plan_id in self._lost
+
+    def _note_unusable(self, plan_id: str) -> None:
+        """Note a record that cannot be used, and count it once."""
+
+        self._unusable.add(plan_id)
+        self._lost.add(plan_id)
+        if plan_id not in self._counted:
+            self._counted.add(plan_id)
+            self.corruption_count += 1
+
+    def _left_out(self, path: Path) -> bool:
+        return path.stem in self._set_aside.plan_ids
+
+    def _refuse_set_aside(self, plan_id: str) -> None:
+        if plan_id in self._set_aside.plan_ids:
+            raise ChangePlanStorageError("Governance record is set aside")
 
     def _record_paths(self) -> list[Path]:
-        paths = sorted(self.root.glob("*.json")) + sorted(
-            self.operational_root.glob("*.json")
-        )
+        paths = [
+            path
+            for root in (self.root, self.operational_root)
+            for path in sorted(root.glob("*.json"))
+            if not self._left_out(path)
+        ]
         identifiers = [path.stem for path in paths]
         if len(identifiers) != len(set(identifiers)):
             raise ChangePlanStorageError(
@@ -730,16 +962,31 @@ class ChangePlanRepository:
         except ChangePlanStorageError:
             self._observed_directory_token = None
 
+    def _refused_by_last_scan(self, path: Path) -> bool:
+        """HAMCP-937: the last full scan read and refused this same file.
+
+        Such a file is not a record that an empty index has missed. Building
+        the index again finds nothing more, and made each health start over.
+        """
+
+        stamp = self._refused.get(path)
+        return stamp is not None and stamp == file_stamp(path)
+
     def _empty_index_has_persisted_records(self) -> bool:
         if self._entries:
             return False
-        return bool(
-            next(self.root.glob("*.json"), None)
-            or next(self.operational_root.glob("*.json"), None)
+        return any(
+            not self._left_out(path)
+            and path.stem not in self._unread
+            and not self._refused_by_last_scan(path)
+            for root in (self.root, self.operational_root)
+            for path in root.glob("*.json")
         )
 
     def _reset_navigation_index(self) -> None:
         self._entries.clear()
+        self._unread.clear()
+        self._refused = {}
         self._ordered_keys.clear()
         self._status_keys.clear()
         self._active_ids.clear()
@@ -757,6 +1004,7 @@ class ChangePlanRepository:
         self, *, count_full_history_scan: bool
     ) -> tuple[list[ChangePlan], dict[str, int]]:
         with self._lock:
+            earlier = dict(self._entries)
             self._reset_navigation_index()
             if count_full_history_scan:
                 self.full_history_scan_count += 1
@@ -764,9 +1012,14 @@ class ChangePlanRepository:
             paths = self._record_paths()
             plans: list[ChangePlan] = []
             for path in paths:
+                stamp = file_stamp(path)
                 try:
                     plan = self._load(path)
-                except ChangePlanStorageError:
+                except ChangePlanStorageError as exc:
+                    if exc.file_refused:
+                        self._refused[path] = stamp
+                    else:
+                        self._keep_unread(path, earlier)
                     continue
                 if plan is not None:
                     plans.append(plan)
@@ -835,6 +1088,8 @@ class ChangePlanRepository:
         if self._navigation_stale():
             self.index_invalidation_count += 1
             self.rebuild_navigation_index()
+        elif self._unread:
+            self._read_again()
 
     def projection_fence(self) -> tuple[Any, ...]:
         """HAMCP-738 D1a: what a background projection pass must still see
@@ -874,6 +1129,10 @@ class ChangePlanRepository:
                             str(Path(entry.path))
                             for entry in entries
                             if entry.name.endswith(".json")
+                            and not self._left_out(Path(entry.path))
+                            # HAMCP-830: noted as unusable, so not read.
+                            and entry.name.removesuffix(".json")
+                            not in self._lost
                         )
                 if len(paths) != len(evidence) or paths != {
                     observed.path for observed in evidence.values()
@@ -1032,9 +1291,18 @@ class ChangePlanRepository:
             return tuple(key[1] for key in keys)
 
     def active_plan_ids(self) -> tuple[str, ...]:
+        """The plans that are open, and those that nobody could read yet.
+
+        One of the latter may be open. Its reader meets the storage error, so
+        a new plan is refused rather than stored beside it.
+        """
+
         with self._lock:
             self._ensure_navigation_index()
-            return tuple(plan_id for _, plan_id in self._active_keys)
+            return (
+                *(plan_id for _, plan_id in self._active_keys),
+                *(item for item in self._unread if PLAN_ID.fullmatch(item)),
+            )
 
     def approval_candidate_ids(self) -> tuple[str, ...]:
         with self._lock:
@@ -1200,6 +1468,7 @@ class ChangePlanRepository:
         return value
 
     def save(self, plan: ChangePlan) -> None:
+        self._refuse_set_aside(plan.plan_id)
         path = self._path_for_plan(plan)
         other = (
             self._path(plan.plan_id)
@@ -1244,6 +1513,7 @@ class ChangePlanRepository:
         paths = self._read_paths(plan_id)
         if paths is None:
             return None
+        self._refuse_set_aside(plan_id)
         with self._lock:
             existing = [path for path in paths if path.exists()]
             if len(existing) > 1:
@@ -1265,17 +1535,25 @@ class ChangePlanRepository:
                         self._mark_navigation_current()
             return plan
 
-    def read_for_inspection(self, plan_id: str) -> ChangePlan | None:
+    def read_for_inspection(
+        self, plan_id: str, *, allow_identity_mismatch: bool = False
+    ) -> ChangePlan | None:
         """HAMCP-253: read one plan record as stored, with no side effects.
 
         Unlike ``get`` this never quarantines a corrupt record and never
         updates the navigation index, so a corrupt record stays in place and
         reads as unreadable on every inspection. An identifier whose file is
         already quarantined is reported as a storage error, not as missing.
+
+        HAMCP-953: a file that holds the record of another plan is refused,
+        because the caller would decide about the wrong plan or save it.
+        ``allow_identity_mismatch`` is only for a caller that shows the
+        record.
         """
         paths = self._read_paths(plan_id)
         if paths is None:
             return None
+        self._refuse_set_aside(plan_id)
         with self._lock:
             existing = [path for path in paths if path.exists()]
             if len(existing) > 1:
@@ -1293,7 +1571,20 @@ class ChangePlanRepository:
                         "Governance record identifier is quarantined"
                     )
                 return None
-            return self._load(existing[0], quarantine_corrupt=False)
+            plan = self._load(
+                existing[0], quarantine_corrupt=False, inspect=True
+            )
+            if (
+                plan is not None
+                and plan.plan_id != plan_id
+                and not allow_identity_mismatch
+            ):
+                refusal = ChangePlanStorageError(
+                    "Governance record identity is not its file name"
+                )
+                refusal.file_refused = True
+                raise refusal
+            return plan
 
     def read_all_for_inspection(self) -> list[ChangePlan]:
         """HAMCP-253: every readable plan as stored, with no side effects.
@@ -1307,7 +1598,9 @@ class ChangePlanRepository:
             plans: list[ChangePlan] = []
             for path in self._record_paths():
                 try:
-                    plan = self._load(path, quarantine_corrupt=False)
+                    plan = self._load(
+                        path, quarantine_corrupt=False, inspect=True
+                    )
                 except ChangePlanStorageError:
                     continue
                 if plan is not None:
@@ -1322,7 +1615,19 @@ class ChangePlanRepository:
         before_quarantine: Callable[[], None] | None = None,
         evidence: dict[str, PlanRecordEvidence] | None = None,
         reuse_terminal: bool = False,
+        own_identity: bool = True,
+        inspect: bool = False,
     ) -> ChangePlan | None:
+        """Read one record file.
+
+        HAMCP-777: a record that holds another identity than its file name is
+        noted and refused, because its writer would save it back under the id
+        inside, over that other plan. It is not a corrupt one: the file stays
+        as found. ``own_identity=False`` is for a reader that refuses it
+        itself. ``inspect`` only shows what is stored and notes nothing
+        (HAMCP-253).
+        """
+
         try:
             with self._lock:
                 if evidence is None:
@@ -1334,11 +1639,24 @@ class ChangePlanRepository:
                         if reuse_terminal else None
                     )
                     if reused is not None:
+                        self._lost.discard(path.stem)
                         evidence[reused.plan_id] = observed
                         return reused
                 value = json.loads(text)
             plan = ChangePlan.from_dict(value)
             self.records_deserialized += 1
+            if inspect:
+                pass
+            elif plan.plan_id != path.stem:
+                self._note_unusable(path.stem)
+                if own_identity:
+                    refusal = ChangePlanStorageError(
+                        "Governance record identity is not its file name"
+                    )
+                    refusal.file_refused = True
+                    raise refusal
+            else:
+                self._lost.discard(path.stem)
             terminal = is_terminal_plan(plan)
             if terminal:
                 self.terminal_records_deserialized += 1
@@ -1352,13 +1670,21 @@ class ChangePlanRepository:
         except FileNotFoundError:
             return None
         except OSError as exc:
-            raise ChangePlanStorageError("Governance record read failed") from exc
+            if not inspect:
+                self._note_unusable(path.stem)
+            refusal = ChangePlanStorageError("Governance record read failed")
+            refusal.file_refused = isinstance(exc, IsADirectoryError)
+            raise refusal from exc
         except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+            if not inspect:
+                self._note_unusable(path.stem)
             if before_quarantine is not None:
                 before_quarantine()
             if quarantine_corrupt:
                 self._quarantine(path)
-            raise ChangePlanStorageError("Governance record is corrupt") from exc
+            refusal = ChangePlanStorageError("Governance record is corrupt")
+            refusal.file_refused = True
+            raise refusal from exc
 
     def list(self) -> list[ChangePlan]:
         plans, _evidence = self._scan_and_rebuild(
@@ -1373,6 +1699,7 @@ class ChangePlanRepository:
         watch: Callable[[Path], None],
         evidence: dict[str, PlanRecordEvidence] | None = None,
         reuse_terminal: bool = False,
+        moved: Callable[[Path], None] | None = None,
     ) -> list[ChangePlan]:
         """Validate once and stage the existing navigation projection cooperatively.
 
@@ -1383,6 +1710,12 @@ class ChangePlanRepository:
         ``reuse_terminal`` a terminal record whose exact bytes were already
         decoded in this process is returned from the health memo instead of
         being decoded again (HAMCP-097); every record is still read.
+
+        HAMCP-829: a record that cannot be used is left out and noted, and
+        the others are returned. A corrupt one is moved to quarantine at the
+        very end, with no ``await`` between the last check and the publish;
+        ``moved`` then lets the caller take its own fence along. One that
+        could not be moved before is not tried again here.
         """
         generation, directory = self.generation, self._directory_token()
 
@@ -1396,25 +1729,39 @@ class ChangePlanRepository:
             setattr(staged, name, type(getattr(self, name))())
         staged._refresh_expected_active_signatures()
         plans = []
+        corrupt: dict[Path, Any] = {}
+        refused: dict[Path, Any] = {}
         self.full_history_scan_count += 1
         for root in (self.root, self.operational_root):
             with os.scandir(root) as entries:
                 for entry in entries:
                     await asyncio.sleep(0)
                     check()
-                    if not entry.name.endswith(".json"):
-                        continue
                     path = Path(entry.path)
+                    if not entry.name.endswith(".json") or self._left_out(path):
+                        continue
                     watch(path)
-                    with self._lock:
-                        plan = self._load(
-                            path, before_quarantine=check, evidence=evidence,
-                            reuse_terminal=reuse_terminal,
-                        )
+                    stamp = file_stamp(path)
+                    damaged = partial(corrupt.__setitem__, path, stamp)
+                    try:
+                        with self._lock:
+                            plan = self._load(
+                                path, quarantine_corrupt=False,
+                                before_quarantine=damaged, evidence=evidence,
+                                reuse_terminal=reuse_terminal,
+                            )
+                    except ChangePlanStorageError as exc:
+                        check()
+                        if exc.file_refused:
+                            refused[path] = stamp
+                        else:
+                            staged._keep_unread(path, self._entries)
+                        continue
                     check()
                     if plan is None:
                         raise ChangePlanStorageError("Governance record is missing")
                     if (plan.plan_id in staged._entries
+                            or plan.plan_id in staged._unread
                             or path != self._path_for_plan(plan)):
                         raise ChangePlanStorageError("Ambiguous governance record identifier")
                     staged._put_entry(plan, count_update=False)
@@ -1430,6 +1777,17 @@ class ChangePlanRepository:
             changed |= getattr(self, name) != getattr(staged, name)
         with self._lock:
             check()
+            for path, stamp in corrupt.items():
+                if path.stem in self._unmoved:
+                    continue
+                if file_stamp(path) != stamp:
+                    raise PlanHealthSnapshotSuperseded(
+                        "health_snapshot_superseded"
+                    )
+                self._quarantine(path)
+                changed = True
+                if moved is not None:
+                    moved(path)
             if changed:
                 for name in _PLAN_NAVIGATION_FIELDS:
                     setattr(self, name, getattr(staged, name))
@@ -1437,45 +1795,58 @@ class ChangePlanRepository:
                 self.index_rebuild_count += 1
                 self.index_invalidation_count += 1
                 self._mark_navigation_current()
+            self._refused = refused
         return sorted(plans, key=lambda plan: plan.created_at, reverse=True)
 
-    def _quarantine(self, path: Path) -> None:
+    def _quarantine(self, path: Path, *, remove: bool = False) -> None:
         with self._lock:
             # HAMCP-738 D1a (G7): the move is this store's own edit.
             current = self._directory_token_current()
             try:
-                self._quarantine_record(path)
+                self._quarantine_record(path, remove=remove)
             finally:
                 self._refresh_after_own_edit(current)
 
-    def _quarantine_record(self, path: Path) -> None:
-        self.corruption_count += 1
-        self.quarantine_generation += 1
-        self._remove_entry(path.stem)
-        self.generation += 1
-        self.index_invalidation_count += 1
-        try:
-            quarantine = (
-                self.operational_quarantine
-                if path.parent == self.operational_root
-                else self.quarantine
-            )
-            destination = quarantine / (
-                f"{path.stem}.{int(datetime.now().timestamp())}.corrupt"
-            )
-            os.replace(path, destination)
-        except OSError:
+    def _quarantine_record(self, path: Path, *, remove: bool) -> None:
+        """Move a record away; ``remove`` deletes one that cannot be moved.
+
+        HAMCP-777: only the HAMCP-542 pass removes. Any other record stays
+        where it is when the move fails.
+        """
+
+        self._note_unusable(path.stem)
+        known = path.stem in self._unmoved and path.stem not in self._entries
+        outcome = move_to_quarantine(
+            path,
+            self.operational_quarantine
+            if path.parent == self.operational_root
+            else self.quarantine,
+        )
+        if outcome == "failed" and remove:
             try:
                 path.unlink()
             except FileNotFoundError:
-                # Already gone: this call wrote nothing.
-                return
+                outcome = None
             except OSError:
-                self.quarantine_outcomes["failed"] += 1
-                return
-            self.quarantine_outcomes["removed"] += 1
+                pass
+            else:
+                outcome = "removed"
+        # HAMCP-829: a record that stays again, and is not indexed, changed
+        # nothing. A read of it must not make the next health start over.
+        if not (known and outcome == "failed"):
+            self.quarantine_generation += 1
+            self._remove_entry(path.stem)
+            self.generation += 1
+            self.index_invalidation_count += 1
+        if outcome == "failed":
+            self._unmoved.add(path.stem)
         else:
-            self.quarantine_outcomes["moved"] += 1
+            self._unmoved.discard(path.stem)
+            # A record that comes back and is damaged again counts again.
+            self._counted.discard(path.stem)
+        # ``None``: already gone, this call wrote nothing.
+        if outcome is not None:
+            self.quarantine_outcomes[outcome] += 1
 
     def restore_quarantined_records(self) -> dict[str, Any]:
         """HAMCP-213 batch 4 (H6): return rollback-quarantined plans to service.
@@ -1641,6 +2012,13 @@ class ChangePlanRepository:
                 verified.append((path, raw))
         if not verified:
             return
+        if plan_id in self._set_aside.plan_ids:
+            # HAMCP-777: this change is out of use until the next start.
+            retained.extend(
+                {"record": path.name, "reason": "change_set_aside"}
+                for path, _raw in verified
+            )
+            return
         destination = root / f"{plan_id}.json"
         other = (
             self._path(plan_id)
@@ -1697,30 +2075,83 @@ class ChangePlanRepository:
                 pass
         restored.append(plan_id)
 
-    def cleanup(self, *, now: datetime | None = None) -> int:
-        now = now or datetime.now(timezone.utc)
-        cutoff = now - timedelta(days=self.retention_days)
-        removed = 0
+    def aged(self, now: datetime) -> dict[str, tuple[Any, ...]]:
+        """The ended records older than the retention period, by plan id.
+
+        HAMCP-878: each with its file's identity, taken before the content
+        that proves "ended and too old" was read. ``cleanup`` removes only a
+        file that still has it; every save makes a new file.
+        """
+
         with self._lock:
-            candidates = tuple(self._entries.values())
-        for entry in candidates:
-            if not entry.terminal:
-                continue
-            try:
-                updated = datetime.fromisoformat(entry.updated_at)
-            except ValueError:
-                continue
-            if updated < cutoff:
+            listed = tuple(self._entries.values())
+        found = {}
+        for entry in listed:
+            if self._past_retention(entry, now):
+                identity = self._file_identity(entry.plan_id)
+                if identity is not None and self._still_ended(entry):
+                    found[entry.plan_id] = identity
+        return found
+
+    def _file_identity(self, plan_id: str) -> tuple[Any, ...] | None:
+        """``record_fence`` without the counters that each removal moves."""
+
+        fence = self.record_fence(plan_id)
+        return None if fence is None else fence[2:]
+
+    def _past_retention(self, entry: PlanNavigationEntry, now: datetime) -> bool:
+        if not entry.terminal:
+            return False
+        try:
+            return datetime.fromisoformat(
+                entry.updated_at
+            ) < now - timedelta(days=self.retention_days)
+        except ValueError:
+            return False
+
+    def _still_ended(self, entry: PlanNavigationEntry) -> bool:
+        """HAMCP-878: whether the stored record is still the ended one listed."""
+
+        path = self._path(entry.plan_id, operational=entry.operational)
+        try:
+            plan = self._load(path, quarantine_corrupt=False)
+        except ChangePlanStorageError:
+            return False
+        return plan is not None and self._navigation_entry(
+            plan
+        ) == entry
+
+    def cleanup(
+        self,
+        *,
+        now: datetime | None = None,
+        keep: frozenset[str] = frozenset(),
+        aged: dict[str, tuple[Any, ...]] | None = None,
+        unchanged: Callable[[str], bool] = lambda _plan_id: True,
+    ) -> int:
+        """Remove aged ended records, except those of the plans in ``keep``.
+
+        ``aged`` is what this store's ``aged`` answered before ``keep`` was
+        decided. A record whose file is another one by now stays, and so does
+        one for which ``unchanged`` says no.
+        """
+
+        if aged is None:
+            aged = self.aged(now or datetime.now(timezone.utc))
+        removed = 0
+        for plan_id, identity in aged.items():
+            if plan_id not in keep:
                 try:
-                    path = self._path(
-                        entry.plan_id, operational=entry.operational
-                    )
                     with self._lock:
+                        if self._file_identity(
+                            plan_id
+                        ) != identity or not unchanged(plan_id):
+                            continue
                         # HAMCP-738 D1a (G7): refresh the token after this
                         # store's own removal only if it was current before.
                         current = self._directory_token_current()
-                        path.unlink(missing_ok=True)
-                        self._remove_entry(entry.plan_id)
+                        Path(identity[0]).unlink(missing_ok=True)
+                        self._remove_entry(plan_id)
                         self.generation += 1
                         self.index_update_count += 1
                         self._refresh_after_own_edit(current)
@@ -1857,7 +2288,7 @@ class ChangePlanRepository:
         self, path: Path, counts: dict[str, int]
     ) -> None:
         failed = self.quarantine_outcomes["failed"]
-        self._quarantine(path)
+        self._quarantine(path, remove=True)
         self.health_record_memo.forget(str(path))
         if self.quarantine_outcomes["failed"] != failed:
             counts["failed"] += 1
@@ -1867,6 +2298,8 @@ class ChangePlanRepository:
     def recover_incomplete(self, timestamp: str) -> int:
         recovered = 0
         for plan_id in self.active_plan_ids():
+            if plan_id in self._unread:
+                continue
             plan = self.get(plan_id)
             if plan is None:
                 continue
@@ -2147,10 +2580,12 @@ class ChangePlanRepository:
         with self._lock:
             if not validated:
                 self._ensure_navigation_index()
-            plan_count = len(self._entries)
+            unlisted = self.unlisted_plan_ids()
+            plan_count = len(set(self._entries).union(unlisted))
+            damaged = unlisted or self._unusable
         return {
             "configured": True,
-            "status": "healthy",
+            "status": "degraded" if damaged else "healthy",
             "total_plans": plan_count,
             "corruption_count": self.corruption_count,
             "write_failures": self.write_failures,

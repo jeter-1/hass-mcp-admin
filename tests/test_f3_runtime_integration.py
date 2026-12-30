@@ -97,14 +97,9 @@ from tests.test_2_1a_operational_backup import (  # noqa: E402
 
 
 from ha_mcp_engineering import application
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from tests import test_beta24_pre_rc_hardening as gateway_fixtures
 from tests.test_beta_observability import preserve_create_application_state
 from tests.test_catalog_readiness import application_gateway
-
-
-async def _provider_identity():
-    return {"slug": "core_ha_mcp", "evidence_hash": "a" * 64}
 
 
 class _AbsentStateReader:
@@ -534,9 +529,6 @@ class F3IngressReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "csrf": self._hidden(body, "csrf"),
             "record_generation": self._hidden(body, "record_generation"),
             "prepared_hash": self._hidden(body, "prepared_hash"),
-            "hold_generation_binding": self._hidden(
-                body, "hold_generation_binding"
-            ),
             "action": action,
         }
 
@@ -554,6 +546,12 @@ class F3IngressReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.runtime.calls[0]["authorized_principal"],
             "home_assistant_admin_ingress:admin-fixture",
+        )
+        # The holds as the page showed them are kept with its token; a hold
+        # key names a target, so the form does not carry them.
+        self.assertNotIn("hold_generation_binding", review.text)
+        self.assertEqual(
+            self.runtime.calls[0]["hold_generation_binding"], "automation:fixture:7"
         )
         replay = await self.client.post(
             "/f3/child-f3-ingress/reconcile", data=form
@@ -662,7 +660,6 @@ class F3ConfigurationActivationTests(ConfigurationPlanTestCase):
             configuration_gateway=_ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime
@@ -736,7 +733,6 @@ class F3ConfigurationActivationTests(ConfigurationPlanTestCase):
             configuration_gateway=_ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         second_service.f3_runtime = second_runtime
@@ -798,7 +794,6 @@ class F3ConfigurationActivationTests(ConfigurationPlanTestCase):
             configuration_gateway=_ExactFakeConfigurationGateway(self.gateway),
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         reconstructed_service.f3_runtime = reconstructed
@@ -1197,7 +1192,6 @@ class F3OperationalActivationTests(_OperationalActivationBase):
             configuration_gateway=_UnusedExactConfigurationGateway(),
             backup_gateway=None,
             lifecycle_gateway=self.lifecycle,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime
@@ -1410,7 +1404,6 @@ class F3OperationalActivationTests(_OperationalActivationBase):
             configuration_gateway=_UnusedExactConfigurationGateway(),
             backup_gateway=None,
             lifecycle_gateway=self.lifecycle,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = reconstructed
@@ -1501,7 +1494,6 @@ class F3BackupActivationTests(_OperationalActivationBase):
             configuration_gateway=_UnusedExactConfigurationGateway(),
             backup_gateway=self.gateway,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime
@@ -1539,9 +1531,8 @@ class ReadinessLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.fixture.asyncTearDown()
 
-    async def _request(self, path='/ready', *, reconciled=True, deadline_elapsed=False):
-        gateway, app = application_gateway(
-            self.runtime, reconciled=reconciled, deadline_elapsed=deadline_elapsed)
+    async def _request(self, path='/ready'):
+        gateway, app = application_gateway(self.runtime)
         with patch.object(application, 'GOVERNANCE', gateway._test_governance):
             status, body = await gateway_fixtures.CatalogReadinessBarrierTests.request(gateway, path)
         return status, json.loads(body), app.calls
@@ -1556,12 +1547,12 @@ class ReadinessLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pending_failed_initialization_then_success_is_truthful(self):
         from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration
-        from tests.test_f3_runtime_integration import _ExactFakeConfigurationGateway, _provider_identity
+        from tests.test_f3_runtime_integration import _ExactFakeConfigurationGateway
         self.runtime = F3RuntimeIntegration(
             service=self.service, storage_root=str(self.fixture.root / 'plans'),
             configuration_gateway=_ExactFakeConfigurationGateway(self.fixture.gateway),
             backup_gateway=None, lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity, retention_days=90,
+            retention_days=90,
         )
         self.service.f3_runtime = self.runtime
         status, state, _ = await self._request()
@@ -1787,7 +1778,7 @@ class ReadinessLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.runtime.readiness_state()['execution_ready'])
         self.assertEqual(len(result), 1)
 
-    async def test_gateway_security_and_catalog_barriers_remain_in_force_under_fault(self):
+    async def test_gateway_security_barriers_remain_in_force_under_fault(self):
         with patch.object(self.runtime.children, 'health', side_effect=RuntimeError('synthetic-private')):
             with self.assertRaises(RuntimeError):
                 self.runtime.health()
@@ -1806,20 +1797,14 @@ class ReadinessLifecycleTests(unittest.IsolatedAsyncioTestCase):
                           Mock(), send)
             self.assertEqual(messages[0]['status'], 421)
         self.assertEqual(app.calls, 0)
-        status, state, calls = await self._request(reconciled=False)
-        self.assertEqual((status, calls), (503, 0))
-        self.assertEqual(state['status'], 'initial_reconciliation_pending')
-        self.assertFalse(state['accepting_mcp_requests'])
-        # HAMCP-350 (inverted): once the bounded startup wait has elapsed the
-        # authenticated endpoint serves the native catalog while /ready stays
-        # pending until the first ha-mcp reconcile returns.
-        status, state, calls = await self._request(reconciled=False, deadline_elapsed=True)
-        self.assertEqual((status, calls), (503, 0))
-        self.assertEqual(state['status'], 'initial_reconciliation_pending')
-        self.assertTrue(state['initial_reconciliation_deadline_elapsed'])
+        # HAMCP-897: a configured ha-mcp address holds nothing back. No start-up
+        # reconcile exists, so the endpoint serves the native catalog at once.
+        status, state, calls = await self._request()
+        self.assertEqual((status, calls), (200, 0))
+        self.assertFalse(state['initial_reconciliation_required'])
+        self.assertTrue(state['initial_reconciliation_complete'])
         self.assertTrue(state['accepting_mcp_requests'])
-        status, _, calls = await self._request(
-            f'/{gateway_fixtures.SECRET}/mcp', reconciled=False, deadline_elapsed=True)
+        status, _, calls = await self._request(f'/{gateway_fixtures.SECRET}/mcp')
         self.assertEqual((status, calls), (200, 1))
 
 
@@ -2164,7 +2149,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

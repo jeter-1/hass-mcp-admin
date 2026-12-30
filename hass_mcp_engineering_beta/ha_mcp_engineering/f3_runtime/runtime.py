@@ -55,6 +55,14 @@ from ..f3.contracts import (
     ObservationResult,
     VerificationResult,
 )
+from ..governance.set_aside import (
+    MissingRecord,
+    SetAsideChange,
+    StartSurvey,
+    changes_with_a_missing_record,
+    prove_locks,
+    stored_lock_hash,
+)
 from ..f3.locks import (
     DurableLockError,
     DurableLockStore,
@@ -63,8 +71,10 @@ from ..f3.locks import (
     LockOwnershipError,
     LockStorageError,
     LockWaitCancelled,
+    SetAsideLocks,
     StaleRecoveryAction,
     StaleRecoveryDecision,
+    publish_set_aside_locks,
 )
 from ..f3.models import (
     EXECUTION_CLASS_POST_INTENT,
@@ -100,6 +110,7 @@ from ..f3.operational_adapter import (
 from ..f3.operational_models import (
     CAPABILITY_IDENTITIES,
     EVIDENCE_DEADLINE_SECONDS,
+    LEGACY_PROVIDER_IDENTITIES,
     OPERATIONAL_ADAPTER_ID,
     OPERATIONAL_EVIDENCE_PROJECTION_MODEL,
     OPERATIONAL_PREPARED_AUTHORITY_MODEL,
@@ -217,11 +228,18 @@ from ..governance.resources import (
     storage_helper_restore_proposal,
     storage_helper_unrecognized_fields,
 )
-from ..governance.task_models import ExecutionTaskState, TERMINAL_TASK_STATES
+from ..governance.task_models import (
+    ExecutionTask,
+    ExecutionTaskState,
+    TERMINAL_TASK_STATES,
+)
 from ..governance.storage import (
     ChangePlanStorageError,
+    NOTHING_SET_ASIDE,
     TERMINAL_STATUSES,
+    fence_follows,
     is_terminal_plan,
+    name_is_free,
 )
 from ..governance.task_storage import ExecutionTaskStorageError
 from ..request_context import begin_request, current_telemetry, end_request
@@ -255,6 +273,7 @@ from .repository import (
     UNRECORDED_LOCKS_OTHER_CLAIM_CODE,
     canonical_hash,
     child_declaration,
+    declared_record_operation,
     deterministic_child_id,
 )
 
@@ -313,6 +332,9 @@ _FIRST_CONTRACT_RESTART_MARK = {
 UNRESOLVED_DISPATCH_HOLD_REASON = "manual_review_unresolved_dispatch"
 # HAMCP-797: why a sent child was settled without a read after its parent ended.
 TERMINAL_PARENT_UNVERIFIED_REASON = "terminal_parent_unverified"
+# HAMCP-898: why a sent child was settled without a read when its plan names
+# the retired ha-mcp provider.
+RETIRED_PROVIDER_UNVERIFIED_REASON = "retired_provider_unverified"
 # HAMCP-797, D137b: the closed set whose unconfirmed lock ends 24 hours after
 # the operation was sent. A new capability is not in it by itself.
 _TIMED_HOLD_CAPABILITIES = frozenset(
@@ -325,6 +347,10 @@ _TIMED_HOLD_CAPABILITIES = frozenset(
     }
 )
 _TIMED_HOLD_PERIOD = timedelta(hours=24)
+# HAMCP-898: the one operation of the retired ha-mcp provider that is not in the
+# timed set. A hold on it would last for ever, so its own locks end with its
+# settlement, as after the one final read of a dashboard save.
+_HA_MCP_RELEASED_CAPABILITIES = frozenset({DASHBOARD_CAPABILITY_ID})
 # HAMCP-732: the one operation that takes its own Core authority away, and the
 # closes of the Core connection that a restart causes.
 _CORE_RESTART_CAPABILITY = "restart_home_assistant_core"
@@ -362,6 +388,12 @@ _LASTING_HOLD_CAPABILITIES = frozenset(
         "set_installed_home_assistant_addon_options",
     }
 )
+# HAMCP-860 (A2.8): every add-on operation Engineering can send through
+# Supervisor. Closed: a new one must also be in the timed or the lasting set.
+_NATIVE_ADDON_CAPABILITIES = _LASTING_HOLD_CAPABILITIES | {
+    "restart_installed_home_assistant_addon",
+    "restart_engineering_addon_self",
+}
 # HAMCP-797: no rollback plan is ever built with these operations, so such a
 # child is not an undo even when its plan is gone. Closed: anything new is held.
 _NEVER_AN_UNDO_CAPABILITIES = frozenset(
@@ -371,6 +403,38 @@ _NEVER_AN_UNDO_CAPABILITIES = frozenset(
 # outcome are released; an unresolved manual-review child keeps only its
 # declared target keys and releases its shared dependency keys.
 TERMINAL_POST_INTENT_LOCK_RELEASE = "terminal_post_intent_lock_release"
+
+# HAMCP-777: what a refused step says when a damaged record is in the way. The
+# backup sentences are one fixed rule; keep the wording.
+_RESTORE_WHOLE_BACKUP = (
+    "Restore the add-on backup from before the damage: the whole backup, not "
+    "one file. Restore an add-on backup only when more than 24 hours have "
+    "passed since that backup finished. If not, stop the add-on and wait "
+    "before you restore. The add-on starts by itself after a restore."
+)
+# A stored task text ends after 320 characters, too few for the rule. The task
+# stores this sentence; ``pre_dispatch_refusal`` answers with the whole rule.
+_RESTORE_WHOLE_BACKUP_STORED = (
+    "Restore the whole add-on backup from before the damage, but only one "
+    "that finished more than 24 hours ago."
+)
+_SET_ASIDE_REFUSAL = (
+    "Change {plan_id} is set aside because its stored record is damaged or "
+    "cannot be used. It reserves a lock this operation needs. Nothing was "
+    "sent for this step. "
+)
+_ENDS_AFTER_SEND = (
+    "That lock ends by itself 24 hours after the change was sent."
+)
+_UNREADABLE_TASK_REFUSAL = (
+    "A stored task record could not be read, so it is not known which locks "
+    "it needs. Nothing was sent for this step. Restart the add-on once. If "
+    "this stays: " + _RESTORE_WHOLE_BACKUP_STORED
+)
+# The check of a refusal, by the kind of text that replaces its detail.
+_LOCK_CHECK = "lock_acquisition"
+_LEGACY_TASK_CHECK = "legacy_task_conflict"
+MAX_REFUSAL_DETAILS = 64
 
 
 @dataclass(frozen=True)
@@ -547,6 +611,66 @@ def _historical_policy(plan: Any) -> bool:
         plan.policy_decision is not None
         and plan.policy_decision.policy_version != POLICY_VERSION
     )
+
+
+def _ha_mcp_plan_reason(plan: Any) -> str | None:
+    """HAMCP-898: the closed reason when a stored plan names ha-mcp, else None.
+
+    A plan keeps its provider for life. Nothing sends or reads through ha-mcp
+    any more, so such a plan is only loaded, shown and ended.
+    """
+
+    operational = getattr(plan, "operational", None)
+    if operational is None:
+        return None
+    provider = getattr(operational, "provider", None)
+    if plan.operation is not ChangeOperation.UPDATE_DASHBOARD:
+        legacy = LEGACY_PROVIDER_IDENTITIES.get(plan.operation.value)
+        return (
+            "operational_plan_predates_native_provider"
+            if legacy is not None and provider == legacy
+            else None
+        )
+    # HAMCP-641: a dashboard save that went through ha-mcp holds a v1 authority.
+    baseline = getattr(operational, "baseline", None)
+    identity = (
+        baseline.get("dashboard_operational_identity")
+        if isinstance(baseline, dict)
+        else None
+    )
+    authority = identity.get("authority") if isinstance(identity, dict) else None
+    evidence = getattr(operational, "provider_capability_evidence", None)
+    return (
+        "dashboard_plan_predates_native_save"
+        if provider == PRE_NATIVE_DASHBOARD_PROVIDER
+        or (
+            isinstance(authority, dict)
+            and authority.get("model") == LEGACY_PROVIDER_AUTHORITY_MODEL
+        )
+        or (
+            isinstance(evidence, dict)
+            and evidence.get("tool") == PRE_NATIVE_DASHBOARD_TOOL
+        )
+        else None
+    )
+
+
+def _unsent_end_codes(retired_provider: bool) -> tuple[str, ...]:
+    """Why recovery ended a never-sent child."""
+
+    return ("provider_not_admitted" if retired_provider else "plan_expired",)
+
+
+def _refuse_ha_mcp_plan(plan: Any) -> None:
+    """HAMCP-898: refuse such a plan by name, before any read or send."""
+
+    reason = _ha_mcp_plan_reason(plan)
+    if reason is not None:
+        raise GovernanceError(
+            ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
+            details={"resource_id": plan.plan_id, "reason": reason},
+            retryable=False,
+        )
 
 
 def _operator_cancelled(record: Any) -> bool:
@@ -748,6 +872,138 @@ def _safety_critical_bundle_fields(record: Any) -> dict[str, Any]:
     return fields
 
 
+def _remove_restart_marks(plan: Any) -> None:
+    """HAMCP-889: undo exactly what the start wrote on an unfinished v2 plan."""
+
+    if plan.configuration_check_status == "not_run_after_restart":
+        plan.configuration_check_status = "not_run"
+    for operation in plan.operations:
+        if operation.execution_receipt != _STEP_RESTART_MARK:
+            continue
+        # 2.20.0 left it also on a step that it sent afterwards.
+        operation.execution_receipt = None
+        if (
+            operation.execution_status
+            is StepExecutionStatus.NOT_ATTEMPTED_DEPENDENCY_FAILURE
+        ):
+            operation.execution_status = StepExecutionStatus.PENDING
+
+
+# HAMCP-883, HAMCP-911: the text ``ChangePlanRepository.recover_incomplete``
+# writes on an interrupted plan of which it saw no write.
+_START_FAILURES = (
+    (
+        "operational_provider_unavailable",
+        "An operational apply was interrupted before provider dispatch.",
+    ),
+    (
+        "backup_creation_failed",
+        "An operational apply was interrupted before provider dispatch.",
+    ),
+    (
+        "configuration_apply_failed",
+        "A non-mutating operation failure was recovered after server restart; "
+        "execution was not resumed.",
+    ),
+)
+
+
+# For a plan stored as failed for another reason, although a step of it was sent,
+# when it has no text of its own.
+_ALREADY_FAILED = {
+    "error_code": "configuration_apply_failed",
+    "reason": (
+        "The plan was already stored as failed. Its sent steps are still "
+        "checked, and no further step is sent."
+    ),
+}
+
+
+def _has_start_text(plan: Any) -> bool:
+    """Whether the plan's failure text is exactly what the start writes."""
+
+    info = plan.failure_information
+    if not info:
+        return False
+    if plan.contract_version == 1:
+        return info == _FIRST_CONTRACT_RESTART_MARK
+    return (
+        info.get("error_code"), info.get("reason")
+    ) in _START_FAILURES and not any(
+        value
+        for key, value in info.items()
+        if key not in {"error_code", "reason"}
+    )
+
+
+def _only_interrupted(plan: Any) -> bool:
+    """Whether only the start's own marks say that ``plan`` failed; read-only."""
+
+    failed = plan.status is PlanStatus.FAILED
+    # The start always writes its text: failed without it is not its own.
+    if (failed or plan.failure_information) and not _has_start_text(plan):
+        return False
+    if (
+        failed
+        and plan.contract_version != 1
+        and plan.execution_outcome != "not_applied"
+    ):
+        return False
+    # While a sent step is still checked, its plan stores that step as failed.
+    checking = plan.execution_outcome == "observing" and plan.status in {
+        PlanStatus.VERIFICATION_REQUIRED,
+        PlanStatus.EXPIRED,
+    }
+    for operation in plan.operations:
+        status = operation.execution_status
+        marked = operation.execution_receipt == _STEP_RESTART_MARK
+        if operation.failure_information or (
+            operation.execution_receipt and not marked
+        ):
+            return False
+        if status is StepExecutionStatus.PENDING:
+            if marked:
+                return False
+        elif status is StepExecutionStatus.NOT_ATTEMPTED_DEPENDENCY_FAILURE:
+            if not marked:
+                return False
+        elif status is StepExecutionStatus.FAILED:
+            if not checking:
+                return False
+        elif status is not StepExecutionStatus.APPLIED_VERIFIED:
+            return False
+    return True
+
+
+def _undo_restart_failure(plan: Any) -> bool:
+    """Take back what the start wrote on ``plan``, in memory.
+
+    False when anything else says that the plan failed; ``plan`` is unchanged.
+    """
+
+    if not _only_interrupted(plan):
+        return False
+    plan.failure_information = None
+    _remove_restart_marks(plan)
+    return True
+
+
+def _ended_authority(plan: Any, now: datetime) -> ErrorCode | None:
+    """HAMCP-912: which authority of ``plan`` has ended at ``now``, if any."""
+
+    if now < _dispatch_authority_expiry(plan):
+        return None
+    if now >= datetime.fromisoformat(plan.expires_at):
+        return ErrorCode.CHANGE_PLAN_EXPIRED
+    return ErrorCode.EXTERNAL_APPROVAL_EXPIRED
+
+
+_STEP_RESTART_MARK = {
+    "write_attempted": False,
+    "reason": "server_restart_after_incomplete_apply",
+}
+
+
 class RuntimeLockStore(DurableLockStore):
     """Apply child-declared selective hold policy at the core escalation hook."""
 
@@ -766,6 +1022,19 @@ class RuntimeLockStore(DurableLockStore):
 
     def acquire_once(self, requests, *, owner, timing, now=None):
         requests = tuple(requests)
+        try:
+            return self._acquire_once(
+                requests, owner=owner, timing=timing, now=now
+            )
+        except LockConflict:
+            if self.integration is not None:
+                self.integration._note_set_aside_refusal(
+                    owner.task_id,
+                    self.set_aside_blockers(requests, now=now or self.now()),
+                )
+            raise
+
+    def _acquire_once(self, requests, *, owner, timing, now):
         if self.integration is not None and owner.operation_id in _INVERSE_LOCK_CAPABILITIES:
             try:
                 transferred = self.integration._inverse_lock_acquire(
@@ -777,6 +1046,37 @@ class RuntimeLockStore(DurableLockStore):
             if transferred is not None:
                 return transferred
         return super().acquire_once(requests, owner=owner, timing=timing, now=now)
+
+    def expired_records(self, *, now=None):
+        """HAMCP-777: without the rows of a set-aside step, with one exception.
+
+        One of the five timed operations that ended with a decided outcome
+        gives its rows back like any other, but all of them together: a part
+        that stays alone could never be proven again.
+        """
+
+        expired = super().expired_records(now=now)
+        steps = self.set_aside_locks().steps
+        if not steps:
+            return expired
+        lapsed = {(item.key, item.generation) for item in expired}
+        stored = self.records()
+        whole = {
+            child_id
+            for child_id in {item.task_id for item in expired} & set(steps)
+            if self.integration is not None
+            and self.integration._decided_set_aside_rows(child_id, stored)
+            and all(
+                (item.key, item.generation) in lapsed
+                for item in stored
+                if item.task_id == child_id
+            )
+        }
+        return tuple(
+            item
+            for item in expired
+            if item.task_id not in steps or item.task_id in whole
+        )
 
     def release(self, handle, *, pre_dispatch_cleanup=False):
         # Acquisition-failure cleanup already holds the child transaction and
@@ -826,18 +1126,39 @@ class _DispatchDeadlineRepository:
     Every other repository method delegates unchanged.
     """
 
-    def __init__(self, repository, plan, now):
+    def __init__(self, repository, plan, now, stored_plan):
         self._repository = repository
         self._plan = plan
         self._now = now
+        self._stored_plan = stored_plan
+        # HAMCP-912: set when a step was refused and its authority had ended.
+        self.ended: GovernanceError | None = None
 
     def __getattr__(self, name):
         return getattr(self._repository, name)
 
+    def note_ended(self) -> None:
+        code = _ended_authority(self._plan, self._now())
+        self.ended = None if code is None else GovernanceError(code)
+
     def commit_dispatch_intent(self, task_id, **kwargs):
         def authorize():
-            if self._now() >= _dispatch_authority_expiry(self._plan):
-                raise GovernanceError(ErrorCode.APPROVAL_EXPIRED)
+            self.note_ended()
+            if self.ended is not None:
+                raise self.ended
+            # HAMCP-881, HAMCP-886, HAMCP-911: a plan that already says it is
+            # applied or failed, or why it failed, has no step to send.
+            # Unreadable raises too.
+            stored = self._stored_plan(self._plan.plan_id)
+            if stored is None:
+                raise GovernanceError(ErrorCode.CHANGE_PLAN_NOT_FOUND)
+            if (
+                stored.status in {PlanStatus.APPLIED, PlanStatus.FAILED}
+                # 2.20.0 left the text of the start on a plan that goes on.
+                or (stored.failure_information and not _has_start_text(stored))
+                or any(item.failure_information for item in stored.operations)
+            ):
+                raise GovernanceError(ErrorCode.DUPLICATE_APPLY_ATTEMPT)
 
         return self._repository.commit_dispatch_intent(
             task_id, authorize=authorize, **kwargs
@@ -1293,9 +1614,9 @@ _NATIVE_OPERATIONAL_OPERATIONS = frozenset(
 def _native_operational_identity(plan: Any) -> dict[str, str] | None:
     """The code-owned identity of a plan bound to the native provider.
 
-    HAMCP-644: reload, Home Assistant restart and backup create no longer read
-    the ``ha_get_app`` add-on identity.  A plan persisted by an earlier build
-    still names the ha-mcp provider and keeps the add-on identity path.
+    HAMCP-644: reload, Home Assistant restart and backup create.  HAMCP-809:
+    the add-on operations.  A stored plan that names ha-mcp has none, and is
+    refused by name (HAMCP-898).
     """
 
     operational = getattr(plan, "operational", None)
@@ -1311,8 +1632,7 @@ def _native_operational_identity(plan: Any) -> dict[str, str] | None:
         supervisor_action is not None
         and getattr(operational, "provider", None) == SUPERVISOR_ADDON_PROVIDER
     ):
-        # HAMCP-809: Supervisor is addressed directly; a beta.23 add-on
-        # restart plan names the ha-mcp provider and keeps its identity path.
+        # HAMCP-809: Supervisor is addressed directly.
         return {
             "slug": SUPERVISOR_ADDON_PROVIDER_SLUG,
             "evidence_hash": stable_hash(
@@ -2713,7 +3033,7 @@ class AddonOutcomeStore:
             raise ValueError("add-on outcome operation is not supported")
         with self._lock:
             existing = self.get(child_id)
-            if existing is None and os.path.lexists(self._path(child_id)):
+            if existing is None and not name_is_free(self._path(child_id)):
                 # A1-03: a present record that does not read back is kept as
                 # evidence; it is never replaced by a value missing its facts.
                 raise ValueError("add-on outcome record is unreadable")
@@ -3005,7 +3325,6 @@ class F3RuntimeIntegration:
         configuration_gateway: Any,
         backup_gateway: Any,
         lifecycle_gateway: Any,
-        provider_identity_reader: Callable[[], Awaitable[dict[str, str]]],
         retention_days: int,
         helper_state_gateway: Any = None,
         dashboard_gateway: Any | None = None,
@@ -3018,9 +3337,16 @@ class F3RuntimeIntegration:
         # child, persisted into the task verification summary at projection.
         # A restart loses an unprojected value; it is then never invented.
         self._provider_call_started_at: dict[str, str] = {}
+        self._storage_root = storage_root
+        # HAMCP-777: what a refused step says instead of the general text, by
+        # child id. Read once, when the parent of the step is written.
+        self._refusal_details: dict[str, tuple[str, str]] = {}
         self.children = ChildExecutionRepository(
             storage_root, retention_days=retention_days,
             event_sink=self._emit_lock_cleanup_audit_event,
+            set_aside=getattr(
+                service.task_repository, "set_aside", NOTHING_SET_ASIDE
+            ),
         )
         # HAMCP-789: a full record may drop bookkeeping only once the audit log
         # has it. Without an audit log nothing is owed to one.
@@ -3042,7 +3368,6 @@ class F3RuntimeIntegration:
         self.addon_outcomes = AddonOutcomeStore(storage_root)
         self._reconstruct_selective_holds()
         self._finish_pending_hold_releases()
-        self.provider_identity_reader = provider_identity_reader
         config_gateway = _AuditedConfigurationGateway(
             ExistingConfigurationGatewayBridge(configuration_gateway),
             self._audit_provider_boundary,
@@ -3488,6 +3813,12 @@ class F3RuntimeIntegration:
                 if stored and stored != tokens:
                     raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
                 if not stored:
+                    try:
+                        if not self._hold_is_stored(held):
+                            continue
+                    except LockStorageError:
+                        # The recovery sweep stores them, as its own duty.
+                        continue
                     self.children.update_runtime(
                         declaration["child_id"],
                         changes={
@@ -3643,6 +3974,16 @@ class F3RuntimeIntegration:
         )
         return None if exact else "undetermined"
 
+    def _hold_is_stored(self, held: tuple[Any, ...]) -> bool:
+        """The hold rows are on the disk, not merely in what a read shows.
+
+        Tokens without their hold stop the next start, so they come second.
+        """
+
+        return self.locks.confirm_written(
+            lambda rows: all(item in rows for item in held)
+        )
+
     def _finish_hold(
         self, declaration: dict[str, Any], step: str, lock_records: Any
     ) -> None:
@@ -3668,6 +4009,8 @@ class F3RuntimeIntegration:
             )
             if not held:
                 return
+        elif not self._hold_is_stored(held):
+            return
         self.children.update_runtime(
             child_id,
             changes={
@@ -3717,13 +4060,319 @@ class F3RuntimeIntegration:
         ) or (
             # Tokens never stored: today's rule needs the ended parent task.
             self._rows_unrecorded(record, own)
-            and declaration["plan_contract_version"] in {1, 2}
+            and declaration["plan_contract_version"] in {1, 2, 3}
             and "task" not in missing
         ):
             return "release_unsent"
         return "undetermined"
 
+    # --- HAMCP-777: changes set aside at the start -------------------------
+
+    def prove_set_aside(self, survey: StartSurvey) -> tuple[MissingRecord, ...]:
+        """Reserve the locks of every damaged change, before any pass runs.
+
+        Raises when it is not proven which locks one of them can still need;
+        then no governed change may run. Answers the changes of which a
+        record is cleanly gone: the server opens with those as before.
+        """
+
+        rows = self.locks.records()
+        missing = changes_with_a_missing_record(
+            self._storage_root, survey, children=self.children, rows=rows
+        )
+        aside = prove_locks(
+            survey,
+            children=self.children,
+            rows=rows,
+            rebuild=self._rebuilt_locks,
+            ends_after_send=self._ends_after_send,
+        )
+        publish_set_aside_locks(self._storage_root, aside)
+        now = self.service.now()
+        for child_id in () if aside is None else aside.steps:
+            record = self.children.get(child_id)
+            if record is None or not record.terminal:
+                continue
+            # No pass reads this change any more: only a file leads to what an
+            # ended step is still owed.
+            declaration = self.children.declaration(child_id)
+            runtime = self.children.runtime(child_id)
+            duties = self._terminal_duties(
+                declaration, record, runtime, rows, now=now
+            )
+            if duties.open:
+                self._write_terminal_obligation(
+                    declaration, runtime, duties, reason="adopted", now=now
+                )
+        return missing
+
+    def _rebuilt_locks(self, change: SetAsideChange) -> dict[str, str] | None:
+        """The locks the readable plan asks for, if its steps name the same."""
+
+        steps = change.declarations
+        contract = steps[0]["plan_contract_version"]
+        provider = steps[0]["provider_dependency_key"]
+        if contract != 3 or provider == "home_assistant:core":
+            identity = None
+        else:
+            identity = {
+                "slug": provider.partition(":")[2],
+                "evidence_hash": steps[0]["provider_identity_evidence_hash"],
+            }
+        plan = deepcopy(change.plan)
+        try:
+            preparation = self._prepare(
+                plan,
+                ExecutionTask.from_dict(change.manifest["public_task"]),
+                steps[0]["approval_bundle_hash"],
+                identity,
+                readback_only=True,
+            )
+            try:
+                preparation.send(None)
+            except StopIteration as done:
+                _prepared, requests, _sequence_hash = done.value
+            else:
+                preparation.close()
+                requests = None
+            if requests is not None and (
+                self._complete_lock_hash(plan, tuple(requests))
+                != steps[0]["complete_lock_request_hash"]
+            ):
+                return None
+        except Exception:  # noqa: BLE001 - the rows or the declaration decide
+            return None
+        if requests is None:
+            raise ExecutionTaskStorageError(
+                "the locks of a plan cannot be rebuilt now")
+        return {item.key: item.mode.value for item in requests}
+
+    @staticmethod
+    def _ends_after_send(declaration: dict[str, Any], record: Any) -> bool:
+        """D137b: one of the five timed operations, and it was sent."""
+
+        return (
+            declaration["capability_id"] in _TIMED_HOLD_CAPABILITIES
+            and record is not None
+            and record.dispatch_intent is not None
+        )
+
+    def _whole_lock_set(
+        self, declaration: dict[str, Any], record: Any, lock_records: Any
+    ) -> bool:
+        """The ordinary rows of a step are all it declared and all it recorded."""
+
+        own = [
+            item for item in lock_records
+            if item.task_id == declaration["child_id"]
+        ]
+
+        return (
+            bool(own)
+            and len(own) == len(record.lock_tokens)
+            and all(
+                not item.conflict_hold
+                and self._lock_record_matches_execution_authority(
+                    declaration, record, item
+                )
+                for item in own
+            )
+            and stored_lock_hash(declaration["plan_contract_version"], own)
+            == declaration["complete_lock_request_hash"]
+        )
+
+    def _decided_set_aside_rows(self, child_id: str, lock_records: Any) -> bool:
+        """An ended, decided step of a timed operation still has all its rows."""
+
+        record = self.children.get(child_id)
+        if (
+            record is None
+            or not record.terminal
+            or record.normalized_outcome == "manual_review_required"
+        ):
+            return False
+        declaration = self.children.declaration(child_id)
+        return declaration[
+            "capability_id"
+        ] in _TIMED_HOLD_CAPABILITIES and self._whole_lock_set(
+            declaration, record, lock_records
+        )
+
+    def _timed_end(self, record: Any) -> datetime:
+        """24 hours after the send, and never before the step's own times end."""
+
+        return max(
+            self._committed_at(record) + _TIMED_HOLD_PERIOD,
+            parse_timestamp(
+                record.dispatch_intent["evidence_deadline"],
+                field_name="evidence_deadline",
+            ),
+            parse_timestamp(record.claim_expires_at, field_name="claim_expires_at"),
+        )
+
+    def _set_aside_duties(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        lock_records: Any,
+        duties: _TerminalDuties,
+        *,
+        now: datetime,
+    ) -> _TerminalDuties:
+        """Today's duties of a set-aside step, but no new hold before its time.
+
+        A decided release goes on. A hold is made, recorded or released by
+        time only for a sent step of the five timed operations, and only when
+        24 hours since its send and both times of the step itself are over.
+        """
+
+        if (
+            duties.lock_step
+            not in {"promote", "record", "release_unsent", "timed_release"}
+            or declaration["child_id"] not in self.locks.set_aside_locks().steps
+        ):
+            return duties
+        if (
+            duties.lock_step != "release_unsent"
+            and self._ends_after_send(declaration, record)
+            and (
+                duties.lock_step in {"record", "timed_release"}
+                or self._whole_lock_set(declaration, record, lock_records)
+            )
+        ):
+            return _TerminalDuties(
+                duties.audit, duties.lock_step, self._timed_end(record), "hold"
+            )
+        return _TerminalDuties(duties.audit, "undetermined", now, "undetermined")
+
+    def _end_timed_set_aside_steps(
+        self,
+        *,
+        now: datetime,
+        stop: Callable[[], bool],
+        progress: dict[str, Any],
+    ) -> None:
+        """D137b: a sent step of the five ends 24 hours after its send.
+
+        Without a read or a send, and only while its rows are exactly the ones
+        it recorded. Then the ordinary loop makes the hold and releases it.
+        """
+
+        aside = self.locks.set_aside_locks()
+        proven = {owner[0] for owner in aside.proven_owners}
+        for child_id, step in aside.steps.items():
+            if not step.ends_after_send or child_id not in proven:
+                continue
+            if stop() or _obligation_limit_reached(progress):
+                return
+            record = self.children.get(child_id)
+            if record.terminal or now < self._timed_end(record):
+                continue
+            declaration = self.children.declaration(child_id)
+            if not self._whole_lock_set(declaration, record, self.locks.records()):
+                continue
+            self._settle_unread_child(declaration, record, now=now)
+            progress["changed"] = True
+            self._settle_terminal_obligation(
+                self.children.terminal_obligation_name(child_id),
+                now=now,
+                progress=progress,
+            )
+
+    def _drop_ended_reservations(self) -> None:
+        """A sent change of the five that ended and has no rows needs none."""
+
+        aside = self.locks.set_aside_locks()
+        waiting = {
+            item.plan_id for item in aside.reservations
+            if aside.steps[item.task_id].ends_after_send
+        }
+        if not waiting:
+            return
+        holders = {item.task_id for item in self.locks.records()}
+        ended = {
+            plan_id
+            for plan_id in waiting
+            if all(
+                child_id not in holders and self.children.get(child_id).terminal
+                for child_id, step in aside.steps.items()
+                if step.plan_id == plan_id
+            )
+        }
+        if ended:
+            publish_set_aside_locks(
+                self._storage_root,
+                SetAsideLocks(
+                    tuple(
+                        item for item in aside.reservations
+                        if item.plan_id not in ended
+                    ),
+                    aside.proven_owners,
+                    aside.steps,
+                ),
+            )
+
+    def _note_refusal(self, child_id: str | None, check: str, detail: str) -> None:
+        if child_id is None:
+            return
+        self._refusal_details.pop(child_id, None)
+        while len(self._refusal_details) >= MAX_REFUSAL_DETAILS:
+            self._refusal_details.pop(next(iter(self._refusal_details)))
+        self._refusal_details[child_id] = (check, detail)
+
+    def _note_set_aside_refusal(self, child_id: str, blockers: Any) -> None:
+        """Name the change in the way; first one that does not end by itself."""
+
+        self._refusal_details.pop(child_id, None)
+        if not blockers:
+            return
+        first = min(blockers, key=lambda item: item.ends_after_send)
+        self._note_refusal(
+            child_id,
+            _LOCK_CHECK,
+            _SET_ASIDE_REFUSAL.format(plan_id=first.plan_id)
+            + (
+                _ENDS_AFTER_SEND
+                if first.ends_after_send
+                else _RESTORE_WHOLE_BACKUP_STORED
+            ),
+        )
+
+    def _refusal_reason(
+        self, declaration: dict[str, Any], record: Any
+    ) -> dict[str, Any] | None:
+        """The reason of a refused step, with the damaged record it met."""
+
+        reason = pre_dispatch_reasons.child_reason(declaration, record)
+        check, detail = self._refusal_details.pop(
+            declaration["child_id"], (None, None)
+        )
+        if reason is None or reason["check"] != check:
+            return reason
+        return {**reason, "detail": detail}
+
     def _terminal_duties(
+        self,
+        declaration: dict[str, Any],
+        record: Any,
+        runtime: dict[str, Any],
+        lock_records: Any,
+        *,
+        now: datetime,
+    ) -> _TerminalDuties:
+        """HAMCP-777: the duties as today, except those of a set-aside step."""
+
+        return self._set_aside_duties(
+            declaration,
+            record,
+            lock_records,
+            self._ordinary_terminal_duties(
+                declaration, record, runtime, lock_records, now=now
+            ),
+            now=now,
+        )
+
+    def _ordinary_terminal_duties(
         self,
         declaration: dict[str, Any],
         record: Any,
@@ -3934,6 +4583,83 @@ class F3RuntimeIntegration:
             "next_eligible_at": (now + timedelta(seconds=wait)).isoformat(),
         }
 
+    def plans_still_needed(
+        self, files: dict[str, tuple[Any, ...] | None]
+    ) -> frozenset[str] | None:
+        """HAMCP-878: those of these aged plans that something still names.
+
+        A lock row, an owed entry, an unfinished step or a hold names its plan.
+        A step is asked for its plan itself: its task's record may be missing,
+        and a stored step may be in no list of steps. None when one of these
+        lists cannot be read: then nothing is proven.
+
+        ``files`` holds what ``files_of_plan`` answered for each of the plans.
+        A plan is judged by the task read here only when that is the one task
+        file there: "no task" from a listing that failed is not "no task".
+        """
+
+        plan_ids, tasks = frozenset(files), self.service.task_repository
+        try:
+            aside = tasks.quarantined_plan_prefixes()
+            if aside is None:
+                return None
+            rows = self.locks.records()
+            needed = {row.plan_id for row in rows} | aside
+            for name in self.children.terminal_obligation_names():
+                declaration = self.children.terminal_obligation_child(name)
+                if declaration is None:
+                    return None
+                needed.add(declaration["plan_id"])
+            for plan_id in plan_ids - needed:
+                try:
+                    task = tasks.get_for_plan(plan_id)
+                except ExecutionTaskStorageError:
+                    # Its own task is set aside or unreadable: no proof.
+                    needed.add(plan_id)
+                    continue
+                seen = [] if task is None else [f"{plan_id}.{task.task_id}.json"]
+                if (
+                    files[plan_id] is None
+                    or [path.name for path, _ in files[plan_id]] != seen
+                    or task is not None and task.state not in TERMINAL_TASK_STATES
+                ):
+                    needed.add(plan_id)
+            declared = self.children.all_declarations(strict=True)
+            for declaration in (
+                *declared, *self.children.undeclared_children(declared)
+            ):
+                plan_id = declaration["plan_id"]
+                if (
+                    plan_id in plan_ids
+                    and plan_id not in needed
+                    and self._child_still_needs_plan(declaration, rows)
+                ):
+                    needed.add(plan_id)
+        except (ExecutionStorageError, LockStorageError):
+            return None
+        return frozenset(needed & plan_ids)
+
+    def _child_still_needs_plan(self, declaration: dict[str, Any], rows: Any) -> bool:
+        child_id = declaration["child_id"]
+        if any(row.task_id == child_id for row in rows):
+            # Whatever plan the row names. What else is owed for such a row
+            # hangs on reads of the plan and the task, and those can fail.
+            return True
+        record, runtime = self.children.record_and_runtime(child_id)
+        now = self.service.now()
+        return bool(
+            (record is not None and not record.terminal)
+            or runtime["selective_hold_tokens"]
+            or runtime["hold_release_authority"] is not None
+            or self._terminal_duties(
+                declaration, record, runtime, rows, now=now
+            ).open
+            # Whatever the inventory still counts for a finished step.
+            or record is not None and self._finished_child_duties(
+                declaration, record, runtime, [], rows, now=now,
+            )
+        )
+
     def _run_terminal_lock_step(
         self,
         declaration: dict[str, Any],
@@ -4095,6 +4821,7 @@ class F3RuntimeIntegration:
         """
 
         progress = _obligation_progress() if progress is None else progress
+        self._end_timed_set_aside_steps(now=now, stop=stop, progress=progress)
         cursor = self.children.terminal_obligation_cursor() if names else None
         ordered = sorted(set(names) - progress["read"])
         if cursor is not None:
@@ -4111,6 +4838,7 @@ class F3RuntimeIntegration:
                 self._settle_terminal_obligation(name, now=now, progress=progress)
             except (ExecutionStorageError, GovernanceError):
                 continue
+        self._drop_ended_reservations()
         return {
             "acted": progress["acted"],
             "changed": progress["changed"],
@@ -4277,14 +5005,18 @@ class F3RuntimeIntegration:
         """Deliver the release event, then clear tokens and authority together.
 
         Until the audit log has accepted the event the authority stays: it is
-        the durable note that the event is owed.
+        the durable note that the event is owed. The event follows a lock
+        write that succeeded while the rows were gone; rows that are merely
+        absent can come back after a power loss.
         """
 
         child_id = declaration["child_id"]
         authority = self.children.runtime(child_id)["hold_release_authority"]
         if authority is None:
             return True
-        if self._authorized_rows(authority, self.locks.records()):
+        if not self.locks.confirm_written(
+            lambda rows: not self._authorized_rows(authority, rows)
+        ):
             return False
         audit = self.service.audit
         if audit is not None and audit.write_batch(
@@ -4301,6 +5033,26 @@ class F3RuntimeIntegration:
             },
         )
         return True
+
+    def _note_owed_release(self, declaration: dict[str, Any], record: Any) -> None:
+        """HAMCP-892: count the owed release event now, not at the next pass.
+
+        The stored authority already keeps the event, so a failure here loses
+        nothing: the next sweep finds it as before.
+        """
+
+        now = self.service.now()
+        try:
+            runtime = self.children.runtime(declaration["child_id"])
+            duties = self._terminal_duties(
+                declaration, record, runtime, self.locks.records(), now=now
+            )
+            if duties.open:
+                self._write_terminal_obligation(
+                    declaration, runtime, duties, reason="adopted", now=now
+                )
+        except (ExecutionStorageError, LockStorageError):
+            self._sweep_failures += 1
 
     def _finish_pending_hold_releases(self) -> None:
         """Release the lock of a decided release, without provider access.
@@ -4716,35 +5468,6 @@ class F3RuntimeIntegration:
             },
         )
 
-    async def _provider_identity(self) -> dict[str, str]:
-        # HAMCP-470: an unreadable upstream add-on identity is a provider
-        # contract refusal before dispatch, not an internal server error.
-        # Both callers (prepare and the pre-dispatch recheck) read through
-        # here, so the mapping covers each of them.
-        try:
-            value = await self.provider_identity_reader()
-        except LifecycleGatewayError as exc:
-            raise GovernanceError(
-                ErrorCode.OPERATIONAL_CONTRACT_MISMATCH,
-                details={
-                    "failure_category": exc.category,
-                    "failure_stage": "pre_dispatch",
-                    "provider_dispatch_occurred": False,
-                    "action_attempted": False,
-                    "fallback": "none",
-                    "fallback_occurred": False,
-                    "redispatch_performed": False,
-                    "required_action": "refresh_provider_evidence_and_replan",
-                },
-            ) from None
-        if (
-            not isinstance(value, dict)
-            or not isinstance(value.get("slug"), str)
-            or not isinstance(value.get("evidence_hash"), str)
-        ):
-            raise GovernanceError(ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE)
-        return value
-
     @staticmethod
     def _dashboard_provider_identity(plan: Any) -> dict[str, str]:
         operational = getattr(plan, "operational", None)
@@ -4754,26 +5477,8 @@ class F3RuntimeIntegration:
         value = baseline.get("dashboard_operational_identity")
         if not isinstance(value, dict):
             raise GovernanceError(ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE)
-        authority = value.get("authority")
-        evidence = getattr(operational, "provider_capability_evidence", None)
-        if (
-            isinstance(authority, dict)
-            and authority.get("model") == LEGACY_PROVIDER_AUTHORITY_MODEL
-        ) or (
-            getattr(operational, "provider", None)
-            == PRE_NATIVE_DASHBOARD_PROVIDER
-            or (
-                isinstance(evidence, dict)
-                and evidence.get("tool") == PRE_NATIVE_DASHBOARD_TOOL
-            )
-        ):
-            # HAMCP-641: a plan made when the save went through ha-mcp holds a
-            # v1 authority.  It can never reach the native save: refuse it by
-            # name, before any read or send.
-            raise GovernanceError(
-                ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
-                details={"reason": "dashboard_plan_predates_native_save"},
-            )
+        # HAMCP-641: such a plan can never reach the native save.
+        _refuse_ha_mcp_plan(plan)
         try:
             identity = operational_identity_from_mapping(value)
         except ValueError:
@@ -4892,7 +5597,8 @@ class F3RuntimeIntegration:
                 plan
             )
         else:
-            identity = provider_identity or await self._provider_identity()
+            # No provider but the current one of each operation is served.
+            raise GovernanceError(ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE)
         operation_id = plan.operation.value
         child_id = deterministic_child_id(task.task_id, plan.plan_id, operation_id, 0)
         if plan.operation is ChangeOperation.UPDATE_DASHBOARD:
@@ -5087,6 +5793,9 @@ class F3RuntimeIntegration:
         readback_child_id: str | None = None,
         cancel_only: bool = False,
     ):
+        # HAMCP-898: every apply, recovery, re-read and cancel that has to
+        # prepare the operation comes through here.
+        _refuse_ha_mcp_plan(plan)
         declarations = self.children.declarations_for_task(task.task_id)
         if not declarations:
             raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
@@ -5116,48 +5825,17 @@ class F3RuntimeIntegration:
         approval_hash = declarations[0]["approval_bundle_hash"]
         provider_identity = None
         if plan.contract_version == 3:
-            provider_key = declarations[0]["provider_dependency_key"]
             provider_identity = (
                 _direct_helper_identity(plan.operation)
                 if plan.operation in _DIRECT_HELPER_OPERATIONS
                 else _native_operational_identity(plan)
                 if _native_operational_identity(plan) is not None
                 else self._dashboard_provider_identity(plan)
-                if plan.operation is ChangeOperation.UPDATE_DASHBOARD
-                else {
-                    "slug": provider_key.split(":", 1)[1],
-                    "evidence_hash": declarations[0][
-                        "provider_identity_evidence_hash"
-                    ],
-                }
             )
             if declarations[0]["provider_identity_evidence_hash"] != (
                 provider_identity["evidence_hash"]
             ):
                 raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
-            # A cancel binds only the stored declaration identity; it must
-            # succeed while the provider is unavailable or has drifted (O3).
-            if not cancel_only and all(
-                (record := self.children.get(item["child_id"])) is None
-                or record.dispatch_intent is None
-                for item in declarations
-            ):
-                current_identity = (
-                    provider_identity
-                    if plan.operation
-                    in {
-                        ChangeOperation.SET_INPUT_BOOLEAN_STATE,
-                        ChangeOperation.SET_INPUT_SELECT_OPTION,
-                        ChangeOperation.UPDATE_DASHBOARD,
-                    }
-                    or _native_operational_identity(plan) is not None
-                    else await self._provider_identity()
-                )
-                if current_identity != provider_identity:
-                    raise GovernanceError(
-                        ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
-                        details={"reason": "provider_lock_identity_changed"},
-                    )
         superseded_binding = (
             not readback_only
             and plan.operation in {
@@ -5494,14 +6172,40 @@ class F3RuntimeIntegration:
                 )
                 for key, mode in current.items()
             ):
-                self._emit_f3_audit_event(
-                    {
-                        "event_type": "legacy_active_task_conflict",
-                        "task_id": _ACTIVE_F3_CHILD.get(),
-                    }
+                self._emit_legacy_conflict()
+                return True
+        # HAMCP-777: judged after the scan, which may be the first to find a
+        # damaged record. No read or rebuild takes a record off this list.
+        for named in self.service.task_repository.unusable_records():
+            if named is None or not self._locks_known_without_task(*named):
+                self._note_refusal(
+                    _ACTIVE_F3_CHILD.get(),
+                    _LEGACY_TASK_CHECK,
+                    _UNREADABLE_TASK_REFUSAL,
                 )
+                self._emit_legacy_conflict()
                 return True
         return False
+
+    def _emit_legacy_conflict(self) -> None:
+        self._emit_f3_audit_event(
+            {
+                "event_type": "legacy_active_task_conflict",
+                "task_id": _ACTIVE_F3_CHILD.get(),
+            }
+        )
+
+    def _locks_known_without_task(self, plan_id: str, task_id: str) -> bool:
+        """Its own manifest names this task: its lock rows judge it."""
+
+        try:
+            manifest = self.children.manifest_for_task(task_id)
+        except ExecutionStorageError:
+            return False
+        return manifest is not None and (
+            manifest["public_task"]["plan_id"],
+            manifest["public_task"]["task_id"],
+        ) == (plan_id, task_id)
 
     async def _consume_approval(
         self, plan: Any, task: Any, declaration: dict[str, Any]
@@ -5547,6 +6251,8 @@ class F3RuntimeIntegration:
                     changes={"approval_consumption_reference": valid},
                 )
             self._ensure_public_approval_consumed(task, authoritative)
+            if authoritative.status is PlanStatus.FAILED:
+                self._reopen_interrupted_plan(plan.plan_id)
             return
         self.service._require_policy_snapshot(authoritative)
         self.service._require_dispatch_approval(authoritative)
@@ -5570,6 +6276,25 @@ class F3RuntimeIntegration:
             changes={"approval_consumption_reference": consumed},
         )
         self._ensure_public_approval_consumed(task, authoritative)
+
+    def _reopen_interrupted_plan(self, plan_id: str) -> None:
+        """HAMCP-911: say "applying" again, right before the step is sent.
+
+        Only the start of this server marked the plan failed. Anything else
+        stays as stored, and the intent then refuses the step.
+        """
+
+        with self.children.public_projection_transaction():
+            plan = self.service._load(plan_id)
+            if (
+                plan.status is not PlanStatus.FAILED
+                or _ended_authority(plan, self.service.now()) is not None
+                or not _undo_restart_failure(plan)
+            ):
+                return
+            plan.status = PlanStatus.APPLYING
+            plan.execution_outcome = "dispatching"
+            self.service._save(plan)
 
     async def _consume_approval_counted(
         self, plan: Any, task: Any, declaration: dict[str, Any]
@@ -5780,9 +6505,13 @@ class F3RuntimeIntegration:
         ):
             executor_options["final_read_at_deadline"] = True
         executor = self._executor(evidence_seconds, **executor_options)
+        deadline = None
         if not readback_only:
-            executor.execution_repository = _DispatchDeadlineRepository(
-                self.children, plan, self.service.now)
+            self._release_earlier_verified_steps(plan, task, declaration)
+            deadline = _DispatchDeadlineRepository(
+                self.children, plan, self.service.now,
+                self.service.repository.read_for_inspection)
+            executor.execution_repository = deadline
         if plan.contract_version in {1, 2}:
             from ..governance.configuration_eligibility import bound_proof, markers
 
@@ -5860,6 +6589,15 @@ class F3RuntimeIntegration:
             request_id=declaration["request_id"],
             owner_id=f"runtime-{uuid.uuid4().hex}",
         )
+
+        async def consume_approval() -> None:
+            try:
+                await self._consume_approval_counted(plan, task, declaration)
+            except GovernanceError:
+                if deadline is not None:
+                    deadline.note_ended()
+                raise
+
         token = _ACTIVE_F3_CHILD.set(declaration["child_id"])
         try:
             with self._audit_wait_refusal():
@@ -5867,9 +6605,7 @@ class F3RuntimeIntegration:
                     adapter=adapter,
                     prepared=prepared,
                     identity=identity,
-                    approval_consumption=lambda: self._consume_approval_counted(
-                        plan, task, declaration
-                    ),
+                    approval_consumption=consume_approval,
                     dispatch_authority=dispatch_guard,
                 )
             if "lock_storage_failure" in result.diagnostic_codes:
@@ -5877,6 +6613,10 @@ class F3RuntimeIntegration:
             if plan.contract_version == 2:
                 await self._capture_created_identity(plan, declaration, result)
             return result
+        except PreIntentRetryRequired as exc:
+            if deadline is None or deadline.ended is None:
+                raise
+            raise exc from deadline.ended
         finally:
             _ACTIVE_F3_CHILD.reset(token)
 
@@ -6188,7 +6928,8 @@ class F3RuntimeIntegration:
             return current
 
     def _project_locked(
-        self, plan: Any, task: Any, *, require_audit_complete: bool = False
+        self, plan: Any, task: Any, *, require_audit_complete: bool = False,
+        save: bool = True,
     ) -> None:
         terminal_recovery = task.state in TERMINAL_TASK_STATES
 
@@ -6367,7 +7108,7 @@ class F3RuntimeIntegration:
                     # HAMCP-249 (reporting only): name the refusal on the
                     # parent, its lifecycle event and the add-on log.  A task
                     # already terminal keeps exactly what it stores.
-                    reason = pre_dispatch_reasons.child_reason(
+                    reason = self._refusal_reason(
                         declarations[failed_index], failed
                     ) or pre_dispatch_reasons.unknown_legacy(
                         declarations[failed_index]
@@ -6450,7 +7191,7 @@ class F3RuntimeIntegration:
                     # the parent, on its own child refusal event and log.
                     # The parent stays manual_review_required; nothing about
                     # the completed child or dispatch counts changes.
-                    reason = pre_dispatch_reasons.child_reason(
+                    reason = self._refusal_reason(
                         declarations[failed_index], failed
                     )
                     manual_changes: dict[str, Any] = {
@@ -6547,7 +7288,8 @@ class F3RuntimeIntegration:
                     for declaration, record in zip(declarations, records, strict=True)
                 },
             )
-        self.service._save(plan)
+        if save:
+            self.service._save(plan)
 
     def _project_rollback_availability(
         self, plan: Any, task: Any, records: dict[str, Any]
@@ -6790,7 +7532,7 @@ class F3RuntimeIntegration:
         window closes; any other waits up to that deadline.
         """
 
-        return bool(
+        if not (
             record is not None
             and not record.terminal
             and record.dispatch_intent is not None
@@ -6803,7 +7545,16 @@ class F3RuntimeIntegration:
                 )
                 or self._terminal_parent_readback_family(declaration, record)
             )
-        )
+        ):
+            return False
+        try:
+            # HAMCP-898: no read is left for a plan of the retired provider,
+            # so there is nothing it could wait for.
+            return _ha_mcp_plan_reason(
+                self.service._load_for_projection(declaration["plan_id"])
+            ) is None
+        except Exception:  # noqa: BLE001 - doubt changes nothing: it waits
+            return True
 
     def _unsent_waits_for_core(self, plan: Any, task: Any) -> bool:
         """HAMCP-742/797: whether an unsent child's recovery waits for Core.
@@ -6831,8 +7582,18 @@ class F3RuntimeIntegration:
         try:
             record = self.children.get(declaration["child_id"])
             if self._active_recovery_mode(record) != _RECOVERY_MODE_PRE_INTENT:
-                return self._waits_for_core(declaration, record, now=now)
+                # HAMCP-898: a plan of the retired provider is never read, so
+                # recovery settles it without Core. Checked here as well: for
+                # a plan that cannot be loaded ``_waits_for_core`` says "it
+                # waits", and the cursor must not pass such a child.
+                return self._waits_for_core(
+                    declaration, record, now=now
+                ) and _ha_mcp_plan_reason(
+                    self.service._load_for_projection(declaration["plan_id"])
+                ) is None
             plan = self.service._load_for_projection(declaration["plan_id"])
+            if _ha_mcp_plan_reason(plan) is not None:
+                return False
             task = self.service._load_task(declaration["public_task_id"])
             return self._unsent_waits_for_core(
                 plan, task
@@ -6973,6 +7734,7 @@ class F3RuntimeIntegration:
     async def _apply(self, plan: Any, expected_plan_hash: str) -> dict[str, Any]:
         existing = self.service.task_repository.get_for_plan(plan.plan_id)
         if existing is None:
+            _refuse_ha_mcp_plan(plan)
             self._refuse_unadmitted_entry(plan)
             self._refuse_core_recovery_window()
             try:
@@ -7006,6 +7768,12 @@ class F3RuntimeIntegration:
             # as the first apply and the legacy path, before any state change.
             if not expected_plan_hash or expected_plan_hash != task.plan_hash:
                 raise GovernanceError(ErrorCode.APPROVAL_HASH_MISMATCH)
+            # HAMCP-898: a finished task returns its recorded result; an open
+            # one is refused here, and recovery ends it without a send or read.
+            if task.state not in TERMINAL_TASK_STATES:
+                _refuse_ha_mcp_plan(plan)
+            elif _ha_mcp_plan_reason(plan) is not None:
+                return self.service._terminal_task_apply_result(task, plan)
             # HAMCP-232/145 M1: a retained task with no dispatch intent is
             # refused like a first apply, before preparation, preflight or
             # any store changes.  A terminal task still returns its recorded
@@ -7062,6 +7830,19 @@ class F3RuntimeIntegration:
                 self._project(plan, task)
         except PreIntentRetryRequired as exc:
             self._readiness_fault("recovery_child:" + declaration["child_id"])
+            ended = exc.__cause__
+            if isinstance(ended, GovernanceError):
+                # HAMCP-912: this step was not sent because its authority
+                # ended; an earlier step may have been.
+                raise GovernanceError(
+                    ended.code,
+                    details={
+                        "reason": exc.diagnostic_code,
+                        "provider_dispatch_occurred": self.dispatch_facts_for_task(
+                            self.service._load_task(task.task_id)
+                        ).provider_dispatch_occurred,
+                    },
+                ) from None
             raise GovernanceError(
                 ErrorCode.EXECUTION_TASK_STORAGE_ERROR,
                 details={"reason": exc.diagnostic_code},
@@ -7375,6 +8156,13 @@ class F3RuntimeIntegration:
     ) -> tuple[Any, frozenset[str]]:
         """The undo context, or the proof that its plan or task is gone."""
 
+        if (
+            child_id in self.locks.set_aside_locks().steps
+            and self.children.declaration(child_id)["capability_id"]
+            in _TIMED_HOLD_CAPABILITIES
+        ):
+            # HAMCP-777: none of the five is ever a step of an undo.
+            return None, frozenset()
         try:
             return (
                 self._inverse_lock_context(child_id, health_data=health_data),
@@ -7403,7 +8191,7 @@ class F3RuntimeIntegration:
             }
         if context is None:
             return False
-        _plan, _task, declarations, records = context
+        _plan, task, declarations, records = context
         index = next(i for i, d in enumerate(declarations) if d["child_id"] == child_id)
         record = records[index]
         if record is None:
@@ -7417,7 +8205,16 @@ class F3RuntimeIntegration:
         if index == len(records) - 1:
             return False
         successor = records[index + 1]
-        return not (successor is not None and successor.terminal
+        if successor is None:
+            # HAMCP-888: an ended task starts no further step. A child file that
+            # is gone is not a step that was never claimed: it keeps the rows.
+            try:
+                self.children.runtime(declarations[index + 1]["child_id"])
+            except ExecutionStorageError:
+                self._readiness_fault("storage_read")
+                return True
+            return task.state not in TERMINAL_TASK_STATES
+        return not (successor.terminal
                     and successor.dispatch_intent is None
                     and successor.normalized_outcome != "succeeded_verified")
 
@@ -7516,6 +8313,7 @@ class F3RuntimeIntegration:
                         owner=LockOwner(identity.owner_id, identity.task_id, identity.plan_id,
                                         current_record.operation, identity.attempt_id),
                         expected_records=observed, complete_request_hash=d["complete_lock_request_hash"],
+                        plan_contract_version=d["plan_contract_version"],
                         execution_created_at=current_record.created_at,
                         execution_updated_at=current_record.updated_at, persist_tokens=persist,
                         timing=PRODUCTION_LOCK_TIMING, now=self.service.now())
@@ -9859,6 +10657,14 @@ class F3RuntimeIntegration:
             task.verification_summary.get(pre_dispatch_reasons.SUMMARY_KEY)
         )
         if stored is not None:
+            detail = stored["detail"]
+            if isinstance(detail, str) and detail.endswith(
+                _RESTORE_WHOLE_BACKUP_STORED
+            ):
+                stored["detail"] = (
+                    detail.removesuffix(_RESTORE_WHOLE_BACKUP_STORED)
+                    + _RESTORE_WHOLE_BACKUP
+                )
             return stored
         if not f3:
             return pre_dispatch_reasons.legacy_f1_refusal(task.last_error, task.target)
@@ -10025,6 +10831,32 @@ class F3RuntimeIntegration:
             except StopIteration as complete:
                 return complete.value
 
+    def _readable_parent(self, task_id: str) -> Any | None:
+        """The parent task, or None when its record is gone or unusable.
+
+        HAMCP-829: one bad task record must not take the whole list away.
+        Nothing is concluded from None: the item stays in the list.
+        """
+
+        try:
+            return self.service.task_repository.get(task_id)
+        except ExecutionTaskStorageError:
+            return None
+
+    def _undo_may_hold(self, child_id: str, *, health_data: Any) -> bool:
+        """Whether an ended step may keep its rows for an undo.
+
+        HAMCP-829: it may when its plan or task cannot be used. This only
+        keeps the step in the list; no release is decided here.
+        """
+
+        try:
+            return self._inverse_context_or_missing(
+                child_id, health_data=health_data
+            ) != (None, frozenset())
+        except (GovernanceError, ExecutionTaskStorageError):
+            return True
+
     def _reconciliation_steps(self, health_data=None):
         items = []
         lock_records = (self.locks.records() if health_data is None
@@ -10049,7 +10881,7 @@ class F3RuntimeIntegration:
                       else health_data["records"][child_id])
             runtime = (self.children.runtime(child_id) if health_data is None
                        else health_data["envelopes"][child_id]["runtime"])
-            parent = (self.service.task_repository.get(declaration["public_task_id"])
+            parent = (self._readable_parent(declaration["public_task_id"])
                       if health_data is None else health_data["parents"][declaration["public_task_id"]])
             cleanup_pending = self._orphan_cleanup_pending(
                 parent=parent,
@@ -10069,9 +10901,9 @@ class F3RuntimeIntegration:
                 != TERMINAL_PARENT_CLEANUP_PENDING
                 # HAMCP-797: also a child whose plan or task is gone.
                 and not (declaration["child_id"] in lock_task_ids
-                         and self._inverse_context_or_missing(
+                         and self._undo_may_hold(
                              declaration["child_id"], health_data=health_data
-                         ) != (None, frozenset()))
+                         ))
             ):
                 continue
             if record is None and parent is not None:
@@ -10102,7 +10934,7 @@ class F3RuntimeIntegration:
                         projected := self._orphaned_child_state(
                             parent, record
                         )
-                        if parent is not None
+                        if parent is not None or record is not None
                         else ("not_started", None)
                     )[0],
                     "normalized_outcome": projected[1],
@@ -10373,7 +11205,8 @@ class F3RuntimeIntegration:
                 ) from exc
             self._release_decided_hold(declaration, record, authority)
             # A refused audit write leaves the event owed to the next sweep.
-            self._conclude_hold_release(declaration, record)
+            if not self._conclude_hold_release(declaration, record):
+                self._note_owed_release(declaration, record)
             outcome = "hold_released_after_verified_resolution"
         elif action == "create_governed_rollback_plan":
             result = await self.create_rollback_plan(
@@ -10433,24 +11266,34 @@ class F3RuntimeIntegration:
     def _exit_health_fence(self) -> None:
         self._health_fence_holders = max(0, self._health_fence_holders - 1)
 
-    async def async_health(self, *, tasks=None, plans=None, fence=None) -> dict[str, Any]:
-        """Owner-loop deep diagnostic; the collection is discarded after use."""
+    async def async_health(
+        self, *, tasks=None, plans=None, fence=None, operation_counts=None
+    ) -> dict[str, Any]:
+        """Owner-loop deep diagnostic; the collection is discarded after use.
+
+        ``operation_counts``: see ``health``.
+        """
         if fence is not None:
-            return await self._async_health(tasks=tasks, plans=plans, fence=fence)
+            return await self._async_health(tasks=tasks, plans=plans, fence=fence,
+                                            operation_counts=operation_counts)
         self._enter_health_fence()
         try:
-            return await self._async_health(tasks=tasks, plans=plans, fence=None)
+            return await self._async_health(tasks=tasks, plans=plans, fence=None,
+                                            operation_counts=operation_counts)
         finally:
             self._exit_health_fence()
 
-    async def _async_health(self, *, tasks, plans, fence) -> dict[str, Any]:
+    async def _async_health(
+        self, *, tasks, plans, fence, operation_counts=None
+    ) -> dict[str, Any]:
         parent_repository = self.service.task_repository
         corruption_before = parent_repository.corruption_count
         try:
             fence = fence or self._health_fence()
             if tasks is None:
                 tasks = await parent_repository.collect_health(
-                    checkpoint=fence.check, watch=fence.watch)
+                    checkpoint=fence.check, watch=fence.watch,
+                    moved=fence_follows(fence, 1))
             task_generation = parent_repository.generation
             data = await self.children.collect_health(fence)
             data["plans"] = plans
@@ -10475,7 +11318,9 @@ class F3RuntimeIntegration:
                 except StopIteration as complete:
                     data["reconciliation"] = complete.value
                     break
-            pending, permanent = await self._downgrade_duties(data, fence)
+            pending, permanent, native_addons = await self._downgrade_duties(
+                data, fence
+            )
             await fence.verify_files()
             if parent_repository.generation != task_generation:
                 fence.superseded()
@@ -10496,7 +11341,7 @@ class F3RuntimeIntegration:
                 current_conflict_hold_count=sum(record.conflict_hold for record in locks),
                 current_expired_lease_count=len(locks) - active,
             )
-            result = self._health(collected=data)
+            result = self._health(collected=data, operation_counts=operation_counts)
             fence.check()
             # HAMCP-797 (rule 4): said only now, when nothing moved.
             result["downgrade_inventory"] = {
@@ -10504,6 +11349,10 @@ class F3RuntimeIntegration:
                 "checked_at": self.service.now().isoformat(),
                 "pending": pending,
                 "permanent_holds": permanent,
+                # HAMCP-860 (A2.8): the permanent holds of native add-on
+                # operations. An older version offers no release for them,
+                # so a downgrade needs ``drained`` and 0 here.
+                "native_addon_holds": native_addons,
             }
             return result
         except TaskHealthSnapshotSuperseded:
@@ -10520,19 +11369,41 @@ class F3RuntimeIntegration:
             self._readiness_fault("health")
             raise
 
+    def _unusable_records(self) -> set[tuple[str, str | None]]:
+        """HAMCP-777: every damaged plan or task, each once, ended or not.
+
+        An older version does not start on such a store, or it takes another
+        plan's record for this one. So the answer is never ``drained``.
+        """
+
+        plans, tasks = self.service.repository, self.service.task_repository
+        return (
+            {("plan", plan_id) for plan_id in plans.set_aside.bad_plans}
+            | {("plan", plan_id) for plan_id in plans.unusable_plan_ids()}
+            | {("plan", plan_id) for plan_id in self.service.unsafe_plan_ids()}
+            | {("task", task_id) for task_id in tasks.set_aside.bad_tasks}
+            | {
+                ("task", None if named is None else named[1])
+                for named in tasks.unusable_records()
+            }
+        )
+
     async def _downgrade_duties(
         self, data: dict[str, Any], fence: HealthScanFence
-    ) -> tuple[dict[str, int], int]:
+    ) -> tuple[dict[str, int], int, int]:
         """HAMCP-797 (rule 4): every duty an older version could lose.
 
         Counted from the child records, the parents and the lock rows of this
         walk. An obligation file is never proof that nothing is owed; a file
         no open duty explains is counted itself. The second value counts
         children whose hold only an administrator ends: beta.24 keeps those.
+        The third is how many of them are native add-on operations; only a
+        dependency on the add-on that serves ha-mcp (``addon:<slug>``) says
+        that one was not native.
         """
 
         pending = dict.fromkeys(_DOWNGRADE_DUTIES, 0)
-        permanent = 0
+        permanent = native_addons = 0
         now = self.service.now()
         parents = data["parents"]
         for task in parents.values():
@@ -10541,6 +11412,7 @@ class F3RuntimeIntegration:
                 == F3_EXECUTION_AUTHORITY
                 and task.state not in TERMINAL_TASK_STATES
             )
+        pending["parent_not_finished"] += len(self._unusable_records())
         rows: dict[str, list[Any]] = {}
         for item in data["lock_records"]:
             rows.setdefault(item.task_id, []).append(item)
@@ -10564,9 +11436,16 @@ class F3RuntimeIntegration:
                 found = self._finished_child_duties(
                     declaration, record, runtime, own, data["lock_records"], now=now
                 )
-                permanent += (
-                    not found - {"audit_tail_undelivered"}
-                    and any(item.conflict_hold for item in own)
+                lasting = not found - {"audit_tail_undelivered"} and any(
+                    item.conflict_hold for item in own
+                )
+                permanent += lasting
+                native_addons += (
+                    lasting
+                    and declaration["capability_id"] in _NATIVE_ADDON_CAPABILITIES
+                    and not str(
+                        declaration.get("provider_dependency_key") or ""
+                    ).startswith("addon:")
                 )
             for kind in found:
                 pending[kind] += 1
@@ -10584,7 +11463,7 @@ class F3RuntimeIntegration:
                 pending["obligation_file"] += 1
                 continue
             pending["obligation_file"] += name not in explained
-        return pending, permanent
+        return pending, permanent, native_addons
 
     def _finished_child_duties(
         self,
@@ -10659,14 +11538,21 @@ class F3RuntimeIntegration:
             == "hold"
         )
 
-    def health(self) -> dict[str, Any]:
+    def health(self, *, operation_counts=None) -> dict[str, Any]:
+        """The published F3 health.
+
+        HAMCP-873: a caller that also wants the dispatch counts per operation
+        passes an empty dict; it is filled from the same pass, and stays empty
+        when ``dispatch_outcome_counts`` is ``None``.
+        """
+
         try:
-            return self._health()
+            return self._health(operation_counts=operation_counts)
         except Exception:
             self._readiness_fault("health")
             raise
 
-    def _health(self, *, collected=None) -> dict[str, Any]:
+    def _health(self, *, collected=None, operation_counts=None) -> dict[str, Any]:
         child = self.children.health() if collected is None else collected["child_health"]
         lock = self.locks.snapshot() if collected is None else collected["lock_health"]
         registry = self.registry.health()
@@ -10676,7 +11562,10 @@ class F3RuntimeIntegration:
         )
         reconciliation = (self.reconciliation_items() if collected is None
                           else collected["reconciliation"])
-        dispatch_outcomes = self._dispatch_outcome_counts(collected)
+        dispatch_counts = self._dispatch_outcome_counts(collected)
+        dispatch_outcomes, dispatch_operations = dispatch_counts or (None, {})
+        if operation_counts is not None:
+            operation_counts.update(dispatch_operations)
         pending_reconciliation = bool(reconciliation)
         manual_recovery = any(item["lock_recovery"]["requires_manual_intervention"]
                               for item in reconciliation)
@@ -10887,8 +11776,12 @@ class F3RuntimeIntegration:
                 names.add(self.children.terminal_obligation_name(child_id))
         return len(names)
 
-    def _dispatch_outcome_counts(self, collected=None) -> dict[str, int] | None:
+    def _dispatch_outcome_counts(
+        self, collected=None
+    ) -> tuple[dict[str, int], dict[str, dict[str, int]]] | None:
         """HAMCP-181 S17: count each F3 parent once under its aggregate phase.
+
+        HAMCP-873: the per-operation counts come from the same pass.
 
         HAMCP-814 (ruling e2): ``None`` when the task store could not be read
         as indexed; health then discloses the counts as unavailable instead
@@ -10908,21 +11801,29 @@ class F3RuntimeIntegration:
                 if task.legacy_projection.get("execution_authority")
                 == F3_EXECUTION_AUTHORITY
             ]
-            facts = [self.dispatch_facts_for_task(task) for task in parents]
+            facts = [
+                (task, self.dispatch_facts_for_task(task)) for task in parents
+            ]
         else:
             facts = [
-                self.dispatch_facts_for_task(
+                (
                     task,
-                    declarations=collected["manifests"]
-                    .get(task.task_id, {})
-                    .get("declarations", ()),
-                    records=collected["records"],
+                    self.dispatch_facts_for_task(
+                        task,
+                        declarations=collected["manifests"]
+                        .get(task.task_id, {})
+                        .get("declarations", ()),
+                        records=collected["records"],
+                    ),
                 )
                 for task in collected["parents"].values()
                 if task.legacy_projection.get("execution_authority")
                 == F3_EXECUTION_AUTHORITY
             ]
-        return dispatch_projection.outcome_counts(facts)
+        return (
+            dispatch_projection.outcome_counts(item for _, item in facts),
+            dispatch_projection.operation_counts(facts),
+        )
 
     @staticmethod
     def _is_terminal_zero_dispatch_parent(task: Any) -> bool:
@@ -11219,6 +12120,9 @@ class F3RuntimeIntegration:
         public projection from being mistaken for a settled checkpoint.
         """
 
+        if reference["child_id"] in self.locks.set_aside_locks().steps:
+            # HAMCP-777: the stored list is navigation only.
+            return "dismissed", None, None
         public_task = self.service.task_repository.get(
             reference["public_task_id"]
         )
@@ -11402,14 +12306,6 @@ class F3RuntimeIntegration:
         )
 
     @staticmethod
-    def _declared_record_operation(declaration: dict[str, Any]) -> str:
-        """The adapter operation a child record of ``declaration`` carries."""
-
-        return (declaration["capability_id"]
-                if declaration["plan_contract_version"] in {1, 2}
-                else declaration["operation_id"])
-
-    @staticmethod
     def _terminal_post_intent_key_releasable(
         declaration: dict[str, Any], record: Any, key: str
     ) -> bool:
@@ -11435,7 +12331,7 @@ class F3RuntimeIntegration:
         declaration: dict[str, Any], record: Any, lock_record: Any
     ) -> bool:
         identity = record.execution_identity()
-        expected_operation = F3RuntimeIntegration._declared_record_operation(
+        expected_operation = declared_record_operation(
             declaration
         )
         token_matches = [
@@ -11476,7 +12372,7 @@ class F3RuntimeIntegration:
         process.
         """
 
-        operation = F3RuntimeIntegration._declared_record_operation(declaration)
+        operation = declared_record_operation(declaration)
         return (
             record.terminal
             and record.dispatch_intent is None
@@ -11532,6 +12428,36 @@ class F3RuntimeIntegration:
             attempt_id=expected[4],
         )
 
+    def _release_earlier_verified_steps(
+        self, plan: Any, task: Any, declaration: dict[str, Any]
+    ) -> None:
+        """HAMCP-911: a step must not collide with its own plan's last step.
+
+        A stop between the verified result of a step and the release of its
+        locks leaves them. Only exact rows of a verified step go; an undo hands
+        its rows on and is left alone, and any doubt leaves the rows.
+        """
+
+        if not declaration["operation_ordinal"] or any(
+            inverse_eligibility.markers(operation) for operation in plan.operations
+        ):
+            return
+        try:
+            holders = {item.task_id for item in self.locks.records()}
+            for earlier in self.children.declarations_for_task(task.task_id):
+                if earlier["child_id"] not in holders or (
+                    earlier["operation_ordinal"] >= declaration["operation_ordinal"]
+                ):
+                    continue
+                record = self.children.get(earlier["child_id"])
+                if (
+                    record is not None
+                    and record.normalized_outcome == "succeeded_verified"
+                ):
+                    self._release_terminal_parent_child_locks(earlier, record)
+        except (DurableLockError, GovernanceError):
+            return
+
     def _release_orphaned_child_locks(
         self, declaration: dict[str, Any], record: Any
     ) -> int:
@@ -11565,6 +12491,7 @@ class F3RuntimeIntegration:
                                 attempt_id=identity.attempt_id),
                 expected_records=rows,
                 complete_request_hash=current_declaration["complete_lock_request_hash"],
+                plan_contract_version=current_declaration["plan_contract_version"],
                 execution_created_at=current_record.created_at,
                 execution_updated_at=current_record.updated_at,
                 persist_tokens=persist, timing=PRODUCTION_LOCK_TIMING,
@@ -11811,6 +12738,8 @@ class F3RuntimeIntegration:
         ``readback``: the reviewed families of HAMCP-263/271 get their one
         read. ``hold``: nothing is read; manual review and a real conflict
         hold. An undo of any family is held, also one of a readback family.
+        ``release``: a dashboard save through the retired ha-mcp provider;
+        nothing is read and its own exact locks end (HAMCP-898).
         ``undetermined``: an unknown family or a failed lookup; nothing is
         settled or released, and a later pass asks again.
         """
@@ -11820,8 +12749,17 @@ class F3RuntimeIntegration:
             readback = self._terminal_parent_readback_family(
                 declaration, record, plan
             )
+            if plan is None:
+                plan = self.service._load_for_projection(declaration["plan_id"])
             if self._undoes_a_change(declaration, plan):
                 return "hold"
+            if _ha_mcp_plan_reason(plan) is not None:
+                # HAMCP-898: its provider is gone, so nothing can read it.
+                return (
+                    "release"
+                    if capability_id in _HA_MCP_RELEASED_CAPABILITIES
+                    else "hold"
+                )
             if readback:
                 return "readback"
             if (
@@ -11877,6 +12815,7 @@ class F3RuntimeIntegration:
         *,
         now: datetime,
         release: bool = False,
+        reason_code: str = TERMINAL_PARENT_UNVERIFIED_REASON,
     ) -> None:
         """HAMCP-797: manual review without a read, then the hold.
 
@@ -11919,7 +12858,7 @@ class F3RuntimeIntegration:
         record = self.children.settle_unread_child(
             child_id,
             expected_claim_generation=record.claim_generation,
-            reason_code=TERMINAL_PARENT_UNVERIFIED_REASON,
+            reason_code=reason_code,
             now=now,
         )
         if release:
@@ -12744,12 +13683,93 @@ class F3RuntimeIntegration:
             )
             return False
 
+    def _end_ha_mcp_child(
+        self,
+        plan: Any,
+        task: Any,
+        declaration: dict[str, Any],
+        record: Any,
+        *,
+        now: datetime,
+    ) -> None:
+        """HAMCP-898: end one child of the retired provider, or wait.
+
+        Never a send, never a read. Unsent: rejected before dispatch, its locks
+        free. Sent: manual review once its own evidence deadline has passed;
+        then the 24-hour hold, or for a dashboard save the end of its locks.
+        While a live claim or that deadline still runs, a later pass looks
+        again. A child that cannot be ended safely raises, as any other failed
+        recovery.
+        """
+
+        child_id = declaration["child_id"]
+        if record is None or not (record.terminal or record.dispatch_intent):
+            if self._terminate_expired_pre_intent(
+                declaration, now=now, retired_provider=True
+            ):
+                return
+            if record is None or parse_timestamp(
+                record.claim_expires_at, field_name="claim_expires_at"
+            ) <= now:
+                _refuse_ha_mcp_plan(plan)
+            self._look_again(child_id, now=now)
+            return
+        if not record.terminal:
+            if not self._unread_settlement_due(record, now=now):
+                self._look_again(child_id, now=now)
+                return
+            self._settle_unread_child(
+                declaration,
+                record,
+                now=now,
+                release=(
+                    declaration["capability_id"] in _HA_MCP_RELEASED_CAPABILITIES
+                ),
+                reason_code=RETIRED_PROVIDER_UNVERIFIED_REASON,
+            )
+        self._project(plan, task)
+        if self._terminal_parent_cleanup_marked(child_id):
+            # The parent has ended now, so the locks can end as well. After a
+            # stop before this line the marker is found again.
+            self._finish_terminal_parent_child_cleanup(declaration, now=now)
+            return
+        self.children.update_runtime(
+            child_id,
+            changes={
+                "last_reconciliation_at": now.isoformat(),
+                "reconciliation_result": "transition_processed",
+                "backoff_seconds": 0,
+                "next_eligible_at": None,
+            },
+        )
+
+    def _look_again(self, child_id: str, *, now: datetime) -> None:
+        """Give a child that must wait its next turn, 30 to 300 seconds on.
+
+        It then leaves the checkpoint, and active discovery finds it again.
+        """
+
+        backoff = min(
+            max(30, int(self.children.runtime(child_id)["backoff_seconds"]) * 2),
+            300,
+        )
+        self.children.update_runtime(
+            child_id,
+            changes={
+                "last_reconciliation_at": now.isoformat(),
+                "reconciliation_result": "observation_pending",
+                "backoff_seconds": backoff,
+                "next_eligible_at": (now + timedelta(seconds=backoff)).isoformat(),
+            },
+        )
+
     def _terminate_expired_pre_intent(
         self,
         declaration: dict[str, Any],
         *,
         now: datetime,
         check_plan: Any = None,
+        retired_provider: bool = False,
     ) -> bool:
         """O9: reject abandoned pre-intent work after its expiry deadline.
 
@@ -12762,13 +13782,19 @@ class F3RuntimeIntegration:
 
         HAMCP-797: given ``check_plan``, the plan as loaded, it only says
         whether it would and writes nothing.
+
+        HAMCP-898: ``retired_provider`` ends work whose plan names ha-mcp. It
+        can never be sent, so its expiry is not waited for.
         """
 
         child_id = declaration["child_id"]
         record = self.children.get(child_id)
         if record is None:
             return self._terminate_expired_unclaimed(
-                declaration, now=now, check_plan=check_plan
+                declaration,
+                now=now,
+                check_plan=check_plan,
+                retired_provider=retired_provider,
             )
         if (
             record.terminal
@@ -12789,7 +13815,7 @@ class F3RuntimeIntegration:
         deadline = _dispatch_authority_expiry(plan) + timedelta(
             seconds=EXPIRED_PRE_INTENT_RETRY_WINDOW_SECONDS
         )
-        if now < deadline:
+        if now < deadline and not retired_provider:
             return False
         rows = self._related_lock_records(
             declaration, record, self.locks.records()
@@ -12815,7 +13841,7 @@ class F3RuntimeIntegration:
         record = self.children.terminalize_expired_claim_pre_dispatch(
             child_id,
             expected_claim_generation=record.claim_generation,
-            diagnostic_codes=("plan_expired",),
+            diagnostic_codes=_unsent_end_codes(retired_provider),
             now=now,
         )
         if unrecorded:
@@ -12840,6 +13866,7 @@ class F3RuntimeIntegration:
         *,
         now: datetime,
         check_plan: Any = None,
+        retired_provider: bool = False,
     ) -> bool:
         """O9: reject expired declared work whose child was never claimed.
 
@@ -12861,9 +13888,12 @@ class F3RuntimeIntegration:
         task = self.service._load_task(declaration["public_task_id"])
         if (
             self.service.plan_hash(plan) != declaration["plan_hash"]
-            or now
-            < _dispatch_authority_expiry(plan)
-            + timedelta(seconds=EXPIRED_PRE_INTENT_RETRY_WINDOW_SECONDS)
+            or (
+                not retired_provider
+                and now
+                < _dispatch_authority_expiry(plan)
+                + timedelta(seconds=EXPIRED_PRE_INTENT_RETRY_WINDOW_SECONDS)
+            )
         ):
             return False
         declarations = self.children.declarations_for_task(task.task_id)
@@ -12909,11 +13939,11 @@ class F3RuntimeIntegration:
                     owner_id=f"expired-{uuid.uuid4().hex}",
                 ),
                 adapter_id=declaration["adapter_id"],
-                operation=self._declared_record_operation(declaration),
+                operation=declared_record_operation(declaration),
                 target_type=declaration["target_type"],
                 target_id=declaration["target_id"],
                 prepared_operation_hash=declaration["prepared_operation_hash"],
-                diagnostic_codes=("plan_expired",),
+                diagnostic_codes=_unsent_end_codes(retired_provider),
                 now=now,
             )
         if record is None:
@@ -13047,6 +14077,18 @@ class F3RuntimeIntegration:
                     declaration["public_task_id"]
                 )
                 record = self.children.get(declaration["child_id"])
+                if _ha_mcp_plan_reason(plan) is not None and not (
+                    self._cancel_recorded(task.task_id)
+                ):
+                    # HAMCP-898: before every check that a send or a read
+                    # needs, as neither can happen for this plan.
+                    self._end_ha_mcp_child(
+                        plan, task, declaration, record, now=now
+                    )
+                    processed += 1
+                    settled.append(declaration["child_id"])
+                    self._clear_readiness_fault(fault_key, fault_revision)
+                    continue
                 if (
                     _historical_policy(plan)
                     and self._active_recovery_mode(record)
@@ -13163,7 +14205,10 @@ class F3RuntimeIntegration:
                             and "active_execution_exists" in result.diagnostic_codes
                         )
                 if not joined_active_execution:
-                    self._project(plan, task)
+                    # HAMCP-911: the step may have changed the stored plan.
+                    self._project(
+                        self.service._load_for_projection(plan.plan_id), task
+                    )
                 processed += 1
                 latest = self.children.get(declaration["child_id"])
                 pending = latest is not None and not latest.terminal
@@ -13311,19 +14356,9 @@ class F3RuntimeIntegration:
             attempt.get("child_execution_id") for attempt in task.provider_attempts
         }
         plan = self.service.repository.read_for_inspection(task.plan_id)
-        if plan is not None and not (
-            plan.status is PlanStatus.APPLYING
-            or (
-                plan.status is PlanStatus.FAILED
-                and (
-                    plan.execution_outcome == "not_applied"
-                    or (
-                        plan.contract_version == 1
-                        and plan.failure_information == _FIRST_CONTRACT_RESTART_MARK
-                    )
-                )
-            )
-        ):
+        if plan is not None and plan.status not in {
+            PlanStatus.APPLYING, PlanStatus.FAILED
+        }:
             plan = None
         return [
             item for item in intents if item[0]["child_id"] not in published
@@ -13351,14 +14386,28 @@ class F3RuntimeIntegration:
             return True
         with self.children.public_projection_transaction():
             intents, plan = self._intents_to_publish(public_task_id)
+            # HAMCP-953: never save the plan of another task from here.
+            if plan is not None and plan.plan_id != task.plan_id:
+                raise ChangePlanStorageError(
+                    "Governance record identity is not its file name"
+                )
             for declaration, record in intents:
                 self._project_dispatch(
                     self.service._load_task(public_task_id), record, declaration
                 )
             if plan is not None:
-                if plan.status is PlanStatus.FAILED:
-                    # The start's "failed" text is no longer true.
-                    plan.failure_information = None
+                if (
+                    plan.status is PlanStatus.FAILED
+                    # Otherwise the start's "failed" text is no longer true.
+                    and not _undo_restart_failure(plan)
+                    and (
+                        not plan.failure_information or _has_start_text(plan)
+                    )
+                ):
+                    # It failed for another reason, but a step was sent and
+                    # its result is not settled. The text that stays on the
+                    # plan makes the intent refuse every later step.
+                    plan.failure_information = dict(_ALREADY_FAILED)
                 plan.status = PlanStatus.VERIFICATION_REQUIRED
                 plan.execution_outcome = "observing"
                 self.service._save(plan)
@@ -13388,6 +14437,121 @@ class F3RuntimeIntegration:
                 self._publish_task_intents(task.task_id, skip_locked=False)
         except Exception:
             self._readiness_fault("recovery_pass")
+
+    async def _correct_verified_plans(self) -> None:
+        """HAMCP-883: finish plans whose own verified result was not saved.
+
+        A stop between the end of the task and the save of its plan leaves the
+        plan with the text of the next start. Once per start; no provider is
+        read and nothing is sent.
+        """
+
+        for task_id in self.service.task_repository.f3_task_ids():
+            await asyncio.sleep(0)
+            try:
+                self._correct_verified_plan(task_id)
+            except (
+                ChangePlanStorageError,
+                ExecutionStorageError,
+                ExecutionTaskStorageError,
+                GovernanceError,
+                ValueError,
+            ):
+                # Not proven: the plan stays as stored.
+                continue
+
+    def _verified_task_with_other_plan(self, task_id: str) -> tuple[Any, Any] | None:
+        """The verified task and its plan, when the plan says anything else."""
+
+        task = self.service.task_repository.get(task_id)
+        if task is None or task.state != ExecutionTaskState.SUCCEEDED_VERIFIED:
+            return None
+        plan = self.service.repository.read_for_inspection(task.plan_id)
+        if (
+            plan is None
+            or plan.applied_at is not None
+            or plan.status
+            not in {
+                PlanStatus.APPLYING,
+                PlanStatus.APPROVED,
+                PlanStatus.EXPIRED,
+                PlanStatus.FAILED,
+                PlanStatus.VERIFICATION_REQUIRED,
+            }
+        ):
+            return None
+        return task, plan
+
+    def _correct_verified_plan(self, task_id: str) -> None:
+        """Audit event first, then the plan; any doubt leaves it as stored."""
+
+        audit = self.service.audit
+        if (
+            audit is None
+            or not audit.enabled
+            or self._verified_task_with_other_plan(task_id) is None
+        ):
+            return
+        with self.children.public_projection_transaction():
+            found = self._verified_task_with_other_plan(task_id)
+            if found is None:
+                return
+            task, plan = found
+            lock = self.service._plan_locks.get(plan.plan_id)
+            if (
+                (lock is not None and lock.locked())
+                or task.plan_hash != self.service.plan_hash(plan)
+                or (
+                    plan.operational is not None
+                    and plan.operational.dispatch.get("attempt_count") != 0
+                )
+            ):
+                return
+            declarations, records = self._validate_sequence_state(task)
+            published = {
+                attempt.get("child_execution_id")
+                for attempt in task.provider_attempts
+            }
+            if any(
+                record is None
+                or record.normalized_outcome != "succeeded_verified"
+                or (
+                    record.dispatch_intent is not None
+                    and declaration["child_id"] not in published
+                )
+                for declaration, record in zip(declarations, records, strict=True)
+            ):
+                return
+            before = {
+                "plan_status_before": plan.status.value,
+                "plan_outcome_before": plan.execution_outcome,
+            }
+            if not _undo_restart_failure(plan):
+                return
+            approval = plan.approval
+            if approval.consumed_at is not None:
+                # A read after the expiry may have marked a used approval.
+                for item in (approval, approval.elevated_risk_acknowledgement):
+                    if item is not None:
+                        item.state = ApprovalState.CONSUMED
+                approval.bundle_state = "consumed"
+            self._project_locked(
+                plan, task, require_audit_complete=True, save=False
+            )
+            event = {
+                "event": "f3_plan_result_corrected",
+                "access": "write",
+                "operation_class": "f3_execution_lifecycle",
+                "task_id": task_id,
+                "plan_id": plan.plan_id,
+                **before,
+                "plan_status_after": plan.status.value,
+                "plan_outcome_after": plan.execution_outcome,
+                "reason_code": "stopped_before_plan_save",
+            }
+            event["audit_event_id"] = stable_hash(event)
+            if audit.write_batch([event]) == 1:
+                self.service._save(plan)
 
     async def recover_once(self, trigger: str) -> dict[str, int]:
         skipped = self._publish_recorded_intents()
@@ -13436,6 +14600,8 @@ class F3RuntimeIntegration:
             token = _RECOVERY_READINESS.set((self, revision))
             try:
                 result = await self._recover_once(trigger)
+                if trigger == "startup" and initial:
+                    await self._correct_verified_plans()
             finally:
                 _RECOVERY_READINESS.reset(token)
             for key, fault_revision in faults.items():
@@ -13914,6 +15080,19 @@ class F3RuntimeIntegration:
                     StaleRecoveryAction.RELEASE,
                     TERMINAL_POST_INTENT_LOCK_RELEASE,
                 )
+        # HAMCP-777: all rows of a set-aside step or none, also when a read of
+        # one of them failed above: the rest could never be proven again.
+        steps = self.locks.set_aside_locks().steps
+        if stale_release_decisions and steps:
+            stored = [item for item in self.locks.records() if item.task_id in steps]
+            kept = {
+                item.task_id
+                for item in stored
+                if (item.key, item.generation) not in stale_release_decisions
+            }
+            for item in stored:
+                if item.task_id in kept:
+                    stale_release_decisions.pop((item.key, item.generation), None)
         if stale_release_decisions and not deadline_reached():
             self.locks.recover_expired(
                 stale_release_decisions, now=now

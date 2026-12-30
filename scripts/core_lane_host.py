@@ -232,24 +232,15 @@ class Lane:
             raise m.Refusal("host_command_failed")
         return result
 
-    def images(self, *, upstream, anchor=None, version=None):
-        """The exact Core image, the reviewed ha-mcp child when the lane runs one, and the fixture writer.
+    def images(self, *, anchor=None, version=None):
+        """The exact Core image and the fixture writer.
         The Core is the lane's own VERSION unless a local run names another ``version``. The binding is
         that Core's, or in CI mode the context's anchor's."""
         m = self.module
         version = m.VERSION if version is None else version
         binding = REVIEWED_CORE_BINDINGS[version if anchor is None else anchor]
         core = f"ghcr.io/home-assistant/home-assistant:{version}@{binding.image_index_digest}"
-        if not upstream:
-            return core, host.FIXTURE_IMAGE
-        import yaml
-        window = yaml.safe_load((m.ROOT / "ci/support-window.yaml").read_text())
-        child = next((item for item in window["ha_mcp"].values()
-                      if isinstance(item, dict) and item.get("version") == binding.child_consumer), None)
-        if child is None:
-            raise m.Refusal("reviewed_upstream_not_in_window")
-        return (core, f"ghcr.io/homeassistant-ai/ha-mcp:{binding.child_consumer}@{child['image_index_digest']}",
-                host.FIXTURE_IMAGE)
+        return core, host.FIXTURE_IMAGE
 
     @diagnostics.checked("image_verify", "cached_image_digest")
     def cached_image(self, image):
@@ -338,11 +329,10 @@ class Lane:
             raise m.Refusal("input_hash_mismatch")
         return release_entry(authenticated_baseline(ctx), ctx)
 
-    def ci_images(self, ctx, *, upstream):
-        """The release Core from the context's slot, then the anchor's reviewed child and the fixture
-        writer, each pulled by digest and verified; the lane itself still runs ``--pull never``."""
+    def ci_images(self, ctx):
+        """The release Core from the context's slot, then the fixture writer, each pulled by digest and verified; the lane itself still runs ``--pull never``."""
         m = self.module
-        images = (release.slot(ctx)["image"], *self.images(upstream=upstream, anchor=ctx["anchor"])[1:])
+        images = (release.slot(ctx)["image"], *self.images(anchor=ctx["anchor"])[1:])
         for image in images:
             m.command("docker", "pull", image, timeout=PULL_TIMEOUT)
             m.cached_image(image)
@@ -390,12 +380,12 @@ class Lane:
         run_dir.mkdir(mode=0o700)  # Exclusive, as in local mode.
         return run_dir
 
-    def ci_admission(self, path, inputs, *, upstream, containers, network):
+    def ci_admission(self, path, inputs, *, containers, network):
         """CI mode's preflight in order, every step before any resource: the context, the harness's
         ``inputs(ctx)``, digest-pulled images, the metadata block, unclaimed names and ports, the run directory."""
         ctx, revision = self.ci_context()
         values = inputs(ctx)
-        images = self.ci_images(ctx, upstream=upstream)
+        images = self.ci_images(ctx)
         self.block_metadata()
         self.require_unclaimed(containers, network)
         return ctx, revision, values, images, self.ci_claim(path)

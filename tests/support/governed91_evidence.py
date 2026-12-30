@@ -8,7 +8,6 @@ validator reads; tests then break one operation at a time.
 from __future__ import annotations
 
 import copy
-import hashlib
 import importlib
 from pathlib import Path
 import sys
@@ -22,15 +21,12 @@ for _path in (ROOT / "scripts", ROOT / "hass_mcp_engineering_beta"):
 governed = importlib.import_module("exact_image_admission_91_governed")
 runners = importlib.import_module("exact_image_admission_91_runners")
 
-PROTOCOL = "2025-03-26"
 CORE_VERSION = "2099.1.0-synthetic"
 ENGINEERING_VERSION = "9.9.9-synthetic"
 ARCHITECTURE = "amd64"
 PLAN_ID = "a" * 32
 TASK_ID = "b" * 32
 PLAN_HASH = "c" * 64
-RECEIPT = "I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-0123abcd"
-RECEIPT_SHA256 = hashlib.sha256(RECEIPT.encode()).hexdigest()
 # HAMCP-641 R3: Core's lovelace_updated count of native saves, from a live feed.
 NO_SAVES = {"native_saves": 0, "native_saves_any": 0, "save_feed_live": True,
             "native_save_commands": 0, "native_save_commands_any": 0, "save_relay_live": True}
@@ -41,25 +37,7 @@ ONE_SAVE = {"native_saves": 1, "native_saves_any": 1, "native_saves_since_plan":
 FINAL_SAVES = {key: value for key, value in ONE_SAVE.items() if not key.endswith("_since_plan")}
 
 
-def version_of(case: str) -> str:
-    return governed.CASE_STAGE[case].upstream_version
-
-
-def bps_log(*, guide: bool = True, arguments: dict | None = None, key: str | None = RECEIPT_SHA256,
-            setters: int = 1, version: str = governed.UPSTREAM_VERSION) -> list[dict[str, Any]]:
-    log: list[dict[str, Any]] = [{"tool": "ha_get_dashboard_config", "status": 200}]
-    if guide:
-        log.append({"tool": governed.GUIDE_TOOL, "status": 200,
-                    "arguments": dict(governed.GUIDE_ARGUMENTS_BY_VERSION[version] if arguments is None
-                                      else arguments),
-                    "receipt_sha256": [RECEIPT_SHA256]})
-    for _ in range(setters):
-        log.append({"tool": governed.SETTER_TOOL, "status": 200, "best_practice_key_sha256": key,
-                    "mandatory_bps": False})
-    return log
-
-
-def dashboard_specs(version: str = governed.UPSTREAM_VERSION) -> dict[str, dict[str, Any]]:
+def dashboard_specs() -> dict[str, dict[str, Any]]:
     """Operation id -> {readback, facts} for a fully successful governed dashboard run."""
 
     # Every plan readback came from an error-free get_change_plan envelope (plan_read_ok).
@@ -73,8 +51,7 @@ def dashboard_specs(version: str = governed.UPSTREAM_VERSION) -> dict[str, dict[
                            "facts": {"success": True, "status": "awaiting_approval", "plan_id": PLAN_ID,
                                      "plan_hash": PLAN_HASH}},
         "dashboard_apply_before_approval_refused": {
-            "readback": {"plan_status": "awaiting_approval", "plan_read_ok": True, "setter_calls": 0,
-                         **NO_SAVES},
+            "readback": {"plan_status": "awaiting_approval", "plan_read_ok": True, **NO_SAVES},
             "facts": {"success": False, "error_code": "approval_required"}},
         "dashboard_approval_request": {
             "readback": dict(awaiting),
@@ -86,12 +63,10 @@ def dashboard_specs(version: str = governed.UPSTREAM_VERSION) -> dict[str, dict[
             "facts": {"peer": governed.INGRESS_PEER,
                       "rounds": [{"get_status": 200, "post_status": 200, "decision": "approved"}]}},
         "dashboard_apply": {
-            "readback": {"setter_calls": 0, **ONE_SAVE},
+            "readback": dict(ONE_SAVE),
             "facts": {"success": True, "status": "applied", "task_state": "succeeded_verified",
                       "provider_dispatch_occurred": True, "redispatch_performed": False, "task_id": TASK_ID,
                       "poll_reads_ok": True}},
-        "dashboard_peer_unused_for_write": {"readback": [{"tool": "ha_get_dashboard_config", "status": 200}],
-                                            "facts": {}},
         "dashboard_verify": {"readback": copy.deepcopy(governed.PATCHED_CONFIG),
                              "facts": {"task_state": "succeeded_verified", "terminal": True,
                                        "expected": copy.deepcopy(governed.PATCHED_CONFIG),
@@ -102,8 +77,7 @@ def dashboard_specs(version: str = governed.UPSTREAM_VERSION) -> dict[str, dict[
     }
 
 
-def typed_specs(core_version: str = CORE_VERSION,
-                version: str = governed.UPSTREAM_VERSION) -> dict[str, dict[str, Any]]:
+def typed_specs(core_version: str = CORE_VERSION) -> dict[str, dict[str, Any]]:
     specs = {}
     counters: dict[str, int] = {}
     for op, (tool, arguments, expected) in governed.TYPED_TABLE.items():
@@ -115,9 +89,9 @@ def typed_specs(core_version: str = CORE_VERSION,
         specs[op] = {"readback": dict(want), "facts": {
             "tool": tool, "arguments": dict(arguments), "success": True, "outcome": "succeeded_verified",
             "terminal": True, "provider": governed.PROVIDERS[tool],
-            "provider_contract": governed.PROVIDER_CONTRACTS[version][tool],
+            "provider_contract": governed.PROVIDER_CONTRACTS[tool],
             "provider_attempt_count": 1, "dispatch_intent_recorded": True, "core_binding_version": core_version,
-            "upstream_dispatches": 0, "duplicate_dispatches": 0, "duplicate_same": True,
+            "duplicate_same": True,
             # HAMCP-638 R670-02: Core's own call_service bus event, one per public operation.
             "core_event_subscription": True, "core_call_events": 1, "duplicate_core_call_events": 0,
             "poll_reads_ok": True, "duplicate_read_ok": True,
@@ -127,8 +101,8 @@ def typed_specs(core_version: str = CORE_VERSION,
 
 def specs_for(case: str, core_version: str = CORE_VERSION) -> dict[str, dict[str, Any]]:
     if case in governed.DASHBOARD_CASES:
-        return dashboard_specs(version_of(case))
-    return typed_specs(core_version, version_of(case))
+        return dashboard_specs()
+    return typed_specs(core_version)
 
 
 def binding_for(case: str, core_version: str = CORE_VERSION) -> dict[str, Any]:
@@ -155,14 +129,12 @@ def identity_for(stage, architecture: str = ARCHITECTURE,
                  engineering_version: str = ENGINEERING_VERSION) -> dict[str, Any]:
     """The stage identity ``run_stage`` records for a correct deployment."""
 
-    ident = {"key": stage.key, "upstream_version": stage.upstream_version, "endpoint_path": stage.endpoint_path,
-             "architecture": architecture, "engineering_image_id": "sha256:" + "9" * 64}
-    ident.update(engineering_image=governed.LANE_IMAGE, engineering_version=engineering_version)
-    return ident
+    return {"key": stage.key, "architecture": architecture, "engineering_image_id": "sha256:" + "9" * 64,
+            "engineering_image": governed.LANE_IMAGE, "engineering_version": engineering_version}
 
 
 def evidence(configuration: str = "91_only", operations: dict[str, list] | None = None, *,
-             dashboard: list | None = None, typed: list | None = None, protocols=None, peer_log=None,
+             dashboard: list | None = None, typed: list | None = None,
              identities: dict[str, Any] | None = None, core_version: str = CORE_VERSION,
              architecture: str = ARCHITECTURE, engineering_version: str = ENGINEERING_VERSION) -> dict[str, Any]:
     """A runner evidence dict (as ``run_lane`` fills it) for every stage of ``configuration``.
@@ -185,10 +157,7 @@ def evidence(configuration: str = "91_only", operations: dict[str, list] | None 
                          else operations[case], "binding": binding_for(case, core_version), "diagnostics": []}
         ident = identities[stage.key] if stage.key in identities \
             else identity_for(stage, architecture, engineering_version)
-        out["stages"][stage.key] = {
-            "protocols": [PROTOCOL, PROTOCOL] if protocols is None else list(protocols),
-            "peer_log": {"forwarded": 40, "peer_posts": 40} if peer_log is None else dict(peer_log),
-            "identity": {} if ident is None else ident}
+        out["stages"][stage.key] = {"identity": {} if ident is None else ident}
     return out
 
 

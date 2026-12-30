@@ -35,6 +35,7 @@ from ha_mcp_engineering.search import core_contracts as c, engine  # noqa: E402
 from ha_mcp_engineering.search.reply import SearchError  # noqa: E402
 from ha_mcp_engineering.tools import search as search_module  # noqa: E402
 
+
 CORE = ["direct_ha_api"]
 BOTH = ["direct_ha_api", "mounted_configuration"]
 OPTIONS = OptionsRead("read", None, 5, 0.0, "synthetic", MappingProxyType({}), 0)

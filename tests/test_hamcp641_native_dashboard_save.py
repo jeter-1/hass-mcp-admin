@@ -199,6 +199,28 @@ class ReplyIsNotProof(RefusalTestCase):
         self.assertEqual(len(core.sent), 1)
 
 
+class CatalogLabelTests(unittest.TestCase):
+    """What ``list_capabilities`` shows for the plan tool (HAMCP-898)."""
+
+    def test_the_plan_tool_names_the_provider_new_plans_store(self) -> None:
+        from ha_mcp_engineering.capabilities import build_capability_catalog
+        from ha_mcp_engineering.f3_dashboard import constants
+
+        rows = {
+            row["tool"]: row
+            for row in build_capability_catalog()["beta_native"]
+        }
+        self.assertEqual(
+            rows["create_dashboard_update_plan"]["provider"],
+            constants.NATIVE_DASHBOARD_PROVIDER,
+        )
+        # The old name is only for plans stored before the native save.
+        self.assertNotIn(
+            constants.PRE_NATIVE_DASHBOARD_PROVIDER,
+            {row.get("provider") for row in rows.values()},
+        )
+
+
 class PreflightIdentifierTests(unittest.TestCase):
     """The F3 executor validates preflight identifiers; a command path with a
     slash is rejected as ``preflight_failed`` before any send."""

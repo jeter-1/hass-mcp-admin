@@ -536,7 +536,10 @@ returns `already_applied` without another write. Approval is consumed before the
 write so an ambiguous upstream failure cannot be retried as an unrestricted
 duplicate. Per-plan and per-target locks prevent concurrent duplicate writes.
 Current-state fingerprints reject stale plans. On restart, an abandoned
-`applying` record is marked failed and requires a new plan.
+`applying` record is marked failed. If the approval was already used and has not
+ended, recovery goes on with the steps that were not sent yet; see "A stop in
+the middle of a change" in `docs/GOVERNED_EXECUTION_RECOVERY.md`. Otherwise the
+change requires a new plan.
 
 ## Rollback
 
@@ -559,9 +562,22 @@ rollback returns `rollback_not_available`. No automatic rollback occurs.
 Plans are stored only in beta add-on data, by default under
 `/data/governance/change_plans`. Each uses a random 128-bit ID and an atomic
 write-and-replace operation. Records survive restarts. Terminal records are
-retained for 90 days by default. Invalid or corrupt records are quarantined and
-counted in health output rather than preventing startup. At startup, before
-cleanup and recovery, records an older version quarantined (for example
+retained for 90 days by default, and longer while a lock, a hold, an unfinished
+step or an owed audit entry still needs them. A task record also stays as long
+as its plan does, also when that plan is set aside, or as long as a copy of its
+plan is in quarantine. The
+clean-up that removes older ones is the last step of a start. It runs only when
+that start left governed changes on; if it fails, that is logged and the next
+start tries again. When it cannot read what still needs a record, it removes
+nothing, and a record that was written again while it looked stays until a later
+start. Invalid or corrupt
+records are quarantined and counted in health output rather than preventing
+startup. A change whose stored plan or task cannot be used is set aside when the
+other records prove which locks it needs, and other changes go on (HAMCP-777).
+Without that proof the server opens with every governed change refused;
+see [Stored records that cannot be read at a start](GOVERNED_EXECUTION_RECOVERY.md#stored-records-that-cannot-be-read-at-a-start).
+Never delete a stored record or its quarantine copy. At startup, before
+recovery and clean-up, records an older version quarantined (for example
 beta.28 or beta.27 after a rollback from beta.29) are restored when their
 canonical bytes, identifier, namespace and content screen verify. Restoration
 never overwrites an existing record, is idempotent and is logged. Records that do
@@ -636,6 +652,18 @@ An absent record, including a lookup string that is not a generated plan ID,
 returns `change_plan_not_found` and is non-retryable. It does not degrade storage
 health. `change_plan_storage_error` is reserved for real read/write,
 serialization, corruption, permission, or atomic-replacement failures.
+
+Both storage codes, `change_plan_storage_error` and
+`execution_task_storage_error`, are also the answer to every governed change
+while the server runs with governed changes off (HAMCP-879), and to every use
+of a single change that is set aside (HAMCP-777).
+
+If the approval or the plan ends while a step is being prepared, that step is
+not sent and `apply_change_plan` answers `external_approval_expired` or
+`change_plan_expired` (HAMCP-912). `provider_dispatch_occurred` says whether an
+earlier step of the same change was sent. The server refuses new governed
+changes until recovery has ended that step. Recovery ends it in the first pass
+after its 10-minute retry window.
 
 For `create_automation`, a Home Assistant 404 during the ID-availability probe
 is expected and does not set request failure telemetry. An existing ID returns

@@ -77,7 +77,6 @@ from tests.f3_configuration_fixtures import (  # noqa: E402
 from tests.hamcp145_input_select_fixtures import (  # noqa: E402
     ENTITY as SELECT_ENTITY,
     InputSelectServiceTestCase,
-    _provider_identity as select_provider_identity,
 )
 from tests.test_beta37_exact_helper_state import (  # noqa: E402
     FakeDependencyRiskReader,
@@ -165,9 +164,6 @@ class _StrandedFamilyHarness(unittest.IsolatedAsyncioTestCase):
             AuditLogger(str(self.root / "audit.jsonl"), "test-access-secret"),
             helper_state_gateway=self.helper,
             helper_dependency_risk_reader=self.dependency,
-            provider_identity_reader=(
-                dashboard_suite._unrelated_lifecycle_provider_identity
-            ),
             now=lambda: self.clock[0],
         )
         self.runtime = F3RuntimeIntegration(
@@ -177,9 +173,6 @@ class _StrandedFamilyHarness(unittest.IsolatedAsyncioTestCase):
             backup_gateway=None,
             lifecycle_gateway=None,
             helper_state_gateway=self.helper,
-            provider_identity_reader=(
-                dashboard_suite._unrelated_lifecycle_provider_identity
-            ),
             retention_days=90,
         )
         self.service.f3_runtime = self.runtime
@@ -1087,7 +1080,6 @@ class InputSelectFamilyTests(_StrandedFamilyMatrix, InputSelectServiceTestCase):
             backup_gateway=None,
             lifecycle_gateway=None,
             input_select_gateway=self.select_gateway,
-            provider_identity_reader=select_provider_identity,
             retention_days=90,
             core_runtime=self.core,
         )

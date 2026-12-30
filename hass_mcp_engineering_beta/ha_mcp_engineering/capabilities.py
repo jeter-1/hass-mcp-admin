@@ -67,8 +67,8 @@ CAPABILITIES: tuple[dict[str, Any], ...] = (
     {
         "tool": "call_service", "category": "execution", "status": "deprecated",
         "risk": "physical_action", "operation_class": "provider_unavailable",
-        "enforcement": "provider_unavailable", "routing": "standard_mcp_preferred",
-        "provider": "standard_ha_mcp", "fallback": "none", "direct_write_allowed": False,
+        "enforcement": "provider_unavailable", "routing": "unavailable",
+        "provider": None, "fallback": "none", "direct_write_allowed": False,
     },
     {
         "tool": "delete_automation", "category": "configuration", "status": "deprecated",
@@ -78,8 +78,8 @@ CAPABILITIES: tuple[dict[str, Any], ...] = (
     {
         "tool": "reload_domain", "category": "execution", "status": "deprecated",
         "risk": "infrastructure", "operation_class": "provider_unavailable",
-        "enforcement": "provider_unavailable", "routing": "standard_mcp_preferred",
-        "provider": "standard_ha_mcp", "fallback": "none", "direct_write_allowed": False,
+        "enforcement": "provider_unavailable", "routing": "unavailable",
+        "provider": None, "fallback": "none", "direct_write_allowed": False,
     },
 )
 
@@ -372,6 +372,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "fallback": "none", "policy": "skill_guide_read_v1", "direct_write_allowed": False,
     },
     {
+        "tool": "ha_get_app", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["direct_supervisor_addon_lifecycle"],
+        "fallback": "none", "policy": "installed_app_inventory_read_v1", "direct_write_allowed": False,
+    },
+    {
         "tool": "get_core_log_history", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
@@ -523,7 +530,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "additive": True,
         "operation_class": "proposal",
         "routing": "engineering_native",
-        "provider": "upstream_operational_lifecycle",
+        "provider": "direct_supervisor_addon_lifecycle",
         "policy": "governed_exact_addon_restart_proposal",
         "fallback": "none",
         "external_approval_required": True,
@@ -1020,7 +1027,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "additive": True,
         "operation_class": "proposal",
         "routing": "engineering_native",
-        "provider": "upstream_dashboard",
+        "provider": "core_dashboard",
         "policy": "bounded_existing_dashboard_update_non_atomic_v1",
         "fallback": "none",
         "external_approval_required": True,
@@ -1170,19 +1177,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
 )
 
 
-def _platform_read_profile(kind: str) -> str:
-    # Mirrors providers.upstream_platform_reads.ADAPTER_BINDINGS (test-bound);
-    # importing it here would be circular through providers/__init__.
-    return ", ".join(f"ha-mcp-{v}-platform-{kind}-v1" for v in ("8.4.3", "8.5.0", "8.6.0", "9.1.0", "9.1.2", "9.2.0"))
-
-
 CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     {
         "tool": "dashboard_integrity_analysis", "capability": "dashboard_integrity_analysis",
         "required_semantics": "One exact dashboard, bounded literal references, potential configured controls and frozen sanitized pages.",
         "standard_ha_mcp_coverage": "exact_dashboard_read_only", "direct_ha_coverage": "states_and_entity_registry_only",
         "selected_provider": "engineering", "fallback_policy": "none", "completeness": "explicit_per_dimension_gaps",
-        "security_justification": "Three existing Core profiles plus admitted upstream identity; no refresh, retry, writes or dashboard fallback.",
+        "security_justification": "Three existing Core profiles; no refresh, retry, writes or dashboard fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "dashboard-integrity-v1",
     },
     {
@@ -1272,7 +1273,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_any_source_unreadable_or_default_unprovable",
-        "security_justification": "Fixed reads: the admitted YAML reader at recorder and homeassistant paths, recorder/info and batched admin recorder/entity_options/get; allowlist projection; db_url and credentials never returned; no settings, purge or fallback.",
+        "security_justification": "Fixed reads: the native YAML reader at recorder and homeassistant paths, recorder/info and batched admin recorder/entity_options/get; allowlist projection; db_url and credentials never returned; no settings, purge or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "recorder-settings-read-v1",
     },
     {
@@ -1290,7 +1291,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_any_source_unreadable_or_definition_unaddressable",
-        "security_justification": "Fixed reads: the admitted YAML reader at fixed definition paths, GET /api/states (availability only), GET /api/config (components), config/entity_registry/list, entity/source, config_entries/get for a closed domain set and manifest/get ha_mcp_tools; allowlist projection; db_url, credentials and secret references never returned; no component command, flow, reload or fallback.",
+        "security_justification": "Fixed reads: the native YAML reader at fixed definition paths, GET /api/states (availability only), GET /api/config (components), config/entity_registry/list, entity/source, config_entries/get for a closed domain set and manifest/get ha_mcp_tools; allowlist projection; db_url, credentials and secret references never returned; no component command, flow, reload or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "configuration-definitions-read-v1",
     },
     {
@@ -1622,32 +1623,18 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "core_applicability": "explicit_signed_core.typed_fan_operation_only",
     },
     {
-        "tool": "ha_get_system_health",
-        "capability": "platform_health",
-        "required_semantics": "Allowlisted platform baseline plus enum-selected repairs, radio-network, dead-entity and theme sections with fixed error codes.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained",
-        "direct_ha_coverage": "not_used",
-        "selected_provider": "upstream_platform_reads",
-        "completeness": "projected_allowlist_partial_disclosed",
-        "fallback_policy": "none",
-        "security_justification": "Engineering builds include only from the section enum; diagnostics, config_check and zha_network_full are never sent. The baseline starts Core cloud/Supervisor reachability probes (open world, disclosed). Positive allowlist before sanitization.",
-        "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": _platform_read_profile("health"),
-        "core_applicability": "basic_websocket_and_rest_profiles_commands_unattested",
-    },
-    {
         "tool": "ha_get_app",
         "capability": "installed_app_inventory",
-        "required_semantics": "Installed add-on listing with Engineering-side slug filtering and optional stats for at most 32 started add-ons.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained",
+        "required_semantics": "Installed add-on listing with installed and latest versions and their relation, Engineering-side slug filtering, offset/limit paging, withheld field names and optional stats for at most 32 started add-ons on the page.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable",
         "direct_ha_coverage": "not_used",
-        "selected_provider": "upstream_platform_reads",
-        "completeness": "projected_allowlist_partial_disclosed",
+        "selected_provider": "engineering",
+        "completeness": "partial_when_stats_are_withheld_or_unavailable_or_the_page_is_shortened",
         "fallback_policy": "none",
-        "security_justification": "Engineering sends only source=installed and include_stats; slug is never sent, so add-on info and options are never requested. A stats-free pre-check refuses stats for more than 32 started add-ons; sampled, as upstream re-lists before its stats fan-out. Supervisor is not attested by any Core profile.",
-        "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": _platform_read_profile("apps"),
-        "core_applicability": "basic_websocket_profile_command_and_supervisor_unattested",
+        "security_justification": "HAMCP-809: one GET /addons through the closed-route Supervisor client with the add-on's own Supervisor token; no per-add-on info call and no options read. A positive field allowlist is applied at the parse boundary and only withheld field names are disclosed. Stats are GET /addons/<slug>/stats for at most 32 started add-ons on the returned page, at most 4 in flight. Arguments are closed and validated before any request; the requested slug is compared locally and never sent. No store reload, Core call, write or upstream dispatch.",
+        "trust_mode": "reviewed_native_read",
+        "trust_profile": "installed-app-inventory-read-v1",
+        "writes": "none",
     },
     {
         "tool": "ha_config_get_yaml",
@@ -1804,38 +1791,15 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
 )
 
-# Process-local entries contain the independently matched subset from the
-# latest successful upstream catalog evaluation. The observed version is
-# evidence rather than a global admission gate. The static Engineering catalog
-# remains available when discovery is absent or individual reads quarantine.
-_DYNAMIC_UPSTREAM_CAPABILITIES: tuple[dict[str, Any], ...] = ()
-_UPSTREAM_READ_GATEWAY_SUMMARY: dict[str, Any] = {
-    "configured": False,
-    "initialized": False,
-    "generic_delegation_available": False,
-    "dynamically_exposed_count": 0,
-}
-
-
-def replace_dynamic_upstream_capabilities(
-    values: tuple[dict[str, Any], ...], gateway_summary: dict[str, Any]
-) -> None:
-    """Publish one validated dynamic snapshot for metadata and audit lookups."""
-
-    global _DYNAMIC_UPSTREAM_CAPABILITIES, _UPSTREAM_READ_GATEWAY_SUMMARY
-    _DYNAMIC_UPSTREAM_CAPABILITIES = tuple(dict(item) for item in values)
-    _UPSTREAM_READ_GATEWAY_SUMMARY = dict(gateway_summary)
-
-
-def dynamic_upstream_capabilities() -> tuple[dict[str, Any], ...]:
-    return tuple(dict(item) for item in _DYNAMIC_UPSTREAM_CAPABILITIES)
+# HAMCP-877: ha-mcp is retired. The public response keeps its ``dynamic_upstream``
+# and ``upstream_read_gateway`` keys; the first is always empty.
+UPSTREAM_READ_GATEWAY_SECTION = "upstream_read_gateway"
 
 
 def capability_for_tool(tool_name: str | None) -> dict[str, Any]:
     for item in (
         *CAPABILITIES,
         *BETA_NATIVE_CAPABILITIES,
-        *_DYNAMIC_UPSTREAM_CAPABILITIES,
     ):
         if item["tool"] == tool_name:
             value = dict(item)
@@ -1844,69 +1808,69 @@ def capability_for_tool(tool_name: str | None) -> dict[str, Any]:
     return {}
 
 
-# HAMCP-350 (a): fixed text, no URL, host, path or upstream detail.
-DELEGATED_TOOLS_UNAVAILABLE_NOTICE = (
-    "Delegated ha-mcp tools are not admitted, so only Engineering-native "
-    "tools are available. Engineering keeps retrying ha-mcp in the "
-    "background. After ha-mcp is admitted, start a new MCP client session "
-    "to load the delegated tools."
-)
+def ha_mcp_retired_status() -> dict[str, Any]:
+    """HAMCP-897: what every ha-mcp block reports, whatever address is set."""
+
+    return {"status": "retired"}
 
 
-def delegated_tool_status(gateway: dict[str, Any]) -> dict[str, Any]:
-    """Say plainly whether delegated ha-mcp tools are currently admitted."""
-
-    configured = gateway.get("configured") is True
-    count = gateway.get("dynamically_exposed_count")
-    if not configured or not isinstance(count, int) or isinstance(count, bool):
-        count = 0
-    admitted = configured and count > 0
-    status = gateway.get("reconciliation_status")
-    return {
-        "configured": configured,
-        "admitted": admitted,
-        "admitted_tool_count": count,
-        "reconciliation_status": status if isinstance(status, str) else None,
-        "notice": (
-            DELEGATED_TOOLS_UNAVAILABLE_NOTICE
-            if configured and not admitted
-            else None
-        ),
-    }
-
-
-_REVIEWED_DELEGATED_READ_NAMES: frozenset[str] | None = None
-
-
-def reviewed_delegated_read_names() -> frozenset[str]:
-    """Names any reviewed ha-mcp release may publish as a delegated read.
-
-    HAMCP-408 (HAAC-E051): names only, so a call to a delegated read that is
-    not currently published can be refused truthfully. It grants nothing:
-    routing and dispatch still require the current admitted capability.
-    """
-
-    global _REVIEWED_DELEGATED_READ_NAMES
-    if _REVIEWED_DELEGATED_READ_NAMES is None:
-        from .providers.upstream_read_gateway import ALIAS_PREFIX
-        from .upstream_tool_policy import load_reviewed_upstream_release_registry
-
-        try:
-            releases = load_reviewed_upstream_release_registry().by_version.values()
-        except Exception:
-            releases = ()
-        _REVIEWED_DELEGATED_READ_NAMES = frozenset(
-            name
-            for release in releases
-            for entry in release.policy.tools
-            if entry.is_read_route
-            for name in (entry.exposed_name, ALIAS_PREFIX + entry.upstream_name)
-        )
-    return _REVIEWED_DELEGATED_READ_NAMES
-
-
-def delegated_tools_admitted() -> bool:
-    return delegated_tool_status(_UPSTREAM_READ_GATEWAY_SUMMARY)["admitted"]
+# HAMCP-899: the delegated reads of the last admitted ha-mcp release (9.2.0), by
+# every name a client could call them by, less the names that are native tools.
+# ha-mcp is retired, so this list is fixed; it only words a refusal and grants
+# nothing (HAMCP-408, HAAC-E051).
+FORMER_DELEGATED_READ_NAMES = frozenset({
+    "ha_config_get_automation",
+    "ha_config_get_calendar_events",
+    "ha_config_get_category",
+    "ha_config_get_label",
+    "ha_config_get_scene",
+    "ha_config_get_script",
+    "ha_config_list_dashboard_resources",
+    "ha_config_list_groups",
+    "ha_config_list_helpers",
+    "ha_eval_template",
+    "ha_get_automation_traces",
+    "ha_get_blueprint",
+    "ha_get_device",
+    "ha_get_entity",
+    "ha_get_entity_exposure",
+    "ha_get_history",
+    "ha_get_integration",
+    "ha_get_overview",
+    "ha_get_state",
+    "ha_get_system_health",
+    "ha_get_todo",
+    "ha_get_zone",
+    "ha_list_floors_areas",
+    "ha_list_services",
+    "ha_mcp__ha_config_get_automation",
+    "ha_mcp__ha_config_get_calendar_events",
+    "ha_mcp__ha_config_get_category",
+    "ha_mcp__ha_config_get_label",
+    "ha_mcp__ha_config_get_scene",
+    "ha_mcp__ha_config_get_script",
+    "ha_mcp__ha_config_list_dashboard_resources",
+    "ha_mcp__ha_config_list_groups",
+    "ha_mcp__ha_config_list_helpers",
+    "ha_mcp__ha_eval_template",
+    "ha_mcp__ha_get_app",
+    "ha_mcp__ha_get_automation_traces",
+    "ha_mcp__ha_get_device",
+    "ha_mcp__ha_get_entity",
+    "ha_mcp__ha_get_entity_exposure",
+    "ha_mcp__ha_get_history",
+    "ha_mcp__ha_get_integration",
+    "ha_mcp__ha_get_overview",
+    "ha_mcp__ha_get_skill_guide",
+    "ha_mcp__ha_get_state",
+    "ha_mcp__ha_get_system_health",
+    "ha_mcp__ha_get_todo",
+    "ha_mcp__ha_get_zone",
+    "ha_mcp__ha_list_floors_areas",
+    "ha_mcp__ha_list_services",
+    "ha_mcp__ha_manage_blueprints",
+    "ha_mcp__ha_search",
+})
 
 
 def build_server_metadata(*, ha_url: str, runtime_mode: str, ha_connection: dict[str, Any]) -> dict[str, Any]:
@@ -1926,18 +1890,14 @@ def build_server_metadata(*, ha_url: str, runtime_mode: str, ha_connection: dict
             "home_assistant_url": ha_url,
             "home_assistant_connection": ha_connection,
         },
-        "tool_count": (
-            len(CAPABILITIES)
-            + len(BETA_NATIVE_CAPABILITIES)
-            + len(_DYNAMIC_UPSTREAM_CAPABILITIES)
-        ),
+        "tool_count": len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES),
         "canonical_tool_count": len(CAPABILITIES),
         "engineering_registered_tool_count": (
             len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES)
         ),
-        "dynamic_upstream_tool_count": len(_DYNAMIC_UPSTREAM_CAPABILITIES),
-        "upstream_read_gateway": dict(_UPSTREAM_READ_GATEWAY_SUMMARY),
-        "delegated_tools": delegated_tool_status(_UPSTREAM_READ_GATEWAY_SUMMARY),
+        "dynamic_upstream_tool_count": 0,
+        "upstream_read_gateway": ha_mcp_retired_status(),
+        "delegated_tools": ha_mcp_retired_status(),
     }
 
 
@@ -1969,26 +1929,6 @@ CATALOG_SECTIONS: tuple[str, ...] = (
     "provider_matrix",
     "upstream_read_gateway",
 )
-# Per-tool rows of the published gateway snapshot.  Every other gateway field
-# is an identity, version, status or count field and is always returned.
-GATEWAY_DETAIL_FIELDS: tuple[str, ...] = (
-    "exposed_tools",
-    "collision_mappings",
-    "blocked_tools",
-    "held_tools",
-    "live_canary_required_tools",
-    "core_withheld_tools",
-    "readmission_withheld_tools",
-    "quarantined_tools",
-    "missing_tools",
-    "unreviewed_tools",
-    "optional_tools",
-    "optional_sibling_drift",
-)
-_READMISSION_FIELD = "automatic_readmission.readmission_withheld_tools"
-# Every gateway field a ``detail_cursor`` pages, each by its own identity.
-GATEWAY_PAGE_FIELDS: tuple[str, ...] = (*GATEWAY_DETAIL_FIELDS, _READMISSION_FIELD)
-_GATEWAY_ROW_NAME_KEYS = ("tool", "upstream_name", "exposed_name")
 _CURSOR_PREFIX = "lc1."
 _CURSOR_MAX_CHARS = 2_048
 _CURSOR_KEYS = frozenset({"s", "f", "st", "ca", "o", "fp"})
@@ -2011,59 +1951,14 @@ def _matches(item: dict[str, Any], status: str, category: str) -> bool:
     )
 
 
-def _gateway_row_names(row: Any) -> set[str]:
-    if isinstance(row, str):
-        return {row}
-    if isinstance(row, dict):
-        return {
-            row[key]
-            for key in _GATEWAY_ROW_NAME_KEYS
-            if isinstance(row.get(key), str)
-        }
-    return set()
+def _retired_gateway(scope: str) -> dict[str, Any]:
+    """The gateway block of a summary or filtered view: it has no rows."""
 
-
-def _project_gateway(
-    gateway: dict[str, Any], names: frozenset[str] | None, *, scope: str
-) -> dict[str, Any]:
-    """Return the gateway block with its per-tool detail narrowed.
-
-    ``names`` None keeps every row.  Otherwise a row is kept only when it
-    names a selected tool; scope ``summary`` drops the detail fields.  The
-    unfiltered row counts are always stated so an empty list is never
-    mistaken for "none exist".
-    """
-
-    value = dict(gateway)
-    totals: dict[str, int] = {}
-    for field in GATEWAY_DETAIL_FIELDS:
-        rows = value.get(field)
-        if not isinstance(rows, (list, dict)):
-            continue
-        totals[field] = len(rows)
-        if scope == "summary":
-            del value[field]
-        elif names is not None and isinstance(rows, list):
-            value[field] = [row for row in rows if _gateway_row_names(row) & names]
-        elif names is not None:
-            value[field] = {key: item for key, item in rows.items() if key in names}
-    readmission = value.get("automatic_readmission")
-    if isinstance(readmission, dict) and isinstance(
-        readmission.get("readmission_withheld_tools"), list
-    ):
-        readmission = dict(readmission)
-        if scope == "summary":
-            del readmission["readmission_withheld_tools"]
-        elif names is not None:
-            readmission["readmission_withheld_tools"] = [
-                row
-                for row in readmission["readmission_withheld_tools"]
-                if _gateway_row_names(row) & names
-            ]
-        value["automatic_readmission"] = readmission
-    value["detail_scope"] = scope
-    value["detail_total_counts"] = totals
-    return value
+    return {
+        **ha_mcp_retired_status(),
+        "detail_scope": scope,
+        "detail_total_counts": {},
+    }
 
 
 def build_capability_catalog(
@@ -2078,19 +1973,14 @@ def build_capability_catalog(
     governed tools' current admission is projected from it.
 
     HAMCP-247: a filter narrows every section.  Tool lists keep the entries
-    whose own status and category match; provider-matrix rows and gateway
-    per-tool rows keep those naming a selected tool.
+    whose own status and category match; provider-matrix rows keep those
+    naming a selected tool.
     """
     normalized_status = status.strip().lower()
     normalized_category = category.strip().lower()
     tools = [
         {**dict(item), "operation_class": item.get("operation_class", "read" if item.get("risk") == "read" else "prohibited")}
         for item in CAPABILITIES
-        if _matches(item, normalized_status, normalized_category)
-    ]
-    dynamic_tools = [
-        dict(item)
-        for item in _DYNAMIC_UPSTREAM_CAPABILITIES
         if _matches(item, normalized_status, normalized_category)
     ]
     beta_native = [
@@ -2102,19 +1992,15 @@ def build_capability_catalog(
         if _matches(item, normalized_status, normalized_category)
     ]
     if normalized_status or normalized_category:
-        selected = frozenset(
-            item["tool"] for item in (*tools, *beta_native, *dynamic_tools)
-        )
+        selected = frozenset(item["tool"] for item in (*tools, *beta_native))
         provider_matrix = [
             dict(item) for item in CAPABILITY_PROVIDER_MATRIX
             if item["tool"] in selected
         ]
-        gateway = _project_gateway(
-            _UPSTREAM_READ_GATEWAY_SUMMARY, selected, scope="selected_tools"
-        )
+        gateway = _retired_gateway("selected_tools")
     else:
         provider_matrix = [dict(item) for item in CAPABILITY_PROVIDER_MATRIX]
-        gateway = dict(_UPSTREAM_READ_GATEWAY_SUMMARY)
+        gateway = ha_mcp_retired_status()
     return {
         "count": len(tools),
         "filters": {
@@ -2135,19 +2021,15 @@ def build_capability_catalog(
             if core_admission is not None
             else {"status": CORE_ADMISSION_NOT_EVALUATED, "generation": None}
         ),
-        "dynamic_upstream": dynamic_tools,
+        "dynamic_upstream": [],
         "upstream_read_gateway": gateway,
         "provider_matrix": provider_matrix,
-        "registered_count": (
-            len(CAPABILITIES)
-            + len(BETA_NATIVE_CAPABILITIES)
-            + len(_DYNAMIC_UPSTREAM_CAPABILITIES)
-        ),
+        "registered_count": len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES),
         "engineering_registered_count": (
             len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES)
         ),
-        "dynamic_upstream_count": len(_DYNAMIC_UPSTREAM_CAPABILITIES),
-        "status_values": ["native", "transitional", "delegated", "deprecated", "beta_native", "planned", "unavailable"],
+        "dynamic_upstream_count": 0,
+        "status_values": ["native", "transitional", "deprecated", "beta_native", "planned", "unavailable"],
     }
 
 
@@ -2208,8 +2090,10 @@ def _decode_cursor(cursor: str, restart: dict[str, str]) -> dict[str, Any]:
             raise ValueError
         if (
             state["s"] not in CATALOG_SECTIONS
-            or (state["f"] is None) != (state["s"] != "upstream_read_gateway")
-            or (state["f"] is not None and state["f"] not in GATEWAY_PAGE_FIELDS)
+            # The retired gateway section has no rows to page, and ``f`` named
+            # its fields: no cursor for either is issued any more.
+            or state["s"] == UPSTREAM_READ_GATEWAY_SECTION
+            or state["f"] is not None
             or not all(isinstance(state[key], str) for key in ("st", "ca", "fp"))
             or type(state["o"]) is not int
             or state["o"] < 0
@@ -2218,19 +2102,6 @@ def _decode_cursor(cursor: str, restart: dict[str, str]) -> dict[str, Any]:
     except (ValueError, TypeError, binascii.Error, UnicodeDecodeError):
         raise _cursor_error("invalid_cursor", "malformed", restart) from None
     return state
-
-
-def _gateway_field_rows(gateway: dict[str, Any], field: str) -> Any:
-    """The rows of one gateway page field: a list or a mapping, or None."""
-
-    if field == _READMISSION_FIELD:
-        readmission = gateway.get("automatic_readmission")
-        if not isinstance(readmission, dict):
-            return None
-        rows = readmission.get("readmission_withheld_tools")
-        return rows if isinstance(rows, list) else None
-    rows = gateway.get(field)
-    return rows if isinstance(rows, (list, dict)) else None
 
 
 def _page(
@@ -2246,16 +2117,10 @@ def _page(
     crawl always progresses and ends.
     """
 
-    items = list(rows.items()) if isinstance(rows, dict) else list(rows)
-
     def build(count: int, final: bool) -> dict[str, Any]:
-        chosen = items[offset:offset + count]
-        return make(
-            dict(chosen) if isinstance(rows, dict) else chosen,
-            None if final else offset + count,
-        )
+        return make(rows[offset:offset + count], None if final else offset + count)
 
-    remaining = len(items) - offset
+    remaining = len(rows) - offset
     if remaining < 1:
         return None
     candidate = build(remaining, True)
@@ -2293,7 +2158,7 @@ def build_capability_view(
     applying.  The result stays under ``response_limit``.  A summary or
     filtered view drops whole sections and names the call that returns each.
     A requested section that cannot fit is served in pages of its actual
-    rows (a gateway by each omitted field) with a ``detail_cursor`` request
+    rows with a ``detail_cursor`` request
     for the next page; the final page carries none.
     """
 
@@ -2330,16 +2195,13 @@ def build_capability_view(
         for name in ("beta_native", "dynamic_upstream", "provider_matrix"):
             del data[name]
             included[name] = "omitted"
-        data["upstream_read_gateway"] = _project_gateway(
-            catalog["upstream_read_gateway"], None, scope="summary"
-        )
+        data["upstream_read_gateway"] = _retired_gateway("summary")
         included["upstream_read_gateway"] = "summary"
         data["tool_index"] = [
             {"tool": item["tool"], "status": item["status"], "category": item["category"]}
             for item in (
                 *catalog["tools"],
                 *catalog["beta_native"],
-                *catalog["dynamic_upstream"],
             )
         ]
     elif view == "section":
@@ -2347,7 +2209,6 @@ def build_capability_view(
             if name != section:
                 del data[name]
                 included[name] = "omitted"
-    gateway = catalog["upstream_read_gateway"]
     data["view"] = view
     data["server"] = {
         "id": SERVER_ID,
@@ -2362,7 +2223,6 @@ def build_capability_view(
             for item in (
                 *CAPABILITIES,
                 *BETA_NATIVE_CAPABILITIES,
-                *_DYNAMIC_UPSTREAM_CAPABILITIES,
             )
         }
     )
@@ -2370,13 +2230,7 @@ def build_capability_view(
         name: {
             "included": included[name],
             "item_count": (
-                sum(
-                    len(gateway[field])
-                    for field in GATEWAY_DETAIL_FIELDS
-                    if isinstance(gateway.get(field), (list, dict))
-                )
-                if name == "upstream_read_gateway"
-                else len(catalog[name])
+                0 if name == UPSTREAM_READ_GATEWAY_SECTION else len(catalog[name])
             ),
             "request": {"detail_section": name, **active},
         }
@@ -2420,7 +2274,7 @@ def _serve_section_page(
     core_admission: dict[str, Any] | None,
     budget: int,
 ) -> None:
-    """Replace ``data[section]`` with the page (or gateway part) that fits.
+    """Replace ``data[section]`` with the page that fits.
 
     ``state`` is the decoded cursor of a page request, or None for the
     section's first response.
@@ -2438,14 +2292,14 @@ def _serve_section_page(
         if state["fp"] != fingerprint:
             raise _cursor_error("stale_cursor", "catalog_changed", restart)
 
-    def next_request(field: str | None, offset: int) -> dict[str, Any]:
+    def next_request(offset: int) -> dict[str, Any]:
         return _request(
             {
                 **restart,
                 "detail_cursor": _encode_cursor(
                     {
                         "s": section,
-                        "f": field,
+                        "f": None,
                         "st": active.get("status", ""),
                         "ca": active.get("category", ""),
                         "o": offset,
@@ -2480,36 +2334,26 @@ def _serve_section_page(
             data["size_limit"]["omitted_sections"].append(section)
             data["size_limit"]["retrieval"].extend(value["retrieval"])
 
-    field = state["f"] if state is not None else None
-    if section == "upstream_read_gateway" and state is None:
-        serve(*_gateway_part(data[section], next_request, fits))
-        return
-    rows = (
-        _gateway_field_rows(data[section], field)
-        if field is not None
-        else data[section]
-    )
+    # The retired gateway block is not a row list: it is served whole or omitted.
+    rows = [] if section == UPSTREAM_READ_GATEWAY_SECTION else data[section]
     offset = state["o"] if state is not None else 0
-    count = len(rows) if isinstance(rows, (list, dict)) else 0
+    count = len(rows)
     if state is not None and offset >= count:
         raise _cursor_error("invalid_cursor", "position_out_of_range", restart)
 
     def make(page_rows: Any, next_offset: int | None) -> dict[str, Any]:
-        record: dict[str, Any] = {"paged": True}
-        if field is not None:
-            record["field"] = field
-        record["item_count"] = count
-        record["page"] = {
-            "offset": offset,
-            "row_count": len(page_rows),
-            "next_offset": next_offset,
-            "final": next_offset is None,
+        return {
+            "paged": True,
+            "item_count": count,
+            "page": {
+                "offset": offset,
+                "row_count": len(page_rows),
+                "next_offset": next_offset,
+                "final": next_offset is None,
+            },
+            "rows": page_rows,
+            "retrieval": [] if next_offset is None else [next_request(next_offset)],
         }
-        record["rows"] = page_rows
-        record["retrieval"] = (
-            [] if next_offset is None else [next_request(field, next_offset)]
-        )
-        return record
 
     page = _page(rows, offset, make, lambda value: fits(value, "paged")) if count else None
     if page is None:
@@ -2522,73 +2366,6 @@ def _serve_section_page(
             "offset": offset,
             "retrieval": [],
         }
-        if field is not None:
-            page["field"] = field
         serve(page, "omitted_size_limit")
         return
     serve(page, "paged")
-
-
-def _gateway_part(
-    value: dict[str, Any], next_request: Any, fits: Any
-) -> tuple[dict[str, Any], str]:
-    """The gateway's first response when its full detail cannot fit.
-
-    Identity, version and count fields stay; the largest per-tool fields are
-    dropped until it fits, each with the cursor request that pages its own
-    rows.  An empty field is never dropped, so every cursor has a row.  Below
-    the limit at which the identity fields fit, the gateway is ``omitted``
-    and its identity is not retrievable at that limit.
-    """
-
-    value = dict(value)
-    omitted: dict[str, int] = {}
-    pending: list[dict[str, Any]] = []
-    value["detail_complete"] = False
-    value["detail_omitted_fields"] = omitted
-    value["retrieval"] = pending
-
-    def drop(field: str) -> None:
-        if field == _READMISSION_FIELD:
-            readmission = dict(value["automatic_readmission"])
-            omitted[field] = len(readmission.pop("readmission_withheld_tools"))
-            value["automatic_readmission"] = readmission
-        else:
-            omitted[field] = len(value.pop(field))
-        pending.append(next_request(field, 0))
-
-    candidates = [
-        field
-        for field in GATEWAY_DETAIL_FIELDS
-        if isinstance(value.get(field), (list, dict)) and value[field]
-    ]
-    candidates.sort(key=lambda field: _rendered_chars(value[field]), reverse=True)
-    if _gateway_field_rows(value, _READMISSION_FIELD):
-        candidates.append(_READMISSION_FIELD)
-    for field in candidates:
-        if fits(value, "partial"):
-            break
-        drop(field)
-    if fits(value, "partial"):
-        return value, "partial"
-    # Even the identity and count fields cannot fit.  The loop above has
-    # dropped every nonempty field, so each is still paged by its own cursor.
-    record = {
-        "omitted": True,
-        "reason": "section_exceeds_response_limit",
-        "detail_total_counts": value.get("detail_total_counts", {}),
-        "detail_omitted_fields": omitted,
-        "retrieval": pending,
-    }
-    if not fits(record, "omitted_size_limit"):
-        # The limit is too small for even the field cursors: say so, with no
-        # retrieval the response could not carry.
-        record = {
-            "omitted": True,
-            "reason": "section_exceeds_response_limit",
-            "detail_omitted_fields": omitted,
-            "retrieval": [],
-        }
-        if not fits(record, "omitted_size_limit"):
-            del record["detail_omitted_fields"]
-    return record, "omitted_size_limit"

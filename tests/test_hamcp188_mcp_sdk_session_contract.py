@@ -1,53 +1,35 @@
 """HAMCP-188: inbound MCP contract re-verification for the pinned SDK bump.
 
 The gateway attributes only JSON-object bodies, so JSON-RPC batch refusal is
-owned by the SDK transport; these tests prove a batch never dispatches in
-either transport mode while the equivalent single request still does.
+owned by the SDK transport; these tests prove a batch never dispatches while
+the equivalent single request still does.
 
-Run unchanged on the previous source and pin (mcp 1.28.1), exactly four tests
-in this module fail: the two stateful session-retention checks (a batch opening
-leaves an orphan session; refused openings consume capacity), the explicit
-version-pin assertion in the bounds test, and the cross-origin redirect
-negative control. Only the first two are behavioral proof of the CVE fix; the
-pin assertion is an expectation, and the redirect check pins a separate 1.30.0
-narrowing.
+HAMCP-652: the server is always stateless.
+The session checks of the pin bump went with the session mode, so the CVE in
+the SDK's session retention is no longer reachable here. HAMCP-877: every call
+sees the telemetry and the Core check of its own request.
 """
 
-import asyncio
-from datetime import timedelta
 import json
+import logging
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
-import anyio
-import httpx
-from mcp import ClientSession, types
-from mcp.client.streamable_http import streamablehttp_client
-from mcp.server import streamable_http as sdk_streamable_http
+from mcp import types
 from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
-from ha_mcp_engineering.clients.mcp import (  # noqa: E402
-    _classified_transport_error,
-    _iter_exceptions,
-)
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.mcp_sdk_compatibility import (  # noqa: E402
-    MAX_STATEFUL_MCP_SESSIONS,
     PINNED_MCP_SDK_VERSION,
-    REVIEWED_UPSTREAM_PROTOCOL_VERSION,
-    install_catalog_generation_gate,
 )
-from ha_mcp_engineering.mcp_server import (  # noqa: E402
-    READMISSION_SESSION_IDLE_TIMEOUT_SECONDS,
-    create_mcp_server,
-)
+from ha_mcp_engineering.mcp_server import create_mcp_server  # noqa: E402
+from ha_mcp_engineering.request_context import current_telemetry  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from tests.same_thread_asgi_client import SameThreadAsgiTestClient  # noqa: E402
 
@@ -57,6 +39,8 @@ HEADERS = {
     "content-type": "application/json",
 }
 GATEWAY_POST_LIMIT_BYTES = 2_000_000
+CORE_READ = "list_areas"
+CLIENT_SESSION_ID = "synthetic0client0session0id0188"
 
 
 def _initialize(request_id, version="2025-03-26"):
@@ -72,7 +56,7 @@ def _initialize(request_id, version="2025-03-26"):
     }
 
 
-def _call(request_id, name):
+def _call(request_id, name="static_read"):
     return {
         "jsonrpc": "2.0",
         "id": request_id,
@@ -92,8 +76,9 @@ def _data(response):
 
 
 class _Harness:
-    def __init__(self, directory, *, stateful):
-        self.dispatched = {"static_read": 0, "dynamic_read": 0}
+    def __init__(self, directory, *, core_runtime=None):
+        self.dispatched = {"static_read": 0, "other_read": 0}
+        self.seen = []
         settings = Settings(
             ha_url="http://synthetic-ha.invalid",
             ha_token="synthetic-token",
@@ -103,8 +88,6 @@ class _Harness:
             rate_limit_per_minute=10_000,
             rate_limit_burst=1_000,
             destructive_services=frozenset(),
-            ha_mcp_release_registry_enabled=stateful,
-            ha_mcp_release_registry_public_key=("A" * 44) if stateful else None,
         )
         self.server = create_mcp_server(settings)
 
@@ -113,19 +96,27 @@ class _Harness:
             self.dispatched["static_read"] += 1
             return "ok"
 
-        @self.server.tool(name="dynamic_read")
-        async def dynamic_read() -> str:
-            self.dispatched["dynamic_read"] += 1
+        @self.server.tool(name="other_read")
+        async def other_read() -> str:
+            self.dispatched["other_read"] += 1
             return "ok"
 
-        install_catalog_generation_gate(
-            self.server, lambda: (1, ("dynamic_read",))
-        )
+        # A stand-in under a real name: the gateway asks Core for its lease.
+        @self.server.tool(name=CORE_READ)
+        async def core_read() -> str:
+            telemetry = current_telemetry()
+            self.seen.append(
+                (telemetry.request_id, telemetry.authorize_core_dispatch())
+            )
+            return "ok"
+
         self.gateway = AuthenticatedMcpGateway(
             self.server.streamable_http_app(),
             settings,
             AuditLogger(settings.audit_path, SECRET),
+            core_runtime=core_runtime,
         )
+        self.audit_path = Path(settings.audit_path)
 
     def client(self):
         return SameThreadAsgiTestClient(
@@ -134,25 +125,42 @@ class _Harness:
             base_url="http://127.0.0.1:8100",
         )
 
-    def active_sessions(self):
-        return self.server.session_manager.engineering_session_capacity_snapshot()[
-            "active_session_count"
-        ]
 
-
-def _post(client, body, *, session_id=None, path=f"/{SECRET}/mcp"):
-    headers = dict(HEADERS)
-    if session_id is not None:
-        headers["mcp-session-id"] = session_id
-    return client.post(path, content=json.dumps(body), headers=headers)
-
-
-def _delete(client, session_id):
-    return client.request(
-        "DELETE",
+def _post(client, body, **headers):
+    return client.post(
         f"/{SECRET}/mcp",
-        headers={"accept": HEADERS["accept"], "mcp-session-id": session_id},
+        content=json.dumps(body),
+        headers={
+            **HEADERS,
+            **{name.replace("_", "-"): value for name, value in headers.items()},
+        },
     )
+
+
+class _Core:
+    """Grants every lease; ``withdrawn`` takes the authority back after it."""
+
+    def __init__(self):
+        self.withdrawn = False
+        self.commits = []
+
+    def acquire(self, requirements, **_target):
+        return object()
+
+    def consume(self, authority):
+        if self.withdrawn:
+            return None
+        self.commits.append(authority)
+        return authority
+
+    def revalidate(self, authority, commits):
+        return authority is commits and not self.withdrawn
+
+    def finish(self, commits):
+        pass
+
+    def release(self, authority):
+        pass
 
 
 class JsonRpcBatchRefusalTests(unittest.TestCase):
@@ -164,7 +172,7 @@ class JsonRpcBatchRefusalTests(unittest.TestCase):
 
     def test_stateless_batch_never_dispatches_while_single_call_does(self):
         with tempfile.TemporaryDirectory() as directory:
-            harness = _Harness(directory, stateful=False)
+            harness = _Harness(directory)
             self.assertTrue(harness.server.settings.stateless_http)
             with harness.client() as client:
                 single = _post(client, _call(1, "static_read"))
@@ -174,72 +182,18 @@ class JsonRpcBatchRefusalTests(unittest.TestCase):
 
                 for batch in (
                     [_call(2, "static_read")],
-                    [_call(3, "static_read"), _call(4, "dynamic_read")],
+                    [_call(3, "static_read"), _call(4, "other_read")],
                     [_initialize(5), _call(6, "static_read")],
                 ):
                     with self.subTest(batch=[item["method"] for item in batch]):
                         self.assert_batch_refused(_post(client, batch))
                 self.assertEqual(
-                    harness.dispatched, {"static_read": 1, "dynamic_read": 0}
+                    harness.dispatched, {"static_read": 1, "other_read": 0}
                 )
-
-    def test_stateful_batch_never_dispatches_while_single_call_does(self):
-        with tempfile.TemporaryDirectory() as directory:
-            harness = _Harness(directory, stateful=True)
-            self.assertFalse(harness.server.settings.stateless_http)
-            with harness.client() as client:
-                opened = _post(client, _initialize(1))
-                self.assertEqual(opened.status_code, 200)
-                session_id = opened.headers["mcp-session-id"]
-                _post(
-                    client,
-                    {"jsonrpc": "2.0", "method": "notifications/initialized"},
-                    session_id=session_id,
-                )
-                _post(
-                    client,
-                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-                    session_id=session_id,
-                )
-                single = _post(client, _call(3, "dynamic_read"), session_id=session_id)
-                self.assertFalse(_data(single)["result"]["isError"])
-                self.assertEqual(harness.dispatched["dynamic_read"], 1)
-
-                for batch in (
-                    [_call(4, "dynamic_read")],
-                    [_call(5, "static_read"), _call(6, "dynamic_read")],
-                ):
-                    with self.subTest(batch=len(batch)):
-                        self.assert_batch_refused(
-                            _post(client, batch, session_id=session_id)
-                        )
-                self.assertEqual(
-                    harness.dispatched, {"static_read": 0, "dynamic_read": 1}
-                )
-
-                # A batch opening request is refused and no longer leaves a
-                # registered session behind (the CVE-2026-59951 correction).
-                self.assertEqual(harness.active_sessions(), 1)
-                self.assert_batch_refused(
-                    _post(client, [_initialize(7), _call(8, "static_read")])
-                )
-                self.assertEqual(harness.active_sessions(), 1)
-                self.assertEqual(harness.dispatched["static_read"], 0)
-
-                wrong = _post(
-                    client,
-                    [_call(9, "dynamic_read")],
-                    session_id=session_id,
-                    path="/synthetic-wrong-credential/mcp",
-                )
-                self.assertEqual(wrong.status_code, 404)
-                self.assertEqual(harness.dispatched["dynamic_read"], 1)
-                self.assertEqual(_delete(client, session_id).status_code, 200)
 
 
 class ProtocolNegotiationTests(unittest.TestCase):
     def test_sdk_protocol_constants_are_unchanged(self):
-        self.assertEqual(REVIEWED_UPSTREAM_PROTOCOL_VERSION, "2025-03-26")
         self.assertEqual(
             list(SUPPORTED_PROTOCOL_VERSIONS),
             ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"],
@@ -247,210 +201,123 @@ class ProtocolNegotiationTests(unittest.TestCase):
         self.assertEqual(types.LATEST_PROTOCOL_VERSION, "2025-11-25")
         self.assertEqual(types.DEFAULT_NEGOTIATED_VERSION, "2025-03-26")
 
-    def test_inbound_negotiation_is_unchanged_in_both_modes(self):
-        for stateful in (False, True):
-            with self.subTest(stateful=stateful), tempfile.TemporaryDirectory() as directory:
-                harness = _Harness(directory, stateful=stateful)
-                with harness.client() as client:
-                    for requested, negotiated in (
-                        ("2025-03-26", "2025-03-26"),
-                        ("2024-11-05", "2024-11-05"),
-                        ("1999-01-01", types.LATEST_PROTOCOL_VERSION),
-                    ):
-                        response = _post(client, _initialize(1, requested))
-                        self.assertEqual(response.status_code, 200)
-                        result = _data(response)["result"]
-                        self.assertEqual(result["protocolVersion"], negotiated)
-                        self.assertFalse(
-                            result["capabilities"]
-                            .get("tools", {})
-                            .get("listChanged", False)
-                        )
-                        if stateful:
-                            self.assertEqual(
-                                _delete(
-                                    client, response.headers["mcp-session-id"]
-                                ).status_code,
-                                200,
-                            )
-                        else:
-                            self.assertNotIn("mcp-session-id", response.headers)
+    def test_inbound_negotiation_opens_no_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            harness = _Harness(directory)
+            with harness.client() as client:
+                for requested, negotiated in (
+                    ("2025-03-26", "2025-03-26"),
+                    ("2024-11-05", "2024-11-05"),
+                    ("1999-01-01", types.LATEST_PROTOCOL_VERSION),
+                ):
+                    response = _post(client, _initialize(1, requested))
+                    self.assertEqual(response.status_code, 200)
+                    result = _data(response)["result"]
+                    self.assertEqual(result["protocolVersion"], negotiated)
+                    self.assertFalse(
+                        result["capabilities"]
+                        .get("tools", {})
+                        .get("listChanged", False)
+                    )
+                    self.assertNotIn("mcp-session-id", response.headers)
 
 
-class StatefulSessionReclamationTests(unittest.TestCase):
-    def test_engineering_bounds_remain_tighter_than_sdk_defaults(self):
+class StatelessServerTests(unittest.TestCase):
+    """HAMCP-652, HAMCP-877: no session, in either direction."""
+
+    def test_the_server_is_stateless(self):
         self.assertEqual(PINNED_MCP_SDK_VERSION, "1.30.0")
         with tempfile.TemporaryDirectory() as directory:
-            harness = _Harness(directory, stateful=True)
+            harness = _Harness(directory)
             manager = harness.server.session_manager
-            self.assertEqual(
-                manager.session_idle_timeout, READMISSION_SESSION_IDLE_TIMEOUT_SECONDS
-            )
-            self.assertEqual(READMISSION_SESSION_IDLE_TIMEOUT_SECONDS, 1_800.0)
-            self.assertEqual(MAX_STATEFUL_MCP_SESSIONS, 1_024)
-            self.assertLess(MAX_STATEFUL_MCP_SESSIONS, manager.max_sessions)
+            self.assertIs(harness.server.settings.stateless_http, True)
+            self.assertIs(manager.stateless, True)
             self.assertLess(GATEWAY_POST_LIMIT_BYTES, manager.max_request_body_size)
-
-    def test_refused_opening_requests_do_not_consume_capacity(self):
-        with tempfile.TemporaryDirectory() as directory:
-            harness = _Harness(directory, stateful=True)
             with harness.client() as client:
-                for body in (
-                    _call(1, "static_read"),
-                    {"jsonrpc": "2.0", "id": 2},
-                    [_initialize(3)],
-                ):
-                    response = _post(client, body)
-                    self.assertGreaterEqual(response.status_code, 400)
-                    self.assertEqual(harness.active_sessions(), 0)
-                malformed = client.post(
-                    f"/{SECRET}/mcp", content=b"{not json", headers=HEADERS
-                )
-                self.assertEqual(malformed.status_code, 400)
-                self.assertEqual(harness.active_sessions(), 0)
-                self.assertEqual(harness.dispatched["static_read"], 0)
+                for body in (_initialize(1), _call(2)):
+                    self.assertEqual(_post(client, body).status_code, 200)
+                self.assertEqual(manager._server_instances, {})
 
-                opened = _post(client, _initialize(4))
-                self.assertEqual(opened.status_code, 200)
-                self.assertEqual(harness.active_sessions(), 1)
-                session_id = opened.headers["mcp-session-id"]
-                self.assertEqual(_delete(client, session_id).status_code, 200)
-                self.assertEqual(harness.active_sessions(), 0)
-                after_delete = _post(
-                    client, _call(5, "static_read"), session_id=session_id
-                )
-                self.assertEqual(after_delete.status_code, 404)
-                self.assertEqual(harness.dispatched["static_read"], 0)
-
-    def test_idle_session_is_reclaimed_and_its_id_refused(self):
+    def test_a_session_id_sent_by_a_client_is_ignored_and_never_logged(self):
         with tempfile.TemporaryDirectory() as directory:
-            harness = _Harness(directory, stateful=True)
-            manager = harness.server.session_manager
-            manager.session_idle_timeout = 0.2
-            armed = []
+            harness = _Harness(directory)
+            records = []
 
-            class Recorded:
-                # The transport arms its idle deadline from anyio.current_time()
-                # when its last request completes; record each reading so the
-                # deadline is checked exactly instead of by elapsed loop time.
-                def __getattr__(self, name):
-                    return getattr(anyio, name)
+            class Keep(logging.Handler):
+                def emit(self, record):
+                    # Every field, not only the text a formatter would show.
+                    records.append(f"{record.getMessage()} {record.__dict__!r}")
 
-                def current_time(self):
-                    armed.append(anyio.current_time())
-                    return armed[-1]
+            keep = Keep(logging.NOTSET)
+            loggers = [logging.getLogger()] + [
+                logging.getLogger(name) for name in tuple(logging.root.manager.loggerDict)
+            ]
+            before = [(item, item.level, item.propagate) for item in loggers]
+            try:
+                for item in loggers:
+                    item.setLevel(logging.DEBUG)
+                    item.propagate = False
+                    item.addHandler(keep)
+                with harness.client() as client:
+                    for number, body in enumerate((_initialize(1), _call(2)), 1):
+                        response = _post(
+                            client, body, mcp_session_id=CLIENT_SESSION_ID
+                        )
+                        self.assertEqual(response.status_code, 200)
+                        self.assertNotIn("mcp-session-id", response.headers)
+                        self.assertNotIn(CLIENT_SESSION_ID, response.text)
+                        self.assertEqual(harness.dispatched["static_read"], number - 1)
+            finally:
+                for item, level, propagate in before:
+                    item.removeHandler(keep)
+                    item.setLevel(level)
+                    item.propagate = propagate
+            text = "\n".join(records)
+            # The SDK and the gateway did log these requests.
+            self.assertIn("mcp.server", text)
+            self.assertIn("engineering", text)
+            self.assertNotIn(CLIENT_SESSION_ID, text)
+            audit = harness.audit_path.read_text(encoding="utf-8")
+            self.assertIn("static_read", audit)
+            self.assertNotIn(CLIENT_SESSION_ID, audit)
 
-            self.enterContext(
-                mock.patch.object(sdk_streamable_http, "anyio", Recorded())
+    def test_each_call_sees_its_own_telemetry_and_core_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            core = _Core()
+            harness = _Harness(directory, core_runtime=core)
+            with harness.client() as client:
+                def ask(body, request_id):
+                    # As a client that keeps the id of an earlier session.
+                    response = _post(
+                        client,
+                        body,
+                        x_request_id=request_id,
+                        mcp_session_id=CLIENT_SESSION_ID,
+                    )
+                    self.assertEqual(response.status_code, 200)
+
+                ask(_initialize(1), "req-opening")
+                ask(_call(2, CORE_READ), "req-first")
+                core.withdrawn = True
+                ask(_call(3, CORE_READ), "req-withdrawn")
+                core.withdrawn = False
+                ask(_call(4, CORE_READ), "req-last")
+            self.assertEqual(
+                harness.seen,
+                [("req-first", True), ("req-withdrawn", False), ("req-last", True)],
             )
-            with harness.client() as client:
-                loop = client.loop
-                opened = _post(client, _initialize(1))
-                session_id = opened.headers["mcp-session-id"]
-                self.assertEqual(manager.session_idle_timeout, 0.2)
-                self.assertEqual(harness.active_sessions(), 1)
-                # Armed for the idle timeout after the opening request, not
-                # earlier: the session is reclaimed by that deadline only.
-                transport = manager._server_instances[session_id]
-                self.assertEqual(len(armed), 1)
-                self.assertEqual(transport.idle_scope.deadline, armed[0] + 0.2)
-
-                async def reclaimed():
-                    # Poll under a generous hang guard: the idle deadline
-                    # fires 0.2 s of loop time after the request, but its
-                    # teardown takes further loop turns that a loaded host
-                    # may delay past any fixed sleep (HAMCP-208).
-                    async with asyncio.timeout(30):
-                        while harness.active_sessions():
-                            await asyncio.sleep(0.01)
-
-                loop.run_until_complete(reclaimed())
-                self.assertTrue(transport.idle_scope.cancel_called)
-                self.assertEqual(harness.active_sessions(), 0)
-                expired = _post(client, _call(2, "static_read"), session_id=session_id)
-                self.assertEqual(expired.status_code, 404)
-                self.assertEqual(harness.dispatched["static_read"], 0)
+            self.assertEqual(len(core.commits), 2)
 
     def test_oversized_post_is_refused_by_gateway_before_sdk(self):
         with tempfile.TemporaryDirectory() as directory:
-            harness = _Harness(directory, stateful=True)
+            harness = _Harness(directory)
             with harness.client() as client:
-                body = _call(1, "static_read")
+                body = _call(1)
                 body["params"]["arguments"] = {"pad": "x" * GATEWAY_POST_LIMIT_BYTES}
                 response = _post(client, body)
                 self.assertEqual(response.status_code, 413)
                 self.assertEqual(response.json()["error"], "RequestTooLarge")
-                self.assertEqual(harness.active_sessions(), 0)
                 self.assertEqual(harness.dispatched["static_read"], 0)
-
-
-class _RedirectingUpstream(httpx.AsyncBaseTransport):
-    """Synthetic upstream whose endpoint redirects; records every hit."""
-
-    def __init__(self, location):
-        self.location = location
-        self.hits = []
-
-    async def handle_async_request(self, request):
-        await request.aread()
-        self.hits.append((request.method, str(request.url)))
-        if str(request.url) == "http://upstream.invalid/mcp":
-            return httpx.Response(307, headers={"location": self.location})
-        return httpx.Response(500)
-
-
-class UpstreamClientRedirectTests(unittest.IsolatedAsyncioTestCase):
-    async def initialize_through(self, upstream):
-        def factory(headers=None, timeout=None, auth=None):
-            # 1.28.1's default client factory followed every redirect.
-            return httpx.AsyncClient(
-                transport=upstream,
-                headers=headers,
-                timeout=timeout,
-                follow_redirects=True,
-            )
-
-        with self.assertRaises(BaseException) as raised:
-            async with streamablehttp_client(
-                "http://upstream.invalid/mcp",
-                timeout=2,
-                sse_read_timeout=2,
-                terminate_on_close=True,
-                httpx_client_factory=factory,
-            ) as (read_stream, write_stream, _session_id):
-                async with ClientSession(
-                    read_stream,
-                    write_stream,
-                    read_timeout_seconds=timedelta(seconds=2),
-                ) as session:
-                    await session.initialize()
-        return raised.exception
-
-    async def test_cross_origin_redirect_is_not_followed(self):
-        upstream = _RedirectingUpstream("http://other.invalid/mcp")
-        exc = await self.initialize_through(upstream)
-        self.assertEqual(upstream.hits, [("POST", "http://upstream.invalid/mcp")])
-        leaves = list(_iter_exceptions(exc))
-        self.assertTrue(
-            any(
-                isinstance(leaf, httpx.HTTPStatusError)
-                and leaf.response.status_code == 307
-                for leaf in leaves
-            )
-        )
-        self.assertEqual(_classified_transport_error(exc).category, "upstream_error")
-
-    async def test_same_origin_method_preserving_redirect_is_followed(self):
-        upstream = _RedirectingUpstream("http://upstream.invalid/mcp/")
-        exc = await self.initialize_through(upstream)
-        self.assertEqual(
-            upstream.hits,
-            [
-                ("POST", "http://upstream.invalid/mcp"),
-                ("POST", "http://upstream.invalid/mcp/"),
-            ],
-        )
-        self.assertEqual(_classified_transport_error(exc).category, "upstream_error")
 
 
 if __name__ == "__main__":

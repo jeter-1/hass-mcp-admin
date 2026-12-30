@@ -693,8 +693,6 @@ async def _run_disposable(configured, *, expected_image, core_version, stage):
             resource_gateway.entity_metadata_consumer_evidence = runtime_consumer_evidence()
             audit_secret = "hamcp179-disposable-entity-metadata-audit"
 
-            async def provider_identity():
-                return dict(SYNTHETIC_PROVIDER_IDENTITY)
             service = ChangeGovernanceService(
                 ChangePlanRepository(root / "plans"), resource_gateway,
                 AuditLogger(str(root / "audit.jsonl"), audit_secret),
@@ -702,7 +700,7 @@ async def _run_disposable(configured, *, expected_image, core_version, stage):
                 entity_metadata_gateway=resource_gateway.entity_metadata)
             service.f3_runtime = F3RuntimeIntegration(
                 service=service, storage_root=str(root / "plans"), configuration_gateway=resource_gateway,
-                backup_gateway=None, lifecycle_gateway=None, provider_identity_reader=provider_identity,
+                backup_gateway=None, lifecycle_gateway=None,
                 retention_days=90, core_runtime=runtime)
             await service.f3_runtime.recover_once("startup")
 

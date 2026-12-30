@@ -28,7 +28,6 @@ from ha_mcp_engineering.providers import (  # noqa: E402
     ProviderFailureCategory,
     ProviderResult,
     RoutingPolicy,
-    StandardHaMcpGateway,
     TOOL_CAPABILITY_POLICY,
     routing_for_tool,
 )
@@ -84,7 +83,7 @@ class RoutingPolicyTests(unittest.TestCase):
             ProviderCapability.BROAD_ENTITY_SEARCH: CapabilityRoute.TRANSITIONAL_DIRECT,
             ProviderCapability.AREA_LOOKUP: CapabilityRoute.TRANSITIONAL_DIRECT,
             ProviderCapability.SERVICE_DISCOVERY: CapabilityRoute.TRANSITIONAL_DIRECT,
-            ProviderCapability.ORDINARY_SERVICE_EXECUTION: CapabilityRoute.STANDARD_MCP_PREFERRED,
+            ProviderCapability.ORDINARY_SERVICE_EXECUTION: CapabilityRoute.UNAVAILABLE,
             ProviderCapability.AUTOMATION_CONFIG: CapabilityRoute.DIRECT_HA_REQUIRED,
             ProviderCapability.AUTOMATION_TRACE: CapabilityRoute.DIRECT_HA_REQUIRED,
             ProviderCapability.BLUEPRINT_SOURCE: CapabilityRoute.DIRECT_HA_REQUIRED,
@@ -104,14 +103,14 @@ class RoutingPolicyTests(unittest.TestCase):
 
     def test_all_52_tools_have_a_deterministic_routing_policy(self):
         names = {item["tool"] for item in (*CAPABILITIES, *BETA_NATIVE_CAPABILITIES)}
-        self.assertEqual(len(names), 115)  # HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
+        self.assertEqual(len(names), 116)  # HAMCP-860: + native ha_get_app; HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
         self.assertEqual(set(TOOL_CAPABILITY_POLICY), names)
         self.assertNotIn(
             CapabilityRoute.UNSUPPORTED,
             {routing_for_tool(name).route for name in names},
         )
 
-    def test_dashboard_provider_is_separate_from_standard_mcp(self):
+    def test_dashboard_reads_have_no_fallback_provider(self):
         for capability in (
             ProviderCapability.DASHBOARD_INVENTORY,
             ProviderCapability.DASHBOARD_CONFIGURATION_EVIDENCE,
@@ -120,17 +119,16 @@ class RoutingPolicyTests(unittest.TestCase):
             self.assertEqual(decision.route, CapabilityRoute.UPSTREAM_DASHBOARD)
             self.assertEqual(decision.preferred_provider, "direct_ha_api")
             self.assertEqual(decision.fallback_providers, ())
-        self.assertFalse(StandardHaMcpGateway().available)
 
     def test_direct_required_never_routes_through_service_execution(self):
         decision = self.policy.resolve(ProviderCapability.GOVERNED_APPLY)
         self.assertEqual(decision.preferred_provider, "direct_ha_api")
         self.assertEqual(decision.fallback_providers, ())
 
-    def test_unavailable_standard_mcp_is_honest(self):
-        gateway = StandardHaMcpGateway()
-        self.assertFalse(gateway.available)
-        response = asyncio.run(gateway.fetch(EvidenceRequest(ProviderCapability.SERVICE_DISCOVERY)))
+    def test_a_capability_without_a_provider_is_honest(self):
+        response = asyncio.run(EvidenceRouter([]).fetch(
+            EvidenceRequest(ProviderCapability.ORDINARY_SERVICE_EXECUTION)))
+        self.assertEqual(response.provider_id, "none")
         self.assertEqual(response.completeness, ProviderCompleteness.UNAVAILABLE)
         self.assertEqual(response.failure.category, ProviderFailureCategory.UNAVAILABLE)
         self.assertEqual(response.evidence_count, 0)
@@ -145,20 +143,15 @@ class RoutingPolicyTests(unittest.TestCase):
         self.assertFalse(response.fallback_occurred)
         self.assertEqual(METRICS.snapshot()["provider_routing"]["prohibited_fallback_attempts"], 1)
 
-    def test_failed_standard_write_does_not_fallback_to_direct(self):
-        unavailable = result(
-            "standard_ha_mcp",
-            ProviderCapability.ORDINARY_SERVICE_EXECUTION,
-            ProviderCompleteness.UNAVAILABLE,
-            failure=ProviderError(ProviderFailureCategory.UNAVAILABLE, "Unavailable"),
-        )
+    def test_a_service_call_without_a_provider_does_not_fallback_to_direct(self):
         direct = result("direct_ha_api", ProviderCapability.ORDINARY_SERVICE_EXECUTION)
-        router = EvidenceRouter([FakeProvider("standard_ha_mcp", unavailable), FakeProvider("direct_ha_api", direct)])
+        router = EvidenceRouter([FakeProvider("direct_ha_api", direct)])
         response = asyncio.run(router.fetch(EvidenceRequest(
             ProviderCapability.ORDINARY_SERVICE_EXECUTION,
             allow_direct_fallback=True,
         )))
-        self.assertEqual(response.provider_id, "standard_ha_mcp")
+        self.assertEqual(response.provider_id, "none")
+        self.assertFalse(response.succeeded)
         self.assertFalse(response.fallback_occurred)
 
     def test_exact_entity_read_selects_direct_without_fallback(self):
@@ -181,15 +174,15 @@ class RoutingPolicyTests(unittest.TestCase):
         self.assertFalse(decision.explicit_direct_fallback_allowed)
 
     def test_provider_evidence_is_bounded_and_truncation_counted(self):
-        refs = [EvidenceReference(f"ref:{index}", "standard_ha_mcp", "state", "Finding") for index in range(5)]
+        refs = [EvidenceReference(f"ref:{index}", "direct_ha_api", "state", "Finding") for index in range(5)]
         complete = result(
-            "standard_ha_mcp",
-            ProviderCapability.ORDINARY_SERVICE_EXECUTION,
+            "direct_ha_api",
+            ProviderCapability.CURRENT_ENTITY_STATE,
             evidence=refs,
         )
-        router = EvidenceRouter([FakeProvider("standard_ha_mcp", complete)])
+        router = EvidenceRouter([FakeProvider("direct_ha_api", complete)])
         response = asyncio.run(router.fetch(EvidenceRequest(
-            ProviderCapability.ORDINARY_SERVICE_EXECUTION,
+            ProviderCapability.CURRENT_ENTITY_STATE,
             max_evidence=2,
         )))
         self.assertEqual(response.completeness, ProviderCompleteness.PARTIAL)

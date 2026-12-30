@@ -1,48 +1,35 @@
-"""HAMCP-809 (D123b): 2.19 ships the add-on read side only.
+"""HAMCP-809 (D123b), after HAMCP-860 A2: only the add-on restart is offered.
 
-While ``NATIVE_ADDON_WRITES_OFFERED`` is False:
+While ``ADDON_ACTIONS_BEYOND_RESTART_OFFERED`` is False:
 
 - start, stop, update and set_addon_options are refused at planning, before
   any Supervisor or ha-mcp request, with no plan stored, on the direct and
   the F3 service paths, with or without a native client;
-- no add-on outcome record is written, since nothing reaches a write;
-- the runtime wires no native Supervisor client, so every add-on restart,
-  ``self`` included, plans on the beta.23 ha-mcp provider and no native
-  restart, self-restart or write route is reachable.
+- no add-on outcome record is written, since nothing reaches a write.
+
+A restart is native in the running application; a service that has no native
+client still plans it on ha-mcp, as beta.23 did.
 
 Every add-on, slug and value is synthetic.
 """
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
-from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
-from ha_mcp_engineering.application import create_application  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.f3_runtime import runtime as f3_runtime  # noqa: E402
-from ha_mcp_engineering.governance import GOVERNANCE  # noqa: E402
 from ha_mcp_engineering.governance import service as service_module  # noqa: E402
-from ha_mcp_engineering.ha_core_readmission.runtime import CORE_READMISSION  # noqa: E402
 
-from tests.support.process_isolation import restore_after_class  # noqa: E402
-from tests.test_beta_observability import preserve_create_application_state  # noqa: E402
-from tests.test_ha_core_capability_auto_readmission import (  # noqa: E402
-    _evidence as core_capability_evidence,
-    _snapshot as core_snapshot,
-)
-from tests.test_hamcp809_793_r1_fixes import app_settings  # noqa: E402
 from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
-    LEGACY_PROVIDER,
     SELF,
+    UPSTREAM_SLUG,
     gateway,
     info,
     self_record,
@@ -67,8 +54,8 @@ WRITES = {
 
 
 class OffSwitchTests(unittest.TestCase):
-    def test_native_addon_writes_are_not_offered(self):
-        self.assertIs(service_module.NATIVE_ADDON_WRITES_OFFERED, False)
+    def test_no_other_addon_action_is_offered(self):
+        self.assertIs(service_module.ADDON_ACTIONS_BEYOND_RESTART_OFFERED, False)
 
 
 class WriteRefusalTests(_ServiceHarness):
@@ -89,7 +76,7 @@ class WriteRefusalTests(_ServiceHarness):
 
     async def assertEveryWriteRefused(self, service):
         for action, inputs in WRITES.items():
-            for slug in ("core_vlc", "self", SELF.slug):
+            for slug in ("core_vlc", "self", SELF.slug, UPSTREAM_SLUG):
                 with self.subTest(action=action, slug=slug):
                     with self.assertRaises(GovernanceError) as raised:
                         await service.create_addon_restart_plan(
@@ -102,7 +89,6 @@ class WriteRefusalTests(_ServiceHarness):
                         raised.exception.details.get("failure_stage"), "planning"
                     )
         self.assertEqual(self.supervisor.requests, [])
-        self.assertEqual(self.legacy.calls, [])
         self.assertEqual(self.repository.list(), [])
         self.record.assert_not_called()
         self.assertEqual(
@@ -112,95 +98,39 @@ class WriteRefusalTests(_ServiceHarness):
 
     async def test_writes_are_refused_with_a_native_client(self):
         await self.assertEveryWriteRefused(
-            await self.started(gateway(self.supervisor, legacy=self.legacy))
+            await self.started(gateway(self.supervisor))
         )
 
     async def test_writes_are_refused_without_a_native_client(self):
         await self.assertEveryWriteRefused(
-            await self.started(gateway(None, legacy=self.legacy))
+            await self.started(gateway(None))
         )
 
     async def test_writes_are_refused_on_the_f3_path(self):
         for client in (self.supervisor, None):
             with self.subTest(native=client is not None):
-                lifecycle = gateway(client, legacy=self.legacy)
+                lifecycle = gateway(client)
                 service = _with_f3(self, self.service(lifecycle), lifecycle)
                 await service.f3_runtime.recover_once("startup")
                 await self.assertEveryWriteRefused(service)
 
 
-class RestartStaysLegacyTests(_ServiceHarness):
-    """Without the native client, every restart plans on ha-mcp."""
+class RestartWithoutTheClientTests(_ServiceHarness):
+    """Without the native client no restart can be planned; ha-mcp was the
+    other way and is gone (HAMCP-898)."""
 
-    async def test_an_addon_restart_plans_on_the_legacy_provider(self):
-        service = await self.started(gateway(None, legacy=self.legacy))
-        created = await service.create_addon_restart_plan(addon_slug="core_vlc")
-        persisted = self.repository.get(created["plan"]["plan_id"])
-        self.assertEqual(persisted.operation.value, "restart_addon")
-        self.assertEqual(persisted.operational.provider, LEGACY_PROVIDER)
-        self.assertEqual(self.supervisor.requests, [])
-
-    async def test_self_is_never_the_native_self_restart(self):
+    async def test_no_addon_restart_is_planned(self):
         self.supervisor.self_record = self_record()
-        service = await self.started(gateway(None, legacy=self.legacy))
-        # ``self`` is an ordinary legacy restart_addon target, as in beta.23.
-        created = await service.create_addon_restart_plan(addon_slug="self")
-        persisted = self.repository.get(created["plan"]["plan_id"])
-        self.assertEqual(persisted.operation.value, "restart_addon")
-        self.assertEqual(persisted.operational.provider, LEGACY_PROVIDER)
-        self.assertEqual(persisted.target_id, "self")
-        # The bound own slug keeps the legacy path's own-identity refusal.
-        with self.assertRaises(GovernanceError) as raised:
-            await service.create_addon_restart_plan(addon_slug=SELF.slug)
-        self.assertEqual(raised.exception.code, ErrorCode.SELF_ADDON_IDENTITY_UNAVAILABLE)
-        self.assertEqual(self.supervisor.requests, [])
-        self.assertEqual(
-            [plan.operation.value for plan in self.repository.list()], ["restart_addon"]
-        )
-
-
-class RuntimeWiringTests(unittest.TestCase):
-    """The application wires no native Supervisor add-on client."""
-
-    @classmethod
-    def setUpClass(cls):
-        restore_after_class(cls)
-        preserve_create_application_state(cls)
-
-        class SyntheticCoreSource:
-            async def capture_core_snapshot(self):
-                return core_snapshot("2026.8.1", evidence=core_capability_evidence())
-
-        cls.tempdir = tempfile.TemporaryDirectory()
-        create_application(
-            app_settings(str(Path(cls.tempdir.name) / "audit.jsonl")),
-            core_snapshot_source=SyntheticCoreSource(),
-        )
-        asyncio.run(CORE_READMISSION.reconcile_once("startup"))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tempdir.cleanup()
-
-    def test_the_lifecycle_gateway_has_no_native_addon_client(self):
-        lifecycle = GOVERNANCE.require().lifecycle_gateway
-        self.assertIsNotNone(lifecycle)
-        self.assertIsNone(lifecycle.addons)
-
-    def test_no_native_self_restart_target_is_resolved(self):
-        lifecycle = GOVERNANCE.require().lifecycle_gateway
-        for target in ("self", "SELF", SELF.slug, "core_vlc"):
-            with self.subTest(target=target):
-                self.assertIsNone(
-                    asyncio.run(lifecycle.self_addon_restart_target(target))
+        service = await self.started(gateway(None))
+        for slug in ("core_vlc", "self", SELF.slug):
+            with self.subTest(slug=slug):
+                with self.assertRaises(GovernanceError) as raised:
+                    await service.create_addon_restart_plan(addon_slug=slug)
+                self.assertEqual(
+                    raised.exception.code, ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE
                 )
-
-
-def tearDownModule():
-    # HAMCP-288 and HAMCP-726: create_application installs the process-wide
-    # secret-path redaction and known-secret set; reset both.
-    secret_paths.reset()
-    secret_set.reset()
+        self.assertEqual(self.supervisor.requests, [])
+        self.assertEqual(self.repository.list(), [])
 
 
 if __name__ == "__main__":

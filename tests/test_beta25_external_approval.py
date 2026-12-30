@@ -19,7 +19,6 @@ from approval_identity_support import admin_verifier  # noqa: E402
 import hamcp162_synthetic as syn  # noqa: E402
 from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR  # noqa: E402
 from ha_mcp_engineering.approval_web import create_approval_application  # noqa: E402
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.application import _serve, validate_settings  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
@@ -694,7 +693,7 @@ class ListenerStartTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(type(item.config.app) is ResponseGuard for item in instances))
         self.assertEqual({item.config.app.app for item in instances}, {mcp_app, approval_app})
 
-    async def test_upstream_reconciliation_is_cancelled_with_listener_shutdown(self):
+    async def test_background_supervision_is_cancelled_with_listener_shutdown(self):
         class FakeConfig:
             def __init__(self, app, **kwargs):
                 self.port = kwargs["port"]
@@ -706,18 +705,18 @@ class ListenerStartTests(unittest.IsolatedAsyncioTestCase):
                 self.install_signal_handlers = lambda: None
 
             async def serve(self):
-                await reconciliation_started.wait()
+                await supervision_started.wait()
 
-        reconciliation_started = asyncio.Event()
-        reconciliation_cancelled = asyncio.Event()
+        supervision_started = asyncio.Event()
+        supervision_cancelled = asyncio.Event()
 
-        async def reconcile(_server, *, initial_snapshot=None):
-            self.assertIsNone(initial_snapshot)
-            reconciliation_started.set()
+        async def supervise(*, perform_startup=True):
+            self.assertFalse(perform_startup)
+            supervision_started.set()
             try:
                 await asyncio.Event().wait()
             finally:
-                reconciliation_cancelled.set()
+                supervision_cancelled.set()
 
         with patch("ha_mcp_engineering.application.uvicorn.Config", FakeConfig), patch(
             "ha_mcp_engineering.application.uvicorn.Server", FakeServer
@@ -727,14 +726,14 @@ class ListenerStartTests(unittest.IsolatedAsyncioTestCase):
             "ha_mcp_engineering.application.create_approval_application",
             return_value=object(),
         ), patch(
-            "ha_mcp_engineering.application.UPSTREAM_READ_GATEWAY.supervise_reconciliation",
-            side_effect=reconcile,
+            "ha_mcp_engineering.application._supervise_f3_recovery",
+            side_effect=supervise,
         ):
             # HAMCP-801: _serve closes the shared bulk pool at stop; reopen it for later tests.
             self.addCleanup(BULK_EXECUTOR.start)
             await asyncio.wait_for(_serve(self.configured()), timeout=1)
-        self.assertTrue(reconciliation_started.is_set())
-        self.assertTrue(reconciliation_cancelled.is_set())
+        self.assertTrue(supervision_started.is_set())
+        self.assertTrue(supervision_cancelled.is_set())
 
     async def test_private_listener_failure_stops_the_process(self):
         class FakeConfig:
@@ -763,7 +762,7 @@ class ListenerStartTests(unittest.IsolatedAsyncioTestCase):
                 self.addCleanup(BULK_EXECUTOR.start)
                 await _serve(self.configured())
 
-    async def test_reconciliation_failure_stops_both_listeners(self):
+    async def test_background_supervision_failure_stops_both_listeners(self):
         instances = []
 
         class FakeConfig:
@@ -781,10 +780,10 @@ class ListenerStartTests(unittest.IsolatedAsyncioTestCase):
                 while not self.should_exit:
                     await asyncio.sleep(0)
 
-        async def fail_reconciliation(_server, *, initial_snapshot=None):
-            self.assertIsNone(initial_snapshot)
+        async def fail_supervision(*, perform_startup=True):
+            self.assertFalse(perform_startup)
             await asyncio.sleep(0)
-            raise RuntimeError("reconciliation supervisor failure")
+            raise RuntimeError("background supervisor failure")
 
         with patch("ha_mcp_engineering.application.uvicorn.Config", FakeConfig), patch(
             "ha_mcp_engineering.application.uvicorn.Server", FakeServer
@@ -794,11 +793,11 @@ class ListenerStartTests(unittest.IsolatedAsyncioTestCase):
             "ha_mcp_engineering.application.create_approval_application",
             return_value=object(),
         ), patch(
-            "ha_mcp_engineering.application.UPSTREAM_READ_GATEWAY.supervise_reconciliation",
-            side_effect=fail_reconciliation,
+            "ha_mcp_engineering.application._supervise_f3_recovery",
+            side_effect=fail_supervision,
         ):
             with self.assertRaisesRegex(
-                RuntimeError, "reconciliation supervisor failure"
+                RuntimeError, "background supervisor failure"
             ):
                 # HAMCP-801: _serve closes the shared bulk pool at stop; reopen it for later tests.
                 self.addCleanup(BULK_EXECUTOR.start)
@@ -815,7 +814,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

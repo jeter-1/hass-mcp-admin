@@ -168,6 +168,7 @@ from .history_slices import registered_tool as history_slices_tool
 from .automation_runs import registered_tool as automation_run_counts_tool
 from .search import registered_tool as native_search_tool
 from .governance import (
+    registered_addon_restart_tool,
     registered_configuration_delete_tool,
     registered_dashboard_metadata_tool,
     registered_entity_availability_exposure_tool,
@@ -190,6 +191,7 @@ _SDK_TOOLS.replace({**_SDK_TOOLS.snapshot(), "get_core_log_history": core_log_to
                         registered_entity_availability_exposure_tool()
                     ),
                     "create_label_plan": registered_label_plan_tool(),
+                    "create_addon_restart_plan": registered_addon_restart_tool(),
                     "create_configuration_delete_plan": (
                         registered_configuration_delete_tool()
                     ),
@@ -217,6 +219,7 @@ from .configuration_definitions import registered_tool as configuration_definiti
 from .helper_settings import registered_tool as helper_settings_tool
 from .script_config import registered_tool as script_config_tool
 from .yaml_config import registered_tool as yaml_config_tool
+from .addons import registered_tool as addons_tool
 from .skill_guide import registered_tool as skill_guide_tool
 from .native_reads import (
     registered_assistant_exposure_list_tool, registered_assistant_exposure_tool, registered_categories_tool,
@@ -270,9 +273,7 @@ _SDK_TOOLS.replace({**_SDK_TOOLS.snapshot(), "get_integration_inspection": integ
                     "get_script_config": script_config_tool(),
                     "ha_config_get_yaml": yaml_config_tool(),
                     "ha_get_skill_guide": skill_guide_tool(),
-                    # HAMCP-809 (D124b): the native ha_get_app (tools/addons.py) is
-                    # built but not registered in 2.19; ha_get_app stays the
-                    # beta.23 delegated read (HAMCP-860).
+                    "ha_get_app": addons_tool(),
                     "get_statistics": statistics_tool(),
                     "get_state_runs": state_runs_tool(),
                     "list_script_traces": script_trace_list_tool(),

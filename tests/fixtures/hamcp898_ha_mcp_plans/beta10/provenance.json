@@ -1,0 +1,413 @@
+{
+  "boundary": "Hash-bearing bytes are copied verbatim from the exact v2.4.2-beta.10 writers and must not be edited.",
+  "compatibility_model": "hamcp898-stored-ha-mcp-plans-v1",
+  "generated_at": "2026-12-26T17:53:55-06:00",
+  "generator": "scripts/generate_hamcp898_ha_mcp_plan_fixture.py",
+  "generator_command": "python scripts/generate_hamcp898_ha_mcp_plan_fixture.py --source-tag v2.4.2-beta.10 --source-root <exact-v2.4.2-beta.10-clone> --output-dir tests/fixtures --generated-at 2026-12-26T17:53:55-06:00",
+  "generator_sha256": "894d61a22e601c758efe13efb47fb8e1d163edfb3a9d3a09987fdd731f08bf37",
+  "records": {
+    "addon_restart": {
+      "capability_id": "restart_installed_home_assistant_addon",
+      "child_id": "9d2a060787f31431d74211458d6dc7a2adbf42c968e2a10b34f0e53699839e0c",
+      "clock": "2026-07-27T12:00:00+00:00",
+      "files": {
+        "approved/plans/operational-administration-v3/232b7e545206457d9bed597257924b68.json": "894f423cf237a6d7d1cc4599c77a932032cb6cafd75468f5d61f94c7516af09d",
+        "done/plans/execution-tasks-v1/232b7e545206457d9bed597257924b68.a765e619339145728a0bb452219d5490.json": "0e4ae40bac18a890979d339a4706a1cead70666ba77e13eda91ef1fa84bee240",
+        "done/plans/f3-child-execution-v1/a765e619339145728a0bb452219d5490.manifest.json": "894275823cd5d056d11324ee74ac3e01949d8fa01afe426089e3f4002cc79c75",
+        "done/plans/f3-child-execution-v1/d75b779a013aa484e7e47557d8ed412faffa283be401c3f75623398a5f8800e8.child.json": "f3b3730b0965d19aac5d30d48c32eadf5f0162303d17c3f1e57c7d3b6ded7d75",
+        "done/plans/f3-operation-locks-v1/state.json": "1bc18ebae40e994a3532f652d9cdc67d2473900416454aae0478d94092d20bc4",
+        "done/plans/operational-administration-v3/232b7e545206457d9bed597257924b68.json": "6f539872b819e8603b58151b4b37de4a89f8c4002d5c7cf2f9459d41114101a7",
+        "sent/plans/execution-tasks-v1/232b7e545206457d9bed597257924b68.a765e619339145728a0bb452219d5490.json": "c9c107c267f80c351c7dbe0398944053c2ccbfa95599644428ec86c74e4f34fa",
+        "sent/plans/f3-child-execution-v1/a765e619339145728a0bb452219d5490.manifest.json": "894275823cd5d056d11324ee74ac3e01949d8fa01afe426089e3f4002cc79c75",
+        "sent/plans/f3-child-execution-v1/d75b779a013aa484e7e47557d8ed412faffa283be401c3f75623398a5f8800e8.child.json": "e88bdd216baad3f717377d6fd9e13f634a35175a529aea956d68df321af46da2",
+        "sent/plans/f3-operation-locks-v1/state.json": "1fbe4c5651d5126c10d718eaba129229ed7db1794acdef95c91d3ce1f637edcc",
+        "sent/plans/operational-administration-v3/232b7e545206457d9bed597257924b68.json": "b82fc826cb0bb59df501f84f0d8e77a1f726a56fd47d083da35239ed25f27629",
+        "unsent/plans/execution-tasks-v1/232b7e545206457d9bed597257924b68.a765e619339145728a0bb452219d5490.json": "c9c107c267f80c351c7dbe0398944053c2ccbfa95599644428ec86c74e4f34fa",
+        "unsent/plans/f3-child-execution-v1/a765e619339145728a0bb452219d5490.manifest.json": "894275823cd5d056d11324ee74ac3e01949d8fa01afe426089e3f4002cc79c75",
+        "unsent/plans/f3-child-execution-v1/d75b779a013aa484e7e47557d8ed412faffa283be401c3f75623398a5f8800e8.child.json": "90a0fad87714c15ac84317baacb1fd1b991ccea1d812125c5dd5682f736ba0c5",
+        "unsent/plans/f3-operation-locks-v1/state.json": "1fbe4c5651d5126c10d718eaba129229ed7db1794acdef95c91d3ce1f637edcc",
+        "unsent/plans/operational-administration-v3/232b7e545206457d9bed597257924b68.json": "b82fc826cb0bb59df501f84f0d8e77a1f726a56fd47d083da35239ed25f27629"
+      },
+      "plan_hash": "57ed92d9e387680d8f5b7a12f2a8999c0920a5b024e62be22cd1a31a14783990",
+      "plan_id": "232b7e545206457d9bed597257924b68",
+      "provider": "upstream_operational_lifecycle",
+      "states": {
+        "approved": {
+          "locks": []
+        },
+        "done": {
+          "locks": []
+        },
+        "sent": {
+          "locks": [
+            {
+              "conflict_hold": false,
+              "generation": 1,
+              "key": "addon:core_ha_mcp"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 2,
+              "key": "addon:local_test_addon"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 3,
+              "key": "home_assistant:core"
+            }
+          ]
+        },
+        "unsent": {
+          "locks": [
+            {
+              "conflict_hold": false,
+              "generation": 1,
+              "key": "addon:core_ha_mcp"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 2,
+              "key": "addon:local_test_addon"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 3,
+              "key": "home_assistant:core"
+            }
+          ]
+        }
+      },
+      "task_id": "a765e619339145728a0bb452219d5490"
+    },
+    "core_restart": {
+      "capability_id": "restart_home_assistant_core",
+      "child_id": "7a53d6f1410f1419bd8525269b47db9e7f41fdec8596d1ea71cadd3d9ec29a62",
+      "clock": "2026-07-27T12:02:00.000002+00:00",
+      "files": {
+        "approved/plans/operational-administration-v3/a4672fdabc064d14b8aaf833c408480f.json": "4a10f0ac74198678679bdd65b7e7cdc1a3f796c49edf7f172677a91986cd8f79",
+        "done/plans/execution-tasks-v1/a4672fdabc064d14b8aaf833c408480f.8df928fb75494313b7c63f82be164952.json": "2a4d31a83ab5912daed8405e074dc2944e3a64f5238a5a0eaf8eb6f348391df0",
+        "done/plans/f3-child-execution-v1/.active-recovery-cursor.json": "0c99a314df45735756e4f06b9c225c3c7fd7366b199c8206773c5b004f5eeed3",
+        "done/plans/f3-child-execution-v1/8df928fb75494313b7c63f82be164952.manifest.json": "2465e39ebb510d90604aec0d20ee8b9136aa8049fb79cfa4b95fa37216fb47af",
+        "done/plans/f3-child-execution-v1/fd82d46f2b5728d55213dc99ff954196997a1d6ba950031836e77f73fc3c0aff.child.json": "9395fe34d10269959070838737a60139cb5e926bce228abfa63104ab4bb747de",
+        "done/plans/f3-operation-locks-v1/state.json": "f9eb3b33927747c5a7447a8270234b70b6439e0c2520280f4440590f1138aec9",
+        "done/plans/operational-administration-v3/a4672fdabc064d14b8aaf833c408480f.json": "825500d9a713066d120630771b8644056f024f980acccd6f94359a833684f9f7",
+        "sent/plans/execution-tasks-v1/a4672fdabc064d14b8aaf833c408480f.8df928fb75494313b7c63f82be164952.json": "c028098f66a5c67e82419ed978fdc1fd5f05373e0010584010006d6c446018b9",
+        "sent/plans/f3-child-execution-v1/8df928fb75494313b7c63f82be164952.manifest.json": "2465e39ebb510d90604aec0d20ee8b9136aa8049fb79cfa4b95fa37216fb47af",
+        "sent/plans/f3-child-execution-v1/fd82d46f2b5728d55213dc99ff954196997a1d6ba950031836e77f73fc3c0aff.child.json": "4b306fb5f840e8a6b05faa7c51b2bcd41f284576c9f9f073660b0fba937138f8",
+        "sent/plans/f3-operation-locks-v1/state.json": "4a5c5e34d6f3c0208a39aaa9b6dfe7b28eb862d4b07f03eb66e53c8158ad0960",
+        "sent/plans/operational-administration-v3/a4672fdabc064d14b8aaf833c408480f.json": "44ae724335913b3dc4759102cdaa40bcb916e46ba0b78b3a7964e8743d79b10d",
+        "unsent/plans/execution-tasks-v1/a4672fdabc064d14b8aaf833c408480f.8df928fb75494313b7c63f82be164952.json": "c028098f66a5c67e82419ed978fdc1fd5f05373e0010584010006d6c446018b9",
+        "unsent/plans/f3-child-execution-v1/8df928fb75494313b7c63f82be164952.manifest.json": "2465e39ebb510d90604aec0d20ee8b9136aa8049fb79cfa4b95fa37216fb47af",
+        "unsent/plans/f3-child-execution-v1/fd82d46f2b5728d55213dc99ff954196997a1d6ba950031836e77f73fc3c0aff.child.json": "21507e671990cf9dc74ecbe16b2dddd97bc2bdc20060098faa6cef955cbcc306",
+        "unsent/plans/f3-operation-locks-v1/state.json": "4a5c5e34d6f3c0208a39aaa9b6dfe7b28eb862d4b07f03eb66e53c8158ad0960",
+        "unsent/plans/operational-administration-v3/a4672fdabc064d14b8aaf833c408480f.json": "44ae724335913b3dc4759102cdaa40bcb916e46ba0b78b3a7964e8743d79b10d"
+      },
+      "plan_hash": "de37d50c16fe472c6bd3a5aa7a4b1cefab8d15942bd066b51025aed3a0c957b9",
+      "plan_id": "a4672fdabc064d14b8aaf833c408480f",
+      "provider": "upstream_operational_lifecycle",
+      "states": {
+        "approved": {
+          "locks": []
+        },
+        "done": {
+          "locks": []
+        },
+        "sent": {
+          "locks": [
+            {
+              "conflict_hold": false,
+              "generation": 1,
+              "key": "addon:core_ha_mcp"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 2,
+              "key": "home_assistant:core"
+            }
+          ]
+        },
+        "unsent": {
+          "locks": [
+            {
+              "conflict_hold": false,
+              "generation": 1,
+              "key": "addon:core_ha_mcp"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 2,
+              "key": "home_assistant:core"
+            }
+          ]
+        }
+      },
+      "task_id": "8df928fb75494313b7c63f82be164952"
+    },
+    "dashboard_save": {
+      "capability_id": "update_existing_dashboard",
+      "child_id": "789bd221f55267c60fd5d47f82d54b2e686f8ab8a1a61d607ed79f5a31e52828",
+      "clock": "2026-12-26T23:54:11.664417+00:00",
+      "files": {
+        "approved/plans/dashboard_artifacts/d966cd7d5d6c4f8abca6f782ad613d4c.json": "550f3b2b5ede8f5db47bd9df51408da66764879b27d448c1a2bfd25376498a98",
+        "approved/plans/operational-administration-v3/d966cd7d5d6c4f8abca6f782ad613d4c.json": "8e6d0f2226e4fa4817ee8bf9176c50d911ebf593dba72e7edb7eb84c316bc4f6",
+        "done/plans/dashboard_artifacts/d966cd7d5d6c4f8abca6f782ad613d4c.json": "550f3b2b5ede8f5db47bd9df51408da66764879b27d448c1a2bfd25376498a98",
+        "done/plans/execution-tasks-v1/d966cd7d5d6c4f8abca6f782ad613d4c.952617f0afb84e438d210b3478c3dd58.json": "58d8bf923105227d24346170b79689e966ff632634512c97492abf6cf7d3d74a",
+        "done/plans/f3-child-execution-v1/952617f0afb84e438d210b3478c3dd58.manifest.json": "24d2a68fd20d5291a05c803b7f8f62f7b86b048b2207ba0a925039dd7ffeb5b5",
+        "done/plans/f3-child-execution-v1/f45aa41dcc3502acb053b28e755d25a0f684baa7a686e562843127a09c1a0d36.child.json": "f0968e2f02234ec12770328deb1ca41769d2146c3c06ad608a76deaca414fbef",
+        "done/plans/f3-operation-locks-v1/state.json": "1bc18ebae40e994a3532f652d9cdc67d2473900416454aae0478d94092d20bc4",
+        "done/plans/operational-administration-v3/d966cd7d5d6c4f8abca6f782ad613d4c.json": "d81a0739651672450fff21ea7d672d7180e9cea13b77eada22df6e3c875c671d",
+        "sent/plans/dashboard_artifacts/d966cd7d5d6c4f8abca6f782ad613d4c.json": "550f3b2b5ede8f5db47bd9df51408da66764879b27d448c1a2bfd25376498a98",
+        "sent/plans/execution-tasks-v1/d966cd7d5d6c4f8abca6f782ad613d4c.952617f0afb84e438d210b3478c3dd58.json": "a01e761ba1d0bb7a3b0a91864c720299def906593d4bf97f6e85e9e141697477",
+        "sent/plans/f3-child-execution-v1/952617f0afb84e438d210b3478c3dd58.manifest.json": "24d2a68fd20d5291a05c803b7f8f62f7b86b048b2207ba0a925039dd7ffeb5b5",
+        "sent/plans/f3-child-execution-v1/f45aa41dcc3502acb053b28e755d25a0f684baa7a686e562843127a09c1a0d36.child.json": "d5d9a482e1b83111eb0ad9cfd89c78e53307d121bf29be014c14287ca191e1d5",
+        "sent/plans/f3-operation-locks-v1/state.json": "6a23395c79e351797a82c3a6e056501675a0b3897d69ff619d675cd3c6227cc6",
+        "sent/plans/operational-administration-v3/d966cd7d5d6c4f8abca6f782ad613d4c.json": "1d940e7f6f3213b3e6a2ccd9f9081c3b9c2e1c514d916635248ae0c0b3d9585e",
+        "unsent/plans/dashboard_artifacts/d966cd7d5d6c4f8abca6f782ad613d4c.json": "550f3b2b5ede8f5db47bd9df51408da66764879b27d448c1a2bfd25376498a98",
+        "unsent/plans/execution-tasks-v1/d966cd7d5d6c4f8abca6f782ad613d4c.952617f0afb84e438d210b3478c3dd58.json": "a01e761ba1d0bb7a3b0a91864c720299def906593d4bf97f6e85e9e141697477",
+        "unsent/plans/f3-child-execution-v1/952617f0afb84e438d210b3478c3dd58.manifest.json": "24d2a68fd20d5291a05c803b7f8f62f7b86b048b2207ba0a925039dd7ffeb5b5",
+        "unsent/plans/f3-child-execution-v1/f45aa41dcc3502acb053b28e755d25a0f684baa7a686e562843127a09c1a0d36.child.json": "8ff18345a78d9652d20bfb665035ba5c4869e1283feaad2a48a90bfea448169f",
+        "unsent/plans/f3-operation-locks-v1/state.json": "6a23395c79e351797a82c3a6e056501675a0b3897d69ff619d675cd3c6227cc6",
+        "unsent/plans/operational-administration-v3/d966cd7d5d6c4f8abca6f782ad613d4c.json": "1d940e7f6f3213b3e6a2ccd9f9081c3b9c2e1c514d916635248ae0c0b3d9585e"
+      },
+      "plan_hash": "f14aeb6371427f3dfc7e005d9a084b7d8054e00a1c13202a8b7df70f10c0fd9d",
+      "plan_id": "d966cd7d5d6c4f8abca6f782ad613d4c",
+      "provider": "upstream_dashboard",
+      "states": {
+        "approved": {
+          "locks": []
+        },
+        "done": {
+          "locks": []
+        },
+        "sent": {
+          "locks": [
+            {
+              "conflict_hold": false,
+              "generation": 1,
+              "key": "addon:ha_mcp"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 2,
+              "key": "dashboard:main-operations"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 3,
+              "key": "home_assistant:core"
+            }
+          ]
+        },
+        "unsent": {
+          "locks": [
+            {
+              "conflict_hold": false,
+              "generation": 1,
+              "key": "addon:ha_mcp"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 2,
+              "key": "dashboard:main-operations"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 3,
+              "key": "home_assistant:core"
+            }
+          ]
+        }
+      },
+      "task_id": "952617f0afb84e438d210b3478c3dd58"
+    },
+    "full_backup": {
+      "capability_id": "create_full_home_assistant_backup",
+      "child_id": "b6e5fc2e1dd3515cad4bd3860ff5f8371d78b62e86e543bde53aef5e8fc44efa",
+      "clock": "2026-07-27T12:00:00+00:00",
+      "files": {
+        "approved/plans/operational-administration-v3/795941464c2248009fbdf6b7c415dc5e.json": "9e42271a10f7cb6f6fb80ec027f294c06681da023f1300a7f4314765036832f5",
+        "done/plans/execution-tasks-v1/795941464c2248009fbdf6b7c415dc5e.dd0970fda5924b5ea5007385fd82efcd.json": "d742d1ff63a2e90db7bff2bae063df5e3d6aa66b2122439dc2656ec192f11a6b",
+        "done/plans/f3-child-execution-v1/0f8d7964e00c05787a069cd1b33ac33c47869af2f860fecf0fef39163e0b9abe.child.json": "ba5ba0c325b11e634c3c38f78fe55d172006c542989f0488dcb8b4b7af63a59c",
+        "done/plans/f3-child-execution-v1/dd0970fda5924b5ea5007385fd82efcd.manifest.json": "8fead4e46fdf003270dcc3475f31d39abeaa4ec52ef7c28c1d031ac9bbe05838",
+        "done/plans/f3-operation-locks-v1/state.json": "1bc18ebae40e994a3532f652d9cdc67d2473900416454aae0478d94092d20bc4",
+        "done/plans/operational-administration-v3/795941464c2248009fbdf6b7c415dc5e.json": "891633536787f07bd7da23f77d951411277500db7f2d35396967c2d32e097c09",
+        "sent/plans/execution-tasks-v1/795941464c2248009fbdf6b7c415dc5e.dd0970fda5924b5ea5007385fd82efcd.json": "6f5cd5811b16e708108126d7d4e437e7ad86d2fc6016adf7deba954bba0ab56f",
+        "sent/plans/f3-child-execution-v1/0f8d7964e00c05787a069cd1b33ac33c47869af2f860fecf0fef39163e0b9abe.child.json": "0de5840403e8bf9329346d0aef1d055d73d1ff4eb8393d64ef3c265e55749714",
+        "sent/plans/f3-child-execution-v1/dd0970fda5924b5ea5007385fd82efcd.manifest.json": "8fead4e46fdf003270dcc3475f31d39abeaa4ec52ef7c28c1d031ac9bbe05838",
+        "sent/plans/f3-operation-locks-v1/state.json": "e98c0ba2ff112a2bd01b3f96fc9777a29fb29dc6a1584e2bd52fe3cce58e15e1",
+        "sent/plans/operational-administration-v3/795941464c2248009fbdf6b7c415dc5e.json": "2292207024ddb0e4595c43bfc32203c0cc4822ce8862c4ece9da3995c112c8b6",
+        "unsent/plans/execution-tasks-v1/795941464c2248009fbdf6b7c415dc5e.dd0970fda5924b5ea5007385fd82efcd.json": "6f5cd5811b16e708108126d7d4e437e7ad86d2fc6016adf7deba954bba0ab56f",
+        "unsent/plans/f3-child-execution-v1/0f8d7964e00c05787a069cd1b33ac33c47869af2f860fecf0fef39163e0b9abe.child.json": "304ede7637ab3bf0d3e5e180a1a3b65756e7b577f9329a460298a7518e7a7ece",
+        "unsent/plans/f3-child-execution-v1/dd0970fda5924b5ea5007385fd82efcd.manifest.json": "8fead4e46fdf003270dcc3475f31d39abeaa4ec52ef7c28c1d031ac9bbe05838",
+        "unsent/plans/f3-operation-locks-v1/state.json": "e98c0ba2ff112a2bd01b3f96fc9777a29fb29dc6a1584e2bd52fe3cce58e15e1",
+        "unsent/plans/operational-administration-v3/795941464c2248009fbdf6b7c415dc5e.json": "2292207024ddb0e4595c43bfc32203c0cc4822ce8862c4ece9da3995c112c8b6"
+      },
+      "plan_hash": "4184e7ec2104c209510dc7b0519a7b082c905d6425376beed8eb0cc4bd411b66",
+      "plan_id": "795941464c2248009fbdf6b7c415dc5e",
+      "provider": "upstream_operational_backup",
+      "states": {
+        "approved": {
+          "locks": []
+        },
+        "done": {
+          "locks": []
+        },
+        "sent": {
+          "locks": [
+            {
+              "conflict_hold": false,
+              "generation": 1,
+              "key": "addon:core_ha_mcp"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 2,
+              "key": "backup:local_full_backup"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 3,
+              "key": "home_assistant:core"
+            }
+          ]
+        },
+        "unsent": {
+          "locks": [
+            {
+              "conflict_hold": false,
+              "generation": 1,
+              "key": "addon:core_ha_mcp"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 2,
+              "key": "backup:local_full_backup"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 3,
+              "key": "home_assistant:core"
+            }
+          ]
+        }
+      },
+      "task_id": "dd0970fda5924b5ea5007385fd82efcd"
+    },
+    "policy_drift": {
+      "clock": "2026-10-22T12:00:00+00:00",
+      "created_plan_id": "70f8c2b6c6ee444086b3b65ad1b9529d",
+      "files": {
+        "approved/plans/70f8c2b6c6ee444086b3b65ad1b9529d.json": "adb3010e23803c67bbe8570a0d8397f25eef4605487030d605c12cc050b3ab5a",
+        "approved/plans/ac220a111c6244899093c571c3c1b4cc.json": "b6a805c9e8d2c8edfcfbf6176171376e6498ef91ca125dd43bc1a99c0c44986d",
+        "approved/plans/created_identity/38d378bfde47fae3c4f3c7889f5cb41ac1f92ecb6736c18c920e2d731df747a6.json": "55c29eb291b300e8839e1e8b5d1ae3ec487b10f414498193963093afbd65ffac",
+        "approved/plans/execution-tasks-v1/70f8c2b6c6ee444086b3b65ad1b9529d.f341c4742bdb4135adc49bae6c2c81b6.json": "38cf5266d04c1b2d403f1bcf48547b2c4a8fbaf35d57b149adbbf477780269ca",
+        "approved/plans/f3-child-execution-v1/38d378bfde47fae3c4f3c7889f5cb41ac1f92ecb6736c18c920e2d731df747a6.child.json": "763f89f642fc9e003d57246f6f40e939ee36da5c1369ee4888ed06dbb722d3ce",
+        "approved/plans/f3-child-execution-v1/f341c4742bdb4135adc49bae6c2c81b6.manifest.json": "1a2754dba90583445ff436fe481475294649762820414e10c47d2445861ec7b6",
+        "approved/plans/f3-operation-locks-v1/state.json": "1bc18ebae40e994a3532f652d9cdc67d2473900416454aae0478d94092d20bc4"
+      },
+      "plan_hash": "dcac4ba391906bb03a8743168cec77c4c037e9c63f131d85cb9794334673edac",
+      "plan_id": "ac220a111c6244899093c571c3c1b4cc",
+      "policy_reason_codes": [
+        "configuration_delete_standard_policy",
+        "supported_configuration_change"
+      ],
+      "states": {
+        "approved": {
+          "locks": []
+        }
+      }
+    },
+    "reload": {
+      "capability_id": "reload_home_assistant_configuration_domain",
+      "child_id": "dc887ee072e4288aae0ea3260e33f136cc175fbe29a824a1d49ca12712315daf",
+      "clock": "2026-07-27T12:00:00+00:00",
+      "files": {
+        "approved/plans/operational-administration-v3/f087212ceeba494e8df710f94dd03a88.json": "3d097ded2131a6f980b2792aa29b214f32076cc0b4a87830438936cc6937d414",
+        "done/plans/execution-tasks-v1/f087212ceeba494e8df710f94dd03a88.ddaf47a4da5c4eddabb82b2d5fb17612.json": "2caf806078a9c3eacb0155f7809bc81ae07de9dbe916b641fde16be74a3532bd",
+        "done/plans/f3-child-execution-v1/9f0364f6807c485b7e0e2443d0e10efa113561859b28e34ef88036548615cae1.child.json": "49d90a7885abc3c7d374a00486f9fc13bee2298eb78282ebe45e0a186ec0e466",
+        "done/plans/f3-child-execution-v1/ddaf47a4da5c4eddabb82b2d5fb17612.manifest.json": "515ee5c8d16b6ed57b3b0302f0dec92606d7fa8cb8aa2068854ed11fd6aeb247",
+        "done/plans/f3-operation-locks-v1/state.json": "1bc18ebae40e994a3532f652d9cdc67d2473900416454aae0478d94092d20bc4",
+        "done/plans/operational-administration-v3/f087212ceeba494e8df710f94dd03a88.json": "9a06d82c61abe2590ae4035bd3f95080cda9e65e202b5d35241c31f654550078",
+        "sent/plans/execution-tasks-v1/f087212ceeba494e8df710f94dd03a88.ddaf47a4da5c4eddabb82b2d5fb17612.json": "2d6217d4e503e18f5bf93ab3db835cefedb216c904634b6af2d31f1d4c07480a",
+        "sent/plans/f3-child-execution-v1/9f0364f6807c485b7e0e2443d0e10efa113561859b28e34ef88036548615cae1.child.json": "16af229acb384f61f9a11291cc0492bed961f5d0d4d47004af7059b1353ae8ab",
+        "sent/plans/f3-child-execution-v1/ddaf47a4da5c4eddabb82b2d5fb17612.manifest.json": "515ee5c8d16b6ed57b3b0302f0dec92606d7fa8cb8aa2068854ed11fd6aeb247",
+        "sent/plans/f3-operation-locks-v1/state.json": "9b5be9e593d0f5254b057b9b0ec857738d2a35e451c358739b4cd351c4823aa1",
+        "sent/plans/operational-administration-v3/f087212ceeba494e8df710f94dd03a88.json": "9b787c5e014b85cff99ae3eb3fa073876cbb46f2917c236c0534ed59be40f7c9",
+        "unsent/plans/execution-tasks-v1/f087212ceeba494e8df710f94dd03a88.ddaf47a4da5c4eddabb82b2d5fb17612.json": "2d6217d4e503e18f5bf93ab3db835cefedb216c904634b6af2d31f1d4c07480a",
+        "unsent/plans/f3-child-execution-v1/9f0364f6807c485b7e0e2443d0e10efa113561859b28e34ef88036548615cae1.child.json": "d4f1cf81d88fe7cd13cacafb843e74f11e9cd15f1f42786c717fef5f6b81ca8e",
+        "unsent/plans/f3-child-execution-v1/ddaf47a4da5c4eddabb82b2d5fb17612.manifest.json": "515ee5c8d16b6ed57b3b0302f0dec92606d7fa8cb8aa2068854ed11fd6aeb247",
+        "unsent/plans/f3-operation-locks-v1/state.json": "9b5be9e593d0f5254b057b9b0ec857738d2a35e451c358739b4cd351c4823aa1",
+        "unsent/plans/operational-administration-v3/f087212ceeba494e8df710f94dd03a88.json": "9b787c5e014b85cff99ae3eb3fa073876cbb46f2917c236c0534ed59be40f7c9"
+      },
+      "plan_hash": "3fd98262d8c570e84ea8038d01170aa7b9dcfa81a56bf3f8ddddcf6fb4ec6ca8",
+      "plan_id": "f087212ceeba494e8df710f94dd03a88",
+      "provider": "upstream_operational_lifecycle",
+      "states": {
+        "approved": {
+          "locks": []
+        },
+        "done": {
+          "locks": []
+        },
+        "sent": {
+          "locks": [
+            {
+              "conflict_hold": false,
+              "generation": 1,
+              "key": "addon:core_ha_mcp"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 2,
+              "key": "home_assistant:core"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 3,
+              "key": "reload:automation"
+            }
+          ]
+        },
+        "unsent": {
+          "locks": [
+            {
+              "conflict_hold": false,
+              "generation": 1,
+              "key": "addon:core_ha_mcp"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 2,
+              "key": "home_assistant:core"
+            },
+            {
+              "conflict_hold": false,
+              "generation": 3,
+              "key": "reload:automation"
+            }
+          ]
+        }
+      },
+      "task_id": "ddaf47a4da5c4eddabb82b2d5fb17612"
+    }
+  },
+  "schema_version": 1,
+  "source": {
+    "commit": "6449c7b385bbef0ede399ef3b3a334dfd26fea76",
+    "source_sha256": {
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3/executor.py": "db8c3e5b972a0524ac4e1590f93f359cd1ac4e33aff46d3ec21d46e23076766d",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3/locks.py": "823e8c2dd0f664450e0d3682e53fd32893af5baf50064fa2d410807f682d7d34",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3/models.py": "9b5e886e8de815cc1d86c273caaf80b24168f7c461c703561084be966c620b3f",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3/persistence.py": "9f70bd31029df63ac8c3df64e14da1569b4445aaf81f06d4c3d4c3779334035d",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3_runtime/repository.py": "376b83037dd225657a6641b95af8fe99ab7f784929b850acaed38d8b4c028502",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/f3_runtime/runtime.py": "c8923efdca18a26957e84382252f224a05c7532fabf0d5d1db4232ff37775fc8",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py": "e7be3268e95e162d03654e1e305d309540d5cf2768082f9869fbfd8acdd46b2f",
+      "hass_mcp_engineering_beta/ha_mcp_engineering/governance/storage.py": "464416516df69bb9528a754845dc58cc450dd85e35ffaf15aabcf54abdd8dea2",
+      "tests/hamcp329_298_fixtures.py": "593b85ce78619c6edac7490f7bf7b07a5a60efe344a71b463faad6c511e7c926",
+      "tests/test_dashboard_update_mvp.py": "cb43527f1044c2e80c96846072577ba658a6dffb7ef9002f8453433e83b55238",
+      "tests/test_f3_runtime_integration.py": "f5efcccb48199aa07a29db18b595c28c464c6ae209019a749a54ef093132e22a"
+    },
+    "tag": "v2.4.2-beta.10",
+    "writer": "the shipped F3 and dashboard test fixtures on the exact source revision (plan creation, approval, apply, recovery passes)"
+  }
+}

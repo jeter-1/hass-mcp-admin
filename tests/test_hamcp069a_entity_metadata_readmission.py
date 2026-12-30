@@ -63,10 +63,6 @@ from ha_mcp_engineering.providers.routing import (  # noqa: E402
     TOOL_CAPABILITY_POLICY,
     ProviderCapability,
 )
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
-    ALLOWED_UPSTREAM_TOOLS,
-    PROHIBITED_UPSTREAM_TOOLS,
-)
 from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.tools.governance import (  # noqa: E402
@@ -81,7 +77,6 @@ import tests.test_core_2026_10_device_registry as october  # noqa: E402
 import tests.test_ha_core_2026_9_integration as core9  # noqa: E402
 from tests.hamcp069a_entity_fixtures import (  # noqa: E402
     EntityMetadataServiceTestCase,
-    _provider_identity,
 )
 from tests.test_ha_core_capability_auto_readmission import (  # noqa: E402
     _evidence,
@@ -175,6 +170,7 @@ REVIEWED_EMPTY_STATIC_ROUTES = frozenset(
         "control_fan",
         "control_helper",
         "control_power",
+        "create_addon_restart_plan",  # HAMCP-860: Supervisor-only planning
         "delete_automation",
         "get_audit_log",
         "get_blueprint",
@@ -184,6 +180,7 @@ REVIEWED_EMPTY_STATIC_ROUTES = frozenset(
         "get_incident_logs",
         "get_trace_snapshot",
         "ha_config_get_yaml",  # HAMCP-642: mounted-source read, no Core authority
+        "ha_get_app",  # HAMCP-860: Supervisor-only add-on list, no Core authority
         "ha_get_skill_guide",  # HAMCP-640: bundled text, no Core authority
         "inspect_governance_record",  # HAMCP-253: governance-local read
         "list_capabilities",
@@ -371,11 +368,6 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
             _snapshot("2026.8.1", evidence=_evidence())
         )
 
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     async def test_planner_and_apply_identity_fail_closed_without_transport(self):
         self.assertIsNotNone(self.runtime.acquire((PLANNING,)))
         self.assertIsNone(
@@ -411,11 +403,6 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
 class SignedOctoberAdmissionTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = october.OctoberSignedSelectionTests.asyncSetUp
     publish = october.OctoberSignedSelectionTests.publish
-
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
 
     async def test_owner_signed_reference_admits_the_exact_profile(self):
         health = await self.publish()
@@ -750,11 +737,6 @@ class OtherToolGatewayCallShapeTests(unittest.IsolatedAsyncioTestCase):
 
 
 class UnknownCoreRefusalTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     async def test_unknown_cores_refuse_valid_and_invalid_targets_before_app(self):
         for version in ("2026.11.0", "2099.1.0"):
             runtime, _source = await core9.Core20269RuntimeTests()._runtime(
@@ -824,7 +806,6 @@ class RealPreparedTargetBindingTests(EntityMetadataServiceTestCase):
             configuration_gateway=self.resource_gateway,
             backup_gateway=None,
             lifecycle_gateway=None,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
             core_runtime=self.core,
         )
@@ -863,8 +844,6 @@ class UpstreamEntityWriteTests(EntityMetadataServiceTestCase):
     """Upstream ``ha_set_entity`` is never a route for entity metadata."""
 
     def test_upstream_entity_write_stays_prohibited(self):
-        self.assertIn("ha_set_entity", PROHIBITED_UPSTREAM_TOOLS)
-        self.assertNotIn("ha_set_entity", ALLOWED_UPSTREAM_TOOLS)
         self.assertNotIn("ha_set_entity", ENGINEERING_STATIC_TOOL_NAMES)
         for path in sorted(ENGINE.glob("upstream_tool_policy_*.json")):
             policy = json.loads(path.read_text())

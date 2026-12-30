@@ -4,40 +4,13 @@
   "entries": [
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-      "symbol": "_platform_read_profile",
+      "symbol": "CAPABILITY_PROVIDER_MATRIX.native_search.required_semantics",
       "literals": {
-        "8.4.3": 1,
-        "8.5.0": 1,
-        "8.6.0": 1,
-        "9.1.0": 1,
-        "9.1.2": 1
+        "9.2.0": 1
       },
-      "finding": "history",
-      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
-      "expiry": "Phase 6 (ha-mcp removal)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/clients/ha_mcp_endpoint.py",
-      "symbol": "STRICT_FULL_SELECTOR_RELEASES",
-      "literals": {
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "gate",
-      "reason": "Per-release selector row: require_selector_agreement requires the strict-full form only for a version in this set and leaves any other version unchanged (checked against clients/ha_mcp_endpoint.py in the 2.15 R2-2 correction)",
-      "expiry": "Phase 6 (ha-mcp removal)",
-      "basis": "pin: ha-mcp stays on 9.2.0 in 2.15 and is removed in 2.16 (D11); require_selector_agreement requires the strict-full selector form only for a version in this set and leaves any other version unchanged, so this is a per-release selector pin, not an admission list"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/clients/ha_mcp_endpoint.py",
-      "symbol": "UPSTREAM_CATALOG_MODE_OPERATOR_MESSAGE",
-      "literals": {
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "history",
-      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "label",
+      "reason": "Text that names the contract whose argument and reply keys native ha_search keeps; nothing compares it",
+      "expiry": "Follow-up row of the names ruling (after 2.21.0)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/configuration_definitions/naming.py",
@@ -85,8 +58,8 @@
         "2026.9.1": 1
       },
       "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal)",
+      "reason": "Exact tag, commit and image digest list of the shipped template semantic registry; it names Core sources, no ha-mcp version",
+      "expiry": "Follow-up row of the names ruling (after 2.21.0)",
       "basis": "pin: integrity check that the shipped template semantic registry sources equal the compiled tag, commit and image digest list (semantic_registry.py); it is not an admission selector for the observed Core"
     },
     {
@@ -108,9 +81,9 @@
         "8.0.0": 1
       },
       "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
+      "reason": "Contract table of a release Engineering used before 2.21.0 removed ha-mcp (HAMCP-899): kept for records and receipts that an earlier version wrote",
+      "expiry": "Follow-up row of the names ruling (after 2.21.0)",
+      "basis": "pin: closed integrity check of the binary-owned adapter registrations (ClosedAdapterRegistry.validate); a registration outside these tuples stops the start. No ha-mcp is contacted or admitted by it since 2.21.0"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_runtime/registry.py",
@@ -122,9 +95,9 @@
         "8.2.0": 1
       },
       "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
+      "reason": "Contract table of a release Engineering used before 2.21.0 removed ha-mcp (HAMCP-899): kept for records and receipts that an earlier version wrote",
+      "expiry": "Follow-up row of the names ruling (after 2.21.0)",
+      "basis": "pin: closed integrity check of the binary-owned adapter registrations (ClosedAdapterRegistry.validate); a registration outside these tuples stops the start. No ha-mcp is contacted or admitted by it since 2.21.0"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/fan/contracts.py",
@@ -133,8 +106,8 @@
         "2026.9.2": 1
       },
       "finding": "gate",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): Core 2026.9.2 legacy path",
-      "expiry": "Phase 6 (ha-mcp removal)",
+      "reason": "Core version of the fan contract shipped before the typed-operation route",
+      "expiry": "Follow-up row of the names ruling (after 2.21.0)",
       "basis": "pin: the legacy shipped fan contract path (fan/authority.py acquire) expects Core 2026.9.2; a prepared core_binding or the typed-operation route (core.typed_fan_operation) acquires without this literal; PowerCoreAuthority subclasses that authority"
     },
     {
@@ -145,9 +118,9 @@
         "8.4.3": 1
       },
       "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal)",
-      "basis": "pin: legacy shipped fan contract keyed by exact Core and ha-mcp versions (capabilities.py typed_fan_execution describes this legacy path); ha-mcp stays exact in 2.15 (D11)"
+      "reason": "Contract table of a release Engineering used before 2.21.0 removed ha-mcp (HAMCP-899): kept for records and receipts that an earlier version wrote",
+      "expiry": "Follow-up row of the names ruling (after 2.21.0)",
+      "basis": "pin: names of the fan contracts shipped before the native one. A stored receipt with such a name is still read (_read_contract); a new write with it is refused as retired (_write_contract in providers/native_control.py)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/fan/contracts.py",
@@ -158,12 +131,13 @@
         "8.5.0": 3,
         "8.6.0": 3,
         "9.1.0": 3,
-        "9.1.2": 3
+        "9.1.2": 3,
+        "9.2.0": 3
       },
       "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal)",
-      "basis": "pin: legacy shipped fan contract tables keyed by exact Core and ha-mcp versions; ha-mcp stays exact in 2.15 (D11)"
+      "reason": "Contract table of a release Engineering used before 2.21.0 removed ha-mcp (HAMCP-899): kept for records and receipts that an earlier version wrote",
+      "expiry": "Follow-up row of the names ruling (after 2.21.0)",
+      "basis": "pin: names of the fan contracts shipped before the native one. A stored receipt with such a name is still read (_read_contract); a new write with it is refused as retired (_write_contract in providers/native_control.py)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/probe_profiles.py",
@@ -172,9 +146,9 @@
         "8.5.0": 1
       },
       "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal)",
-      "basis": "pin: the child-device name-parts probe profile requires the exact ha-mcp 8.5.0 adapter; ha-mcp stays exact in 2.15 (D11)"
+      "reason": "Adapter name inside a signed Core probe profile (docs/CORE_RELEASE_REGISTRY.md); the profile stays byte for byte",
+      "expiry": "Follow-up row of the names ruling (after 2.21.0)",
+      "basis": "pin: part of a signed Core probe profile whose bytes and fingerprint must not change; the 8.5.0 adapter name in it selects nothing since 2.21.0, because no read goes to ha-mcp"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/probe_profiles.py",
@@ -183,9 +157,9 @@
         "8.4.3": 1
       },
       "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal)",
-      "basis": "pin: the child-device probe profile requires the exact corrected ha-mcp 8.4.3 device adapter (docs/CORE_RELEASE_REGISTRY.md); ha-mcp stays exact in 2.15 (D11)"
+      "reason": "Adapter name inside a signed Core probe profile (docs/CORE_RELEASE_REGISTRY.md); the profile stays byte for byte",
+      "expiry": "Follow-up row of the names ruling (after 2.21.0)",
+      "basis": "pin: part of a signed Core probe profile whose bytes and fingerprint must not change; the 8.4.3 adapter name in it selects nothing since 2.21.0, because no read goes to ha-mcp"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/profiles.py",
@@ -274,24 +248,13 @@
         "8.5.0": 1,
         "8.6.0": 2,
         "9.1.0": 1,
-        "9.1.2": 1
+        "9.1.2": 1,
+        "9.2.0": 1
       },
       "finding": "gate",
-      "reason": "Exact reviewed Core and ha-mcp adapter bindings for the device-dependent delegated tools; any other combination returns ha_mcp_child_device_contract_unproven (checked against routes.py in the 2.15 R2-2 correction)",
-      "expiry": "Phase 6 (ha-mcp removal)",
-      "basis": "pin: ha-mcp stays on 9.2.0 in 2.15 and is removed in 2.16 (D11); the delegated ha-mcp device adapters are an exact reviewed set"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_mcp_readmission/ha_mcp.py",
-      "symbol": "_ERROR_ADAPTERS",
-      "literals": {
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
+      "reason": "Exact reviewed Core and ha-mcp adapter pairs of the former device-dependent reads; any other pair returns ha_mcp_child_device_contract_unproven. Still called by ha_core_readmission/runtime.py",
+      "expiry": "Follow-up row of the names ruling (after 2.21.0)",
+      "basis": "pin: closed set of reviewed pairs that can only refuse; since 2.21.0 no tool is routed to ha-mcp, so it admits no request to it"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/helper_value/contracts.py",
@@ -301,12 +264,13 @@
         "8.5.0": 2,
         "8.6.0": 2,
         "9.1.0": 2,
-        "9.1.2": 2
+        "9.1.2": 2,
+        "9.2.0": 2
       },
       "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
+      "reason": "Contract table of a release Engineering used before 2.21.0 removed ha-mcp (HAMCP-899): kept for records and receipts that an earlier version wrote",
+      "expiry": "Follow-up row of the names ruling (after 2.21.0)",
+      "basis": "pin: names of the helper value contracts shipped before the native one. A stored receipt with such a name is still read (_read_contract); a new write with it is refused as retired (_write_contract in providers/native_control.py)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/history_slices/native.py",
@@ -359,350 +323,13 @@
         "8.5.0": 3,
         "8.6.0": 3,
         "9.1.0": 3,
-        "9.1.2": 3
+        "9.1.2": 3,
+        "9.2.0": 3
       },
       "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal)",
-      "basis": "pin: legacy shipped power contract tables keyed by exact Core and ha-mcp versions; ha-mcp stays exact in 2.15 (D11)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
-      "symbol": "ADAPTER_IDS_BY_HA_VERSION",
-      "literals": {
-        "2026.8.1": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version adapter table that still selects an adapter by Core and ha-mcp release (2.15 R1-2)",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: reviewed device-composite adapter (adapt_ha_get_device_composite_result, called from upstream_read_gateway) applies only to ha-mcp 8.1.0, 8.1.1 and 8.2.0 on Core 2026.8.0 and 2026.8.1; any other ha-mcp or Core version returns the payload unchanged; ha-mcp stays exact in 2.15 (D11)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
-      "symbol": "EXACT_HA_VERSION",
-      "literals": {
-        "2026.8.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version adapter table that still selects an adapter by Core and ha-mcp release (2.15 R1-2)",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: reviewed device-composite adapter (adapt_ha_get_device_composite_result, called from upstream_read_gateway) applies only to ha-mcp 8.1.0, 8.1.1 and 8.2.0 on Core 2026.8.0 and 2026.8.1; any other ha-mcp or Core version returns the payload unchanged; ha-mcp stays exact in 2.15 (D11)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
-      "symbol": "HA_2026_8_1_ADAPTER_ID",
-      "literals": {
-        "2026.8.1": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version adapter table that still selects an adapter by Core and ha-mcp release (2.15 R1-2)",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: reviewed device-composite adapter (adapt_ha_get_device_composite_result, called from upstream_read_gateway) applies only to ha-mcp 8.1.0, 8.1.1 and 8.2.0 on Core 2026.8.0 and 2026.8.1; any other ha-mcp or Core version returns the payload unchanged; ha-mcp stays exact in 2.15 (D11)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
-      "symbol": "REVIEWED_UPSTREAM_VERSIONS",
-      "literals": {
-        "8.1.0": 1,
-        "8.1.1": 1,
-        "8.2.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version adapter table that still selects an adapter by Core and ha-mcp release (2.15 R1-2)",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: reviewed device-composite adapter (adapt_ha_get_device_composite_result, called from upstream_read_gateway) applies only to ha-mcp 8.1.0, 8.1.1 and 8.2.0 on Core 2026.8.0 and 2026.8.1; any other ha-mcp or Core version returns the payload unchanged; ha-mcp stays exact in 2.15 (D11)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/operational_lifecycle.py",
-      "symbol": "_LIFECYCLE_ADDON_RESPONSE_CONTRACTS",
-      "literals": {
-        "7.14.1": 2,
-        "7.14.2": 2,
-        "8.0.0": 2,
-        "8.1.0": 2,
-        "8.1.1": 2,
-        "8.2.0": 2
-      },
-      "finding": "gate",
-      "reason": "Exact (entry id, upstream version, protocol) response contracts for the lifecycle add-on envelope; a key outside the table yields no contract (checked against providers/operational_lifecycle.py in the 2.15 R2-2 correction)",
-      "expiry": "Phase 6 (ha-mcp removal)",
-      "basis": "pin: the ha-mcp lifecycle and backup providers gate on the ha-mcp exact release registry (unchanged in 2.15, D11; removed with ha-mcp in 2.16); this is an ha-mcp version gate, not a Core pin (D31, HAMCP-630); the add-on response contracts are exact reviewed envelopes"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_blueprint.py",
-      "symbol": "ADAPTER",
-      "literals": {
-        "8.5.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_blueprint.py",
-      "symbol": "ADAPTER_BINDINGS",
-      "literals": {
-        "8.6.0": 2,
-        "9.1.0": 2,
-        "9.1.2": 2
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_blueprint.py",
-      "symbol": "VERSION",
-      "literals": {
-        "8.5.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_contracts.py",
-      "symbol": "EXACT_9_1_DASHBOARD_RELEASES",
-      "literals": {
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_contracts.py",
-      "symbol": "expected_contract_family",
-      "literals": {
-        "8.0.0": 1,
-        "8.1.0": 1,
-        "8.1.1": 1,
-        "8.2.0": 1,
-        "8.4.1": 1,
-        "8.4.3": 1,
-        "8.5.0": 1,
-        "8.6.0": 1,
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-      "symbol": "COLLAPSIBLE_EMPTY_LIST_RELEASES",
-      "literals": {
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-      "symbol": "EXACT_GETTER_RELEASES",
-      "literals": {
-        "8.5.0": 1,
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-      "symbol": "REVIEWED_SERVER_VERSION",
-      "literals": {
-        "7.13.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-      "symbol": "STORED_CONFIG_REQUIRED_RELEASES",
-      "literals": {
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_device_projection.py",
-      "symbol": "REVIEWED_VERSIONS",
-      "literals": {
-        "8.5.0": 1,
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_history_9_1.py",
-      "symbol": "PROJECTION_ID",
-      "literals": {
-        "9.1.0": 1
-      },
-      "finding": "history",
-      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
-      "expiry": "Phase 6 (ha-mcp removal)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py",
-      "symbol": "_FINGERPRINTS",
-      "literals": {
-        "8.4.3": 3,
-        "8.5.0": 3,
-        "8.6.0": 3,
-        "9.1.0": 3,
-        "9.1.2": 3
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py",
-      "symbol": "_SOURCES",
-      "literals": {
-        "8.4.3": 1,
-        "8.5.0": 1,
-        "8.6.0": 1,
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-      "symbol": "ADAPTER",
-      "literals": {
-        "8.6.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_1.py",
-      "symbol": "ADAPTER",
-      "literals": {
-        "9.1.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_1.py",
-      "symbol": "ADAPTER_9_1_2",
-      "literals": {
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_1.py",
-      "symbol": "VERSION",
-      "literals": {
-        "9.1.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_1.py",
-      "symbol": "VERSION_9_1_2",
-      "literals": {
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_1_config.py",
-      "symbol": "GROUP_FIELDS_UNAVAILABLE_WARNING",
-      "literals": {
-        "9.1.0": 1
-      },
-      "finding": "history",
-      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
-      "expiry": "Phase 6 (ha-mcp removal)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_1_config.py",
-      "symbol": "TEMPLATE_FIELDS_UNAVAILABLE_WARNING",
-      "literals": {
-        "9.1.0": 1
-      },
-      "finding": "history",
-      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
-      "expiry": "Phase 6 (ha-mcp removal)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_search_8_6.py",
-      "symbol": "ADAPTER",
-      "literals": {
-        "8.6.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_search_8_6.py",
-      "symbol": "_trusted_release",
-      "literals": {
-        "8.6.0": 2
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_search_8_6.py",
-      "symbol": "search_capability_contract.version",
-      "literals": {
-        "8.6.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
+      "reason": "Contract table of a release Engineering used before 2.21.0 removed ha-mcp (HAMCP-899): kept for records and receipts that an earlier version wrote",
+      "expiry": "Follow-up row of the names ruling (after 2.21.0)",
+      "basis": "pin: names of the power contracts shipped before the native one. A stored receipt with such a name is still read (_read_contract); a new write with it is refused as retired (_write_contract in providers/native_control.py)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/recorder_settings/entity_filter.py",
@@ -725,41 +352,6 @@
       "reason": "Contract label of the reviewed Core read, unchanged by the 2026.12.1 rotation (HAMCP-663)",
       "expiry": "Next statistics-read contract review for a later Core (not part of HAMCP-663)",
       "basis": "pin: the reviewed Core read contract string is exposed as the reader's `contract` attribute and its provenance; the reader runs on any Core the capability checks admit, so this selects no Core"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy.py",
-      "symbol": "_load_reviewed_release",
-      "literals": {
-        "8.1.0": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy.py",
-      "symbol": "_reviewed_artifact_evidence",
-      "literals": {
-        "8.6.0": 1,
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy.py",
-      "symbol": "load_upstream_tool_policy",
-      "literals": {
-        "8.6.0": 2
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     }
   ]
 }

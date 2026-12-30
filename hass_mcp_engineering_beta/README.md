@@ -1,8 +1,8 @@
 # HA MCP Engineering Server Beta
 
 This add-on is the HA MCP Engineering Server: one MCP endpoint through which an
-AI client inspects, analyzes and safely changes Home Assistant. Reviewed ha-mcp
-tools run as internal delegated providers behind it.
+AI client inspects, analyzes and safely changes Home Assistant. Every tool is
+Engineering's own; since 2.4.2-beta.26 none is delegated to ha-mcp.
 
 The product overview, install and update steps, the safety model and the
 current release are in the [root README](../README.md). Every release's notes

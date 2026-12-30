@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
+from ha_mcp_engineering import secret_set  # noqa: E402
 from ha_mcp_engineering.application import create_application  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode  # noqa: E402
 from ha_mcp_engineering.tools import compatibility, get_registered_server  # noqa: E402
@@ -241,7 +241,7 @@ class CompactHealthTests(unittest.TestCase):
         rest.assert_called_once()
         ws.assert_called_once()
 
-    def test_the_schema_offers_exactly_full_and_compact(self):
+    def test_the_schema_offers_exactly_the_reviewed_values(self):
         (tool,) = [
             tool for tool in run(get_registered_server().list_tools())
             if tool.name == "get_server_health"
@@ -252,7 +252,7 @@ class CompactHealthTests(unittest.TestCase):
         )
         detail = properties["detail"]
         self.assertEqual(detail.get("default"), "full")
-        self.assertEqual(sorted(detail.get("enum", [])), ["compact", "full"])
+        self.assertEqual(sorted(detail.get("enum", [])), ["compact", "full", "operational_administration"])  # + HAMCP-893
         self.assertNotIn("detail", tool.inputSchema.get("required", []))
 
     def test_compact_stays_small_on_a_large_house(self):
@@ -309,7 +309,6 @@ class CompactHealthTests(unittest.TestCase):
 def tearDownModule():
     # create_application installs the process-wide secret-path redaction
     # and the known-secret set (HAMCP-726).
-    secret_paths.reset()
     secret_set.reset()
 
 

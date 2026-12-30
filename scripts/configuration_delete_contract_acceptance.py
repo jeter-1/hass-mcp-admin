@@ -95,8 +95,8 @@ NOT_FOUND = "configuration_delete_target_not_found"
 STALE = "stale_target_state"
 BASIS_PROTECTED_EFFECT = "delete_removes_protected_effect"
 BASIS_PROTECTED_DEPENDENCY = "delete_protected_dependency"
-# The lane's own dependency index has no script reader (production wires the
-# reviewed ha-mcp one in application.py), so script consumer evidence is
+# The lane's own dependency index has no script reader (production wires one
+# in application.py), so script consumer evidence is
 # unavailable by construction. Since HAMCP-394 (release 2.11.0 Lane C GO,
 # 2026-11-27) a script-only gap is disclosed but never elevates a delete: the
 # lane asserts the gap by its code and asserts that it binds no protected
@@ -597,8 +597,6 @@ async def _run_disposable(configured, *, expected_image, core_version, stage):
             resource_gateway.availability_exposure_snapshot_reader = read_runtime_dependency_snapshot
             audit_secret = "hamcp155-disposable-configuration-delete-audit"
 
-            async def provider_identity():
-                return dict(SYNTHETIC_PROVIDER_IDENTITY)
             composed = ChangeGovernanceService(
                 ChangePlanRepository(root / ("plans-" + name)), resource_gateway,
                 AuditLogger(str(root / ("audit-" + name + ".jsonl")), audit_secret),
@@ -609,7 +607,7 @@ async def _run_disposable(configured, *, expected_image, core_version, stage):
             composed.f3_runtime = F3RuntimeIntegration(
                 service=composed, storage_root=str(root / ("plans-" + name)),
                 configuration_gateway=resource_gateway, backup_gateway=None, lifecycle_gateway=None,
-                provider_identity_reader=provider_identity, retention_days=90, core_runtime=runtime)
+                retention_days=90, core_runtime=runtime)
             return composed
 
         async def plan(runtime, service, arguments):

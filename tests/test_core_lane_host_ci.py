@@ -183,12 +183,12 @@ class CiInputs(unittest.TestCase):
         baseline.assert_called_once_with(ctx)
         entry.assert_called_once_with("baseline", ctx)
 
-    def test_images_are_the_release_core_then_the_anchor_s_child_each_pulled_and_verified(self):
+    def test_images_are_the_release_core_then_the_fixture_each_pulled_and_verified(self):
         calls = []
         with mock.patch.object(helper, "command", lambda *a, **k: calls.append(("command", a, k))), \
                 mock.patch.object(helper, "cached_image", lambda image: calls.append(("cached", image))):
-            images = helper.LANE_HOST.ci_images(context(), upstream=True)
-        anchor = helper.LANE_HOST.images(upstream=True)
+            images = helper.LANE_HOST.ci_images(context())
+        anchor = helper.LANE_HOST.images()
         release_core = "ghcr.io/home-assistant/home-assistant:2026.11.1@" + DIGEST
         self.assertEqual(images, (release_core, *anchor[1:]))
         self.assertNotEqual(release_core, anchor[0])
@@ -198,13 +198,13 @@ class CiInputs(unittest.TestCase):
                          ("cached", image)]
         self.assertEqual(calls, expected)
         with mock.patch.object(marketplace, "command"), mock.patch.object(marketplace, "cached_image"):
-            self.assertEqual(len(marketplace.LANE_HOST.ci_images(context(), upstream=False)), 2)
+            self.assertEqual(len(marketplace.LANE_HOST.ci_images(context())), 2)
 
     def test_a_pulled_image_without_its_digest_refuses(self):
         with mock.patch.object(helper, "command"), \
                 mock.patch.object(helper, "cached_image", side_effect=helper.Refusal("cached_image_digest_mismatch")), \
                 self.assertRaises(helper.Refusal) as caught:
-            helper.LANE_HOST.ci_images(context(), upstream=False)
+            helper.LANE_HOST.ci_images(context())
         self.assertEqual(str(caught.exception), "cached_image_digest_mismatch")
 
 
@@ -442,7 +442,7 @@ class CiAdmission(unittest.TestCase):
                     mock.patch.object(host, "require_unclaimed", step("require_unclaimed", None)), \
                     mock.patch.object(host, "ci_claim", step("ci_claim", Path("/run"))):
                 try:
-                    result = host.ci_admission(Path("/run"), step("inputs", "values"), upstream=False,
+                    result = host.ci_admission(Path("/run"), step("inputs", "values"),
                                                containers=("c",), network="n")
                 except helper.Refusal as exc:
                     self.assertEqual(str(exc), failing)
@@ -643,7 +643,7 @@ class LoopbackPorts(unittest.TestCase):
 
 
 CORE_IMAGE = "ghcr.io/home-assistant/qemux86-64-homeassistant@" + DIGEST
-SIDE_IMAGES = ("synthetic.invalid/upstream@" + DIGEST, "synthetic.invalid/fixture@" + DIGEST)
+FIXTURE = "synthetic.invalid/fixture@" + DIGEST
 
 
 class CiExercisesTheReleaseCore(unittest.TestCase):
@@ -652,13 +652,12 @@ class CiExercisesTheReleaseCore(unittest.TestCase):
 
     def admitted(self, module, run_dir):
         entry, reference, sources = {"version": "2026.11.0"}, {"contract_fingerprint": "f"}, {}
-        upstream, fixture = SIDE_IMAGES
         if module is helper:
-            return context(), SHA, entry, (CORE_IMAGE, upstream, fixture), run_dir
+            return context(), SHA, entry, (CORE_IMAGE, FIXTURE), run_dir
         if module is device:
             stub = {"stub_sha256": "s", "entry_sha256": "e", "dump_hashes": {}}
-            return context(), SHA, ({"profile": 1}, (entry, sources, stub)), (CORE_IMAGE, upstream, fixture), run_dir
-        return context(), SHA, (entry, reference, sources), (CORE_IMAGE, fixture), run_dir
+            return context(), SHA, ({"profile": 1}, (entry, sources, stub)), (CORE_IMAGE, FIXTURE), run_dir
+        return context(), SHA, (entry, reference, sources), (CORE_IMAGE, FIXTURE), run_dir
 
     def exercised(self, module):
         seen = {}
@@ -718,7 +717,7 @@ class CiExercisesTheReleaseCore(unittest.TestCase):
                 mock.patch.object(a1.LANE_HOST, "ci_context", return_value=(context(), SHA)), \
                 mock.patch.object(a2, "verify_stub", return_value={}), \
                 mock.patch.object(a1, "ci_inputs", return_value=({}, {"contract_fingerprint": "f"}, {})), \
-                mock.patch.object(a1.LANE_HOST, "ci_images", return_value=(CORE_IMAGE, SIDE_IMAGES[1])), \
+                mock.patch.object(a1.LANE_HOST, "ci_images", return_value=(CORE_IMAGE, FIXTURE)), \
                 mock.patch.object(a1.LANE_HOST, "block_metadata") as metadata, \
                 mock.patch.object(a1.LANE_HOST, "ci_claim", return_value=Path(tmp)), \
                 mock.patch.object(a1.LANE_HOST, "ci_fields", return_value={}), \
@@ -795,10 +794,8 @@ class RadioLaneInCi(unittest.TestCase):
     egress probe, the D6a proof from all three containers and the cleanup of everything owned."""
 
     NETWORK = {"Driver": "bridge", "Internal": True}
-    # Left by an earlier lane in the same job; the radio lane has no upstream and no outside Core.
-    INHERITED = {"REAL_HA_URL": "http://192.0.2.9:8123", "REAL_HA_UPSTREAM_IMAGE": "synthetic.invalid/up:1",
-                 "REAL_HA_UPSTREAM_VERSION": "9.9.9", "REAL_HA_UPSTREAM_CONTAINER": "synthetic-upstream",
-                 "REAL_HA_UPSTREAM_PORT": "9583"}
+    # Left by an earlier lane in the same job; the radio lane has no outside Core.
+    INHERITED = {"REAL_HA_URL": "http://192.0.2.9:8123"}
     CI_FIELDS = {"mode": "ci", "pull": "digest", "journal_sha256": None, "host_admission": None}
 
     def radio_run(self, probe=b"blocked: timeout", network=None, outcome=None, proof=None, verify=None,
@@ -854,7 +851,7 @@ class RadioLaneInCi(unittest.TestCase):
                 mock.patch.object(radio, "verify_stub", side_effect=step("verify_stub", {}, verify)), \
                 mock.patch.object(a1, "ci_inputs",
                                   side_effect=step("ci_inputs", ({}, {"contract_fingerprint": "f"}, {}))), \
-                mock.patch.object(a1.LANE_HOST, "ci_images", return_value=(CORE_IMAGE, SIDE_IMAGES[1])) as images, \
+                mock.patch.object(a1.LANE_HOST, "ci_images", return_value=(CORE_IMAGE, FIXTURE)) as images, \
                 mock.patch.object(a1.LANE_HOST, "block_metadata") as metadata, \
                 mock.patch.object(a1.LANE_HOST, "ci_claim", return_value=Path(tmp)), \
                 mock.patch.object(a1.LANE_HOST, "ci_fields", return_value=dict(self.CI_FIELDS)) as fields, \
@@ -930,16 +927,16 @@ class RadioLaneInCi(unittest.TestCase):
         self.assertEqual(seen["address"], [mock.call(radio.ZWAVE_STUB, run_id, "0" * 64),
                                            mock.call(radio.ZIGATE_STUB, run_id, "0" * 64)])
 
-    def test_ci_takes_the_release_core_without_an_upstream_and_records_ci_fields(self):
-        # R772-09 S03 and S05: no upstream image is pulled or returned; the receipt carries CI's fields.
+    def test_ci_takes_the_release_core_and_records_ci_fields(self):
+        # R772-09 S03 and S05: the lane asks for the context's images once; the receipt carries CI's fields.
         outcome = {"result": "PASS", "profile": {"contract_fingerprint": "f"}}
         code, receipt, seen = self.radio_run(outcome=outcome)
         self.assertEqual(code, 0)
-        self.assertEqual(seen["images"], [mock.call(mock.ANY, upstream=False)])
+        self.assertEqual(seen["images"], [mock.call(mock.ANY)])
         self.assertEqual(len(seen["fields"]), 1)
         self.assertEqual({k: receipt[k] for k in self.CI_FIELDS}, self.CI_FIELDS)
 
-    def test_an_inherited_outside_core_or_upstream_is_dropped_before_the_exercise(self):
+    def test_an_inherited_outside_core_is_dropped_before_the_exercise(self):
         # R772-09 S06 and S18: nothing from an earlier lane points the harness elsewhere.
         _code, _receipt, seen = self.radio_run(inherited=self.INHERITED)
         self.assertEqual(seen["inherited"], set())
@@ -1041,21 +1038,24 @@ class RunningReleaseVersion(unittest.IsolatedAsyncioTestCase):
     release, which is not the anchor's VERSION (helper_value and created_object)."""
 
     CALLS = {
-        helper: lambda tmp: helper.exercise(tmp, {}, CORE_IMAGE, SIDE_IMAGES[0], "run", "2g", "1g",
+        helper: lambda tmp: helper.exercise(tmp, {}, CORE_IMAGE, "run", "2g",
                                             version="2026.11.1", mode="ci"),
         created_object: lambda tmp: created_object.exercise("scene_create_delete", tmp, {}, CORE_IMAGE, "run",
                                                             "2g", version="2026.11.1", mode="ci"),
     }
 
-    async def identity(self, module, observed, call, container=None):
+    # What the lane's own Core looks like when every check of it passes.
+    RIGHT = {"Image": "sha256:running", "Config": {"Image": CORE_IMAGE},
+             "HostConfig": {"Memory": helper.host.memory_bytes("2g")}}
+
+    async def identity(self, module, observed, call, container):
         import real_ha_contract_tests as harness
-        acceptance = mock.AsyncMock()
+        # A mapping, as the real one returns: without a refusal the call ends normally.
+        acceptance = mock.AsyncMock(return_value={})
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(harness, "UPSTREAM_IMAGE", ""), \
                 mock.patch.object(harness, "bootstrap_disposable_admin", new=mock.AsyncMock(return_value="t")), \
                 mock.patch.object(harness, "wait_for_runtime_ready",
                                   new=mock.AsyncMock(return_value={"version": observed})), \
-                mock.patch.object(harness, "_start_exact_upstream", new=mock.AsyncMock()), \
                 mock.patch.object(module, "inspect_owned", return_value=container), \
                 mock.patch.object(module, "cached_image", return_value="sha256:running"), \
                 mock.patch.object(ACCEPTANCE[module], "run", new=acceptance):
@@ -1065,23 +1065,28 @@ class RunningReleaseVersion(unittest.IsolatedAsyncioTestCase):
         return str(caught.exception)
 
     async def test_the_release_version_passes_and_the_anchor_version_refuses(self):
+        other = {**self.RIGHT, "Image": "sha256:other"}
         for module, call in self.CALLS.items():
             with self.subTest(module=module.__name__):
                 self.assertNotEqual(module.VERSION, "2026.11.1")
-                self.assertEqual(await self.identity(module, module.VERSION, call), "running_core_version_mismatch")
+                self.assertEqual(await self.identity(module, module.VERSION, call, other),
+                                 "running_core_version_mismatch")
                 # Past the version check only the release's version gets: the next refusal is the image.
-                self.assertEqual(await self.identity(module, "2026.11.1", call), "running_image_mismatch")
+                self.assertEqual(await self.identity(module, "2026.11.1", call, other), "running_image_mismatch")
+
+    async def test_a_core_container_that_is_gone_refuses(self):
+        for module, call in self.CALLS.items():
+            with self.subTest(module=module.__name__):
+                self.assertEqual(await self.identity(module, "2026.11.1", call, None), "running_image_mismatch")
 
     async def test_the_running_core_must_be_the_pulled_release_image_with_its_memory(self):
-        right = {"Image": "sha256:running", "Config": {"Image": CORE_IMAGE},
-                 "HostConfig": {"Memory": helper.host.memory_bytes("2g")}}
         cases = (({"Image": "sha256:other"}, "running_image_mismatch"),
-                 ({"Config": {"Image": SIDE_IMAGES[0]}}, "running_image_mismatch"),
+                 ({"Config": {"Image": FIXTURE}}, "running_image_mismatch"),
                  ({"HostConfig": {"Memory": 1}}, "running_container_memory_mismatch"))
         for module, call in self.CALLS.items():
             for change, refusal in cases:
                 with self.subTest(module=module.__name__, change=change):
-                    self.assertEqual(await self.identity(module, "2026.11.1", call, {**right, **change}), refusal)
+                    self.assertEqual(await self.identity(module, "2026.11.1", call, {**self.RIGHT, **change}), refusal)
 
 
 if __name__ == "__main__":

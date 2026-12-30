@@ -59,7 +59,7 @@ from ha_mcp_engineering.ha_core_readmission.routes import (
     f3_requirements,
 )
 from ha_mcp_engineering.ha_core_readmission.runtime import CoreRouteAuthority
-from ha_mcp_engineering.ha_mcp_readmission.registry import MAX_AUTHORITY_CHAIN_ENVELOPES
+from ha_mcp_engineering.signed_registry.journal import MAX_AUTHORITY_CHAIN_ENVELOPES
 
 
 KEYS = ("capability_id", "profile_id", "profile_version", "adapter_id", "contract_fingerprint")
@@ -217,11 +217,6 @@ class SignedCore(unittest.IsolatedAsyncioTestCase):
     """The real ``CoreRuntime`` behind a TEST-signed registry (not seq 15)."""
 
     asyncSetUp = october.OctoberSignedSelectionTests.asyncSetUp
-
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
 
     def entry_without(self, *withheld: str) -> dict:
         entry = deepcopy(self.entry)

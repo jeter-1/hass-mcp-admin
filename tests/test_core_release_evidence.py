@@ -1311,19 +1311,19 @@ class AcceptanceTarget(unittest.TestCase):
         return patch.object(support_window, 'load', return_value=window)
 
     def test_committed_window_takes_the_reviewed_anchor_over_its_newest_signed_core(self):
-        # HAMCP-656/663/698: the committed current 2026.12.2 is unsigned; its reviewed binding
+        # HAMCP-656/663/698/901: the committed current 2026.12.3 is unsigned; its reviewed binding
         # makes it a new reviewed anchor over the newest signed entry 2026.11.3.
         prepared, values = self.prepare()
-        self.assertEqual(values['release'], '2026.12.2')
+        self.assertEqual(values['release'], '2026.12.3')
         negative = e.read_json(prepared / 'negative.json')
-        self.assertEqual((negative['predecessor'], negative['release'], negative['inherited']), ('2026.11.3', '2026.12.2', False))
-        self.assertEqual(len(negative['differing_files']), 194)  # HAMCP-770: + 21 radio and 10 Matter read files differ
+        self.assertEqual((negative['predecessor'], negative['release'], negative['inherited']), ('2026.11.3', '2026.12.3', False))
+        self.assertEqual(len(negative['differing_files']), 195)  # HAMCP-770: + 21 radio and 10 Matter read files differ
         coverage, fixture = e.read_json(prepared / 'coverage.json'), e.read_json(prepared / 'fixture.json')
-        self.assertEqual((coverage['provenance']['version'], coverage['predecessor'], coverage['mode']), ('2026.12.2', '2026.11.3', 'main'))
+        self.assertEqual((coverage['provenance']['version'], coverage['predecessor'], coverage['mode']), ('2026.12.3', '2026.11.3', 'main'))
         self.assertEqual((fixture['predecessor'], fixture['mode'], fixture['fixture']), ('2026.11.2', 'derived', True))
         self.assertEqual(fixture['provenance']['version'], '2026.11.3')
         self.assertEqual(e.read_json(prepared / 'baseline.json')['version'], '2026.11.3')
-        self.assertEqual({r['ha_version'] for r in json.loads(values['matrix'])['include']}, {'2026.11.3', '2026.12.2'})
+        self.assertEqual({r['ha_version'] for r in json.loads(values['matrix'])['include']}, {'2026.11.3', '2026.12.3'})
 
     def test_signed_current_keeps_the_real_run_over_its_signed_predecessor(self):
         with self.signed_current():
@@ -1508,7 +1508,7 @@ class ManifestAndWorkflow(unittest.TestCase):
         wanted=[*(f'scripts/{n}_contract_acceptance.py' for n in ('helper_value','marketplace_read','security_metadata',
                                                                'device_configuration','created_object','thread_matter_topology')),
                 *(f'scripts/core_{n}_local.py' for n in ('created_object','device_configuration','helper_value','marketplace_read',
-                                                         'read_replay_capture','security_metadata','thread_matter_topology_a2',
+                                                         'security_metadata','thread_matter_topology_a2',
                                                          'thread_matter_topology')),
                 'scripts/core_lane_host.py','scripts/core_evidence_lane_group.py','scripts/harness_send.py',
                 'tests/fixtures/hamcp297_matter_server_stub/**','tests/fixtures/hamcp366_device_configuration_lane/**',

@@ -120,7 +120,8 @@ class DashboardAnalysisService:
         if not caller or caller == "anonymous":
             raise c.AnalysisError("access_denied")
         if self.active:
-            raise c.AnalysisError("capacity_busy")
+            raise c.AnalysisError("capacity_busy", limit="analysis_running",
+                                  retry_after=c.COLLECTION_SECONDS)
         self.active = True
         try:
             result = await self._analyze(url_path, limit, cursor, caller)
@@ -150,9 +151,11 @@ class DashboardAnalysisService:
             page = await c.worker(self._page, key, offset, snapshot, limit)
             self._check_authority(snapshot)
             return page
-        self.snapshots = {k: v for k, v in self.snapshots.items() if v.expires > self.clock()}
+        now = self.clock()
+        self.snapshots = {k: v for k, v in self.snapshots.items() if v.expires > now}
         if len(self.snapshots) >= c.SNAPSHOTS:
-            raise c.AnalysisError("capacity_busy")
+            first = min(snapshot.expires for snapshot in self.snapshots.values())
+            raise c.AnalysisError("capacity_busy", limit="stored_snapshots", retry_after=first - now)
         try:
             async with asyncio.timeout(c.COLLECTION_SECONDS):
                 expected = self.provider.authority()

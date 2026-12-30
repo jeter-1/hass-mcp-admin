@@ -52,7 +52,7 @@ from ..observability import METRICS
 from ..request_context import current_telemetry
 from ..sanitization import RedactionTally, sanitize_untrusted_data
 from ..search import config_files, core_contracts as c
-from .upstream_dashboard import (
+from .dashboard_results import (
     CANONICAL_DASHBOARD_PATH,
     DASHBOARD_LIST_CURSORS,
     RESPONSE_ENVELOPE_RESERVE,

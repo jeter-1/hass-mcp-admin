@@ -21,9 +21,12 @@ tests/fixtures/hamcp224_journal/*.gz binary
 # HAMCP-274: exact beta.58 plan records and audit chains; sha256-pinned in
 # tests/fixtures/hamcp274_beta58_input_select_v1_provenance.json.
 tests/fixtures/hamcp274_beta58_input_select_v1/** -text -whitespace
-# HAMCP-319: pinned dashboard guide blob (git bafb5456..., sha256 b4d42e93...).
-tests/fixtures/ha_mcp_9_1_0/dashboard/dashboard-guide.md -text
-tests/fixtures/ha_mcp_9_2_0/dashboard/dashboard-guide.md -text
+# HAMCP-898: plan storage written by the beta.10 and beta.19 code; sha256-pinned
+# in tests/fixtures/hamcp898_ha_mcp_plans/*/provenance.json.
+tests/fixtures/hamcp898_ha_mcp_plans/** -text -whitespace
+# HAMCP-899: one restart plan written by the beta.25 code; sha256-pinned in
+# tests/fixtures/hamcp899_ha_mcp_addon_plan/provenance.json.
+tests/fixtures/hamcp899_ha_mcp_addon_plan/** -text -whitespace
 # HAMCP-371 S4: gate receipts and image inspect output, hash-bound by
 # docs/evidence/hamcp371/s4/SHA256SUMS; their trailing spaces must stay byte-exact.
 docs/evidence/hamcp371/s4/inspect-digest-9.2.0.txt -text -whitespace

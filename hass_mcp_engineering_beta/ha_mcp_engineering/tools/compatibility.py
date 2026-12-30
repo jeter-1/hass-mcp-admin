@@ -29,6 +29,7 @@ import yaml
 
 from .. import paging
 from .. import secret_paths
+from .. import secret_set
 from ..capabilities import (
     build_capability_catalog,
     build_capability_view,
@@ -44,8 +45,8 @@ from ..clients.websocket import (
 )
 from ..clients.logbook import LOGBOOK, resolve_window
 from ..clients.paths import MAX_SEGMENT_LENGTH, Route, UnsafeRequestPathError, rest_path
-from ..configuration import load_settings, parse_upstream_dashboard_endpoint
-from ..health import HEALTH, KEEP_LAST_HEALTH_PATHS, compact_health
+from ..configuration import load_settings
+from ..health import HEALTH, HEALTH_SECTIONS, KEEP_LAST_HEALTH_PATHS, compact_health, health_section
 from ..ha_core_readmission.runtime import CORE_READMISSION
 from ..identifiers import AUTOMATION_CONFIG_ID_PATTERN, require_automation_config_id, require_entity_id
 from ..incident_logs.contracts import parse_timestamp_ms
@@ -71,13 +72,18 @@ from ..entity_ids import STRICT_ENTITY_ID
 from ..logging_config import get_logger
 from ..mcp_server import create_mcp_server
 from ..models.responses import _DATA_LOST_WARNING, FailureResponse, dump_json
+from ..models.responses import shown as reply_mask
 from ..request_context import current_request_id, current_telemetry
 from ..providers.routing import statistics_policy_allows_read
 from ..sanitization import (
     REDACTION_MARKER,
     SANITIZATION_FAILURE_MARKER,
     ReferenceMarkerRegistry,
+    joined_spans,
+    overlapping_spans,
     sanitize_untrusted_data,
+    wrapped_forms,
+    wrapped_spans,
 )
 from ..search import config_files, core_contracts
 from ..search.entities import effective_device_area_id, effective_entity_area_id
@@ -93,8 +99,7 @@ from ..trace_normalization import (
 from ..tool_framework import run_structured, timing_since
 from .. import trace_path_summary
 from ..version import BUILD_DIRTY, BUILD_SHA
-from ..providers.upstream_dashboard import UPSTREAM_DASHBOARD
-from ..providers.upstream_device_projection import (
+from ..registry_pairs import (
     CONNECTION_FORMATS,
     IDENTIFIER_FORMATS,
     project_registry_pairs,
@@ -168,6 +173,45 @@ def dump(data: Any) -> str:
 dump = dump_json
 
 
+def _as_shown(value: dict[str, Any], *keys: str) -> dict[str, Any]:
+    """``value`` as ``dump`` will show it.
+
+    A value that would no longer be a mapping with ``keys`` stays as it is;
+    ``dump`` still redacts it.
+    """
+    shown = reply_mask(value)
+    return shown if isinstance(shown, dict) and all(key in shown for key in keys) else value
+
+
+# The page keys a page adds around its rows and its fixed keys, cursor
+# included (tests/test_hamcp876_redacted_pages.py measures them).
+_PAGE_KEYS_RESERVE = 1024
+
+
+def _shown_rows(window, identity, budget, extra=None):
+    """HAMCP-876: the rows of ``window`` one page can reach, as ``dump`` shows them.
+
+    The marker can be longer than what it replaces. A page filled with rows as
+    read could then pass the response limit after its cursor was issued, and
+    the rows cut from it were on no page. No row past the budget is redacted:
+    ``limit`` has no upper bound. A shorter window only ends the page earlier;
+    its cursor names the next row. ``extra`` is the page's fixed keys as shown.
+    """
+    if not (secret_paths.configured() or secret_set.configured()):
+        return window
+    room = budget - len(json.dumps(extra or {}, separators=(",", ":"), default=str))
+    rows, used = [], 0
+    for row in window:
+        if used > room:
+            break
+        row = _as_shown(row, identity)
+        rows.append(row)
+        size = len(json.dumps(row, separators=(",", ":"), default=str))
+        # A row too large for a page costs only its name in ``omitted_ids``.
+        used += size if size <= room - _PAGE_KEYS_RESERVE else len(row[identity])
+    return rows
+
+
 def _list_page(codec, fingerprint, position, rows, *, limit, row_key, identity, category,
                extra=None):
     """HAMCP-425 (PC-1): one page of ``rows``, the whole filtered match set.
@@ -185,8 +229,10 @@ def _list_page(codec, fingerprint, position, rows, *, limit, row_key, identity, 
     rows = sorted(rows, key=lambda row: row[identity])
     digest = paging.set_digest(codec, [row[identity] for row in rows])
     offset = position.require_set(codec, digest, len(rows))
+    budget = SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS
+    extra = None if extra is None else _as_shown(extra)
     reply = paging.fill_page(
-        rows[offset : offset + max(1, limit)],
+        _shown_rows(rows[offset : offset + max(1, limit)], identity, budget, extra),
         codec=codec,
         query=fingerprint,
         digest=digest,
@@ -194,7 +240,7 @@ def _list_page(codec, fingerprint, position, rows, *, limit, row_key, identity, 
         total=len(rows),
         row_key=row_key,
         identity=identity,
-        budget=SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS,
+        budget=budget,
         extra=extra,
     )
     return dump(reply, limit=SETTINGS.response_size_limit)
@@ -332,7 +378,7 @@ async def list_capabilities(
 async def get_server_health(
     check_ha: bool = True,
     deep_storage_audit: bool = False,
-    detail: Literal["full", "compact"] = "full",
+    detail: Literal["full", "compact", "operational_administration"] = "full",
 ) -> str:
     """Return safe beta runtime, connectivity, audit, logging, and latency health.
 
@@ -345,6 +391,9 @@ async def get_server_health(
     counts, and the tool call, retry and timeout counts, each equal to the
     full answer's value, plus full_detail_available. The default "full" is
     the whole answer.
+    detail="operational_administration" returns only that section of the full
+    answer's governance data. A full answer over the size limit can leave the
+    section out; response_completeness.retrieval then names this read.
 
     home_assistant_core_authority carries projection_degraded and
     projection_reason_code only when Engineering refuses an inconsistent Core
@@ -353,7 +402,9 @@ async def get_server_health(
     count_semantics, and the overall call still succeeds.
     """
     async def action():
-        if not isinstance(detail, str) or detail not in ("full", "compact"):
+        if not isinstance(detail, str) or (
+            detail not in ("full", "compact") and detail not in HEALTH_SECTIONS
+        ):
             raise InvalidRequestError(
                 details={"reason": "invalid_arguments", "argument": "detail"}
             )
@@ -397,19 +448,6 @@ async def get_server_health(
             except Exception as exc:
                 connection["websocket_status"] = "unavailable"
                 connection["websocket_error_category"] = client_error_category(exc)
-        upstream_health = UPSTREAM_DASHBOARD.health_snapshot()
-        if (
-            check_ha
-            and upstream_health.get("configured")
-            and upstream_health.get("capability_status") == "unknown"
-        ):
-            try:
-                await UPSTREAM_DASHBOARD.refresh_capabilities()
-            except Exception:
-                # Dashboard-provider errors are already normalized and recorded
-                # in its own secret-free health state. Core health remains
-                # available even when the optional provider is unavailable.
-                pass
         snapshot = await HEALTH.async_snapshot(
             connection, deep_storage_audit=deep_storage_audit is True
         )
@@ -425,6 +463,8 @@ async def get_server_health(
             server["build_dirty"] = BUILD_DIRTY
         if detail == "compact":
             return compact_health(snapshot)
+        if detail in HEALTH_SECTIONS:
+            return health_section(snapshot, detail)
         return snapshot
 
     return await run_structured(
@@ -1444,18 +1484,15 @@ async def get_error_log(tail_lines: int = 200) -> str:
 def _template_secret_classes() -> tuple[tuple[str, tuple[str, ...]], ...]:
     """HAMCP-646: the secret classes a template reply is checked against, by name.
 
-    The add-on access secret, the Core token and the upstream ha-mcp
-    endpoint's secret values (until 652 removes the upstream). Only the class
-    names ever leave in a reply.
+    The add-on access secret and the Core token. Only the class names ever
+    leave in a reply.
     """
 
-    endpoint = parse_upstream_dashboard_endpoint(SETTINGS.upstream_dashboard_mcp_url)
     return tuple(
         (name, tuple(dict.fromkeys(value for value in values if value)))
         for name, values in (
             ("access_secret", (ACCESS_SECRET,)),
             ("ha_token", (HA_TOKEN,)),
-            ("endpoint_secret", endpoint.secret_values if endpoint else ()),
         )
     )
 
@@ -1472,6 +1509,15 @@ def _template_strings(value: Any):
             yield from _template_strings(item)
 
 
+def _known_secret_test(values: tuple[str, ...]):
+    """Whether a text holds one of ``values``, also with whitespace inside
+    (HAMCP-761): what the shared sanitizer hides, so its class is named."""
+
+    forms = wrapped_forms(values)
+    return lambda text: any(secret in text for secret in values) or bool(
+        wrapped_spans(text, forms))
+
+
 def _redact_template_reply(
     value: Any, classes, registry: ReferenceMarkerRegistry | None = None
 ) -> tuple[Any, dict[str, Any] | None]:
@@ -1485,8 +1531,7 @@ def _redact_template_reply(
     """
 
     texts = tuple(_template_strings(value))
-    named = [name for name, values in classes
-             if any(secret in text for secret in values for text in texts)]
+    named = [name for name, values in classes if any(map(_known_secret_test(values), texts))]
     known = tuple(dict.fromkeys(secret for _name, values in classes for secret in values))
     result = sanitize_untrusted_data(value, known_secrets=known, registry=registry)
     if not result.redaction_applied and not named:
@@ -1552,16 +1597,27 @@ def _template_rejection_details(details: Any, classes, *, reason: str | None = N
     telemetry = current_telemetry()
     registry = telemetry.sanitizer_registry if telemetry is not None else ReferenceMarkerRegistry()
     known = tuple(dict.fromkeys(secret for _name, values in classes for secret in values))
+    forms = wrapped_forms(known)
     named: list[str] = []
     categories: list[str] = []
 
     def trusted(text: str) -> str:
-        for name, values in classes:
-            for secret in values:
-                if secret in text:
-                    text = text.replace(secret, "[REDACTED:token]")
-                    if name not in named:
-                        named.append(name)
+        wrapped = wrapped_spans(text, forms)
+        if wrapped:
+            # HAMCP-761: a secret with whitespace inside. Every find is read
+            # on the text as it came, so none is left in part.
+            name_in(text)
+            for secret in known:
+                wrapped.extend((start, stop) for start, stop in overlapping_spans(text, secret))
+            for start, stop in reversed(joined_spans(wrapped)):
+                text = text[:start] + "[REDACTED:token]" + text[stop:]
+        else:
+            for name, values in classes:
+                for secret in values:
+                    if secret in text:
+                        text = text.replace(secret, "[REDACTED:token]")
+                        if name not in named:
+                            named.append(name)
         for marker in REDACTION_MARKER.findall(text):
             category = marker[len("[REDACTED:"):-1]
             if category not in categories:
@@ -1570,7 +1626,7 @@ def _template_rejection_details(details: Any, classes, *, reason: str | None = N
 
     def name_in(text: str) -> None:
         for name, values in classes:
-            if name not in named and any(secret in text for secret in values):
+            if name not in named and _known_secret_test(values)(text):
                 named.append(name)
 
     def screened(text: str) -> str:
@@ -2447,6 +2503,9 @@ def stored_config_hash(body: Any) -> tuple[str | None, str | None]:
         or secret_paths.contains(json.dumps(body, indent=2, default=str))
         or secret_paths.contains(canonical)
     ):
+        return None, "redacted"
+    # HAMCP-761, 859: the same for a known secret and a bare token.
+    if reply_mask(body) != body or secret_set.rendered_in(canonical):
         return None, "redacted"
     return hashlib.sha256(canonical.encode()).hexdigest()[:16], None
 
@@ -3365,7 +3424,7 @@ async def call_service(domain: str, service: str, data_json: str = "{}", confirm
     """Compatibility schema only; the standard execution provider is unavailable."""
     raise GovernanceError(
         ErrorCode.PROVIDER_UNAVAILABLE,
-        details={"provider": "standard_ha_mcp", "fallback": "none"},
+        details={"provider": "none", "fallback": "none"},
     )
 
 
@@ -3374,7 +3433,7 @@ async def reload_domain(domain: str) -> str:
     """Compatibility schema only; the standard execution provider is unavailable."""
     raise GovernanceError(
         ErrorCode.PROVIDER_UNAVAILABLE,
-        details={"provider": "standard_ha_mcp", "fallback": "none"},
+        details={"provider": "none", "fallback": "none"},
     )
 
 
@@ -4156,8 +4215,9 @@ async def search_services(query: str, limit: int = 30, cursor: ListCursor = "") 
     out.sort(key=lambda row: row["service"])
     digest = paging.set_digest(codec, [row["service"] for row in out])
     offset = position.require_set(codec, digest, len(out))
+    budget = SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS
     reply = paging.fill_page(
-        out[offset : offset + effective_limit],
+        _shown_rows(out[offset : offset + effective_limit], "service", budget),
         codec=codec,
         query=fingerprint,
         digest=digest,
@@ -4165,7 +4225,7 @@ async def search_services(query: str, limit: int = 30, cursor: ListCursor = "") 
         total=len(out),
         row_key="results",
         identity="service",
-        budget=SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS,
+        budget=budget,
         extra={
             "requested_limit": requested_limit,
             "effective_limit": effective_limit,

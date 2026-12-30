@@ -20,8 +20,6 @@ from unittest.mock import patch
 from tests import test_ha_core_2026_9_integration as core_tests
 from tests import test_rc3_postcore_regressions as postcore
 from tests import test_dependency_build_authority as dependency_tests
-from tests.support import ha_mcp_920_receipts
-from tests.support import internal_search_page
 from tests.support.core_gate import reconcile_through_gate
 from ha_mcp_engineering.ha_core_readmission.device_registry import (
     MAX_DEVICE_ID_CHARS, MAX_DEVICE_RECORD_BYTES, MAX_DEVICE_RECORDS,
@@ -214,65 +212,6 @@ class IdentifierAuthorityTests(unittest.IsolatedAsyncioTestCase):
                 for capability in missing:
                     self.assertIsNone(self.core.acquire((capability,)))
                 self.assert_authority_round_trip()
-
-    async def test_useful_delegated_reads_and_exact_catalog_recover(self):
-        await reconcile_through_gate(self.core)
-        reviewed = core_tests.load_reviewed_upstream_release_registry()
-        release = reviewed.by_version["9.2.0"]
-        capture = core_tests._capture_for_release(release)
-        review = core_tests._fixture(core_tests.ROOT / release.artifact_evidence_resource)
-        by_name = {item["name"]: item for item in capture["tools"]}
-        transport = core_tests.FakeTransport(
-            [by_name[name] for name in review["runtime_catalog"]["runtime_tool_order"]],
-            version="9.2.0")
-        gateway = core_tests.UpstreamReadGateway()
-        # HAMCP-501 W6: an endpoint no sub-call page collides with (W4 D2).
-        gateway.configure(internal_search_page.page_settings(self.settings),
-                          transport=transport, release_registry=reviewed,
-                          core_runtime=self.core)
-        server = postcore.FastMCP("synthetic-rc4-identifiers")
-        static = postcore.registered_tools(postcore.get_registered_server())
-        postcore.McpSdkToolRegistry(server).replace(
-            {name: static[name] for name in postcore.ENGINEERING_STATIC_TOOL_NAMES})
-        await gateway.initialize(server)
-        baseline = {tool.name: tool.model_dump(mode="json")
-                    for tool in await server.list_tools()}
-        self.assertEqual(len(baseline), 118)  # HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-134: +1 security metadata read; HAMCP-253: +1 inspect_governance_record; HAMCP-165 + HAMCP-155: +2 inactive planners; HAMCP-225: +4 trace snapshot tools; HAMCP-228: +1 baseline compare tool; HAMCP-232/145: +2 script trace reads, +2 inactive option planners; HAMCP-106: +1 inactive dashboard metadata planner; HAMCP-071: +1 inactive scene configuration planner; HAMCP-311: +1 control_helper; HAMCP-229: +1 reliability batch read; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: +1 automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes; HAMCP-730: - 11 retired delegated reads (D10, 2.17) - ha_eval_template (eval gate) - ha_get_overview (HAMCP-684) - ha_get_integration (HAMCP-685/669)
-        self.assertNotIn("ha_get_operation_status", baseline)
-        # 9.2.0 reads answer with their committed HAMCP-371 receipts; the
-        # device and entity receipts carry the child-door projection.
-        cases = postcore.DEVICE_READ_CASES
-        with patch.object(self.core, "finish", wraps=self.core.finish) as finish:
-            for name, (args, _receipt, _change) in cases.items():
-                transport.result = postcore.device_read_result(name)
-                if internal_search_page.is_internal_only(name):
-                    # HAMCP-501 W6 (G1): the delegated ha_search is a
-                    # sub-call route only; it still takes its own Core
-                    # lease (G2), so finish() counts it.
-                    result = await internal_search_page.execute_page(gateway, name)
-                else:
-                    result = json.loads(
-                        await postcore.registered_tools(server)[name].run(dict(args)))
-                self.assertTrue(result["success"], result)
-                self.assertEqual(transport.calls[-1][0], name)
-                self.assert_settled()
-            self.assertEqual(finish.call_count, len(cases))
-        calls = len(transport.calls)
-        self.network.records[2]["identifiers"] = [["test", 1]]
-        await reconcile_through_gate(self.core)
-        await gateway.initialize(server)
-        self.assertEqual(len(postcore.registered_tools(server)), 118)  # HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search (static, stays registered; the internal route is withheld); HAMCP-134: +1; HAMCP-253: +1; HAMCP-165 + HAMCP-155: +2 static; HAMCP-225: +4; HAMCP-228: +1 baseline compare tool; HAMCP-232/145: +4; HAMCP-106: +1; HAMCP-071: +1; HAMCP-311: +1; HAMCP-229: +1; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: +1; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-652 ruling A: ha_config_get_script stayed delegated in 2.16 (HAMCP-730 retired it in 2.17); HAMCP-621: + list_themes; HAMCP-730: - 11 retired delegated reads (D10, 2.17) - ha_eval_template (eval gate) - ha_get_overview (HAMCP-684) - ha_get_integration (HAMCP-685/669), so no published read is withdrawn (only the internal ha_search route)
-        self.assertEqual(len(transport.calls), calls)
-        transport.result = ha_mcp_920_receipts.result(postcore.NON_DEVICE_RECEIPT)
-        result = json.loads(await postcore.registered_tools(server)[postcore.NON_DEVICE_TOOL].run(
-            dict(postcore.NON_DEVICE_ARGUMENTS)))
-        self.assertTrue(result["success"], result)
-        self.network.records[2]["identifiers"] = [["test", "I" * 149]]
-        await reconcile_through_gate(self.core)
-        await gateway.initialize(server)
-        self.assertEqual({tool.name: tool.model_dump(mode="json")
-                          for tool in await server.list_tools()}, baseline)
-        self.assertEqual(gateway.health_snapshot()["fallback_count"], 0)
 
     async def test_native_device_read_retains_dispatch_authority(self):
         await reconcile_through_gate(self.core)

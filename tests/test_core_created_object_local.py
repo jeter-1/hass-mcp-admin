@@ -34,7 +34,6 @@ from entity_metadata_contract_acceptance import raw_command_listed
 
 import tests.hamcp329_298_fixtures as fixtures
 from tests.core_authority_fakes import require_core_authority
-from tests.hamcp069a_entity_fixtures import _provider_identity
 from tests.test_hamcp346_storage_helper_edits import StorageHelperCore
 from ha_mcp_engineering.audit import AuditLogger
 from ha_mcp_engineering.clients import HomeAssistantRestClient
@@ -1355,7 +1354,7 @@ class StorageScenarios(unittest.IsolatedAsyncioTestCase):
         self.core = StorageHelperCore()
         self.service.f3_runtime = F3RuntimeIntegration(
             service=self.service, storage_root=str(root / "plans"), configuration_gateway=gateway,
-            backup_gateway=None, lifecycle_gateway=None, provider_identity_reader=_provider_identity,
+            backup_gateway=None, lifecycle_gateway=None,
             retention_days=90, core_runtime=self.core)
         await self.service.f3_runtime.recover_once("startup")
         self.telemetry, self.token = begin_request("hamcp552-offline-lane")
@@ -1916,7 +1915,6 @@ class Orchestration(unittest.TestCase):
                     self.assertEqual(exercise.await_args.args[:2], (group, out / "engineering-state"))
                     # The disposable configuration existed, closed, while the lane ran.
                     self.assertEqual(os.environ["REAL_HA_URL"], "http://127.0.0.1:18123")
-                    self.assertNotIn("REAL_HA_UPSTREAM_IMAGE", os.environ)
                     self.assertEqual(os.environ["HA_CONTRACT_CONTAINER"], core)
                 result = json.loads((out / (group + ".json")).read_text())
                 self.assertEqual(sorted(path.name for path in out.iterdir()),

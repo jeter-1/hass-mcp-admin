@@ -81,9 +81,9 @@ class F3SiteTests(unittest.IsolatedAsyncioTestCase):
         captured = {}
         original = self.runtime._health
 
-        def capture(*, collected=None):
+        def capture(*, collected=None, **options):
             captured["data"] = collected
-            return original(collected=collected)
+            return original(collected=collected, **options)
 
         with mock.patch.object(self.runtime, "_health", side_effect=capture):
             await self.runtime._async_health(tasks=None, plans=None, fence=None)

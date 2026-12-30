@@ -2,9 +2,9 @@
 
 The engine runs over the W2 Core reads (``CoreReadSession``) against the
 synthetic Core 2026.11.3 transport of ``tests.test_hamcp481_core_reads`` and
-injected sub-call page readers. Everything is synthetic and offline; no live
-Home Assistant and no delegated route. The engine is not registered or
-routed, so these tests drive it directly.
+synthetic configuration files. Everything is synthetic and offline; no live
+Home Assistant. These tests drive the engine directly; the registered tool is
+tested in ``tests.test_hamcp501_native_search_cutover``.
 """
 
 from __future__ import annotations
@@ -27,16 +27,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 from tests.config_files_fixtures import ConfigTree, dump, failed_reader  # noqa: E402
+from tests.support import ha_mcp_920  # noqa: E402
 from tests.test_hamcp481_core_reads import NOW, Base, entity_row  # noqa: E402
-from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.native_reads.options_reader import (  # noqa: E402
     WITHHELD, OptionsRead, StoredOptions)
 from ha_mcp_engineering.errors import HomeAssistantApiError, HomeAssistantUnavailableError  # noqa: E402
-from ha_mcp_engineering.providers import upstream_reads_9_2 as u  # noqa: E402
-from ha_mcp_engineering.providers import upstream_reads_9_2_keys as k  # noqa: E402
 from ha_mcp_engineering.search import configs, engine, entities, reply, subcalls  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as c  # noqa: E402
 from ha_mcp_engineering.search.core_reads import CoreReadSession, ReadResult  # noqa: E402
+from ha_mcp_engineering.search.public_schema import HA_SEARCH_SCHEMA  # noqa: E402
 from ha_mcp_engineering.search.reply import SearchError, warning_codes  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
@@ -44,7 +43,7 @@ PACKAGE = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
 # HAMCP-447: the native dashboard search module is held to the same checks.
 W3_MODULES = ("engine", "entities", "configs", "subcalls", "reply", "dashboards")
 BUCKETS = ("entities", "automations", "scripts", "scenes", "helpers", "dashboards")
-ADMITTED = k.ROWS["ha_search"].admitted
+ADMITTED = ha_mcp_920.admitted("ha_search")
 # Design section 5.1 names that Row 25 does not admit yet (W6 admits them).
 NATIVE_ONLY = frozenset({"applied", "partial_reasons"})
 # 9.2.0 top-level names Row 25 does not admit; never emitted, counted.
@@ -189,10 +188,6 @@ def reasons_of(result):
     return found
 
 
-# HAMCP-501 W6 S1: a scan's first pages are of the ladder's first size.
-FIRST = subcalls.PAGE_SIZE_LADDER[0]
-
-
 def config_tree(bodies):
     """The synthetic configuration files for ``bodies`` (HAMCP-537)."""
 
@@ -206,12 +201,6 @@ def config_tree(bodies):
 NO_READER = object()
 
 
-def page(rows=(), partial=False, has_more=False, total=0, withheld=frozenset(),
-         scrub=subcalls.SCRUB_CLEAN):
-    # W6 F1: a synthetic page is clean unless a test says otherwise.
-    return subcalls.PageResult(tuple(rows), partial, has_more, total, frozenset(withheld), scrub)
-
-
 class World(Base):
     def setUp(self):
         super().setUp()
@@ -219,11 +208,7 @@ class World(Base):
         self.values.clear()
         self.values.update(world())
         self.reads: list = []
-        self.pages: list = []
         self.bodies = copy.deepcopy(BODIES)
-        # HAMCP-537 (D-7): the retired automation, script and scene sub-calls
-        # are offered and must never be called; check_calls asserts it.
-        self.retired: list = []
         self.secrets: tuple = ()
         self.monotonic = time.monotonic
         self.config_reads = 0
@@ -231,10 +216,6 @@ class World(Base):
         self.files = None
         # HAMCP-643: the injected stored-options read (None = no reader).
         self.options_reader = None
-
-    async def retired_reader(self, arguments):
-        self.retired.append(arguments)
-        raise AssertionError("a retired sub-call was read")
 
     def config_reader(self):
         """The real configuration files read over ``self.files`` when a test
@@ -257,10 +238,6 @@ class World(Base):
 
         return read
 
-    async def no_helpers(self, arguments):
-        self.pages.append(arguments)
-        return page()
-
     def factory(self, reads):
         self.reads.append(reads)
         return CoreReadSession(self.rest, self.socket, self.core, reads, clock=lambda: NOW)
@@ -274,7 +251,7 @@ class World(Base):
     async def go(self, **arguments):
         result = await self.search(arguments)
         self.check_calls()
-        self.check_reply(result)
+        self.check_reply(result, projected="fields" in arguments)
         return result
 
     async def refused(self, reason, arguments):
@@ -285,8 +262,6 @@ class World(Base):
         return error.exception
 
     def check_calls(self):
-        # HAMCP-537 (D-7): no retired sub-call is ever read.
-        self.assertEqual(self.retired, [])
         # Read-only Core commands only: the declared reads, nothing else.
         for call in self.calls:
             if call[0] == "rest":
@@ -302,11 +277,13 @@ class World(Base):
         for reads in self.reads:
             self.assertLessEqual(set(reads), set(c.READS))
 
-    def check_reply(self, result):
+    def check_reply(self, result, *, projected=False):
         self.assertIs(result["success"], True)
         self.assertIs(result["partial"], bool(result["partial_reasons"]))
-        self.assertEqual(result["count"], sum(len(result.get(bucket, ())) for bucket in BUCKETS))
-        self.assertLessEqual(set(result), ADMITTED | set(k.ENGINEERING_ADDED) | NATIVE_ONLY)
+        shown = sum(len(result.get(bucket, ())) for bucket in BUCKETS)
+        # HAMCP-558: a projection hides buckets, so fewer rows than counted.
+        (self.assertGreaterEqual if projected else self.assertEqual)(result["count"], shown)
+        self.assertLessEqual(set(result), ADMITTED | ha_mcp_920.ENGINEERING_ADDED | NATIVE_ONLY)
         for bucket in BUCKETS:
             for record in result.get(bucket, ()):
                 self.assertLessEqual(set(record), ADMITTED, (bucket, record))
@@ -322,7 +299,7 @@ class World(Base):
 class SchemaBindingTests(unittest.TestCase):
     """The engine's arguments are the public ``ha_search`` schema's."""
 
-    schema = u.PUBLIC_SCHEMAS["ha_search"]
+    schema = HA_SEARCH_SCHEMA
 
     def test_parameters_and_defaults_are_the_public_schema(self):
         properties = self.schema["properties"]
@@ -345,8 +322,8 @@ class SchemaBindingTests(unittest.TestCase):
         self.assertEqual((budget[0]["minimum"], budget[0]["maximum"]), configs.TIME_BUDGET_RANGE)
 
     def test_reply_constants_are_bound_to_row_25(self):
-        self.assertEqual(reply.COUNT_CAP, k.COUNT_CAP)
-        self.assertLessEqual(set(reply.ENGINEERING_COUNTS), set(k.ENGINEERING_ADDED))
+        self.assertEqual(reply.COUNT_CAP, ha_mcp_920.COUNT_CAP)
+        self.assertLessEqual(set(reply.ENGINEERING_COUNTS), ha_mcp_920.ENGINEERING_ADDED)
         self.assertLessEqual(set(entities.RECORD_KEYS) | set(entities.ENRICHMENT_FIELDS)
                              | set(entities.MEMBERSHIP_FIELDS), ADMITTED)
         self.assertNotIn(entities.COMPOSED_NAME_FIELD, entities.RECORD_KEYS)
@@ -354,362 +331,17 @@ class SchemaBindingTests(unittest.TestCase):
         self.assertFalse(NATIVE_ONLY & ADMITTED)
         # The 9.2.0 keep set names six keys Row 25 does not admit; the
         # engine withholds them (``engine.withheld_names``) and counts them.
-        self.assertEqual(reply.ALWAYS_KEPT - ADMITTED - set(k.ENGINEERING_ADDED),
+        self.assertEqual(reply.ALWAYS_KEPT - ADMITTED - ha_mcp_920.ENGINEERING_ADDED,
                          NATIVE_ONLY | NINE_TWO_WITHHELD)
-        self.assertEqual((set(subcalls._ROW_KINDS) | {"score"}) - ADMITTED, set())
 
-
-class PageSizeTests(unittest.TestCase):
-    """Design section 2.6, HAMCP-501 W6 S1: a full page of each sub-call
-    type's largest rows passes the gateway's size check and its bounded
-    reply, with margin."""
-
-    # A four-byte UTF-8 character: the widest a name character encodes.
-    WIDE = "\U0001F600"
-
-    @staticmethod
-    def gateway_limit():
-        policy = json.loads((PACKAGE / "upstream_tool_policy_9_2_0.json").read_text(encoding="utf-8"))
-        entries = [tool for tool in policy["tools"] if tool["upstream_name"] == "ha_search"]
-        assert len(entries) == 1
-        default = Settings.__dataclass_fields__["response_size_limit"].default
-        # ``upstream_read_gateway.py``: min(policy limit, settings limit).
-        return min(entries[0]["response_limit_bytes"], default)
-
-    @classmethod
-    def largest(cls, search_type):
-        """The largest Row 25 row of ``search_type`` at the name bounds.
-
-        Every name or id string is ``RECORD_STRING_MAX`` four-byte
-        characters; an entity id is 255 characters (four-byte for a helper,
-        whose entity id is not checked as strict); the score is a
-        21-character integer and every flag is false.
-        """
-
-        name = cls.WIDE * reply.RECORD_STRING_MAX
-        # HAMCP-537: the helper is the one sub-call type left.
-        rows = {
-            # HAMCP-447: a flow helper also carries its entry_id.
-            "helper": {"entity_id": cls.WIDE * 255, "helper_type": name, "name": name,
-                       "entry_id": name},
-        }
-        row = {**rows[search_type], "score": -(10 ** 19), "match_in_name": False,
-               "match_in_config": False, "match_in_references": False}
-        return row
-
-    @staticmethod
-    def encoded(value):
-        # The gateway's encoding (``upstream_read_gateway.py``).
-        return len(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-                              allow_nan=False, default=str).encode("utf-8"))
-
-    @staticmethod
-    def escaped(value):
-        # The compact encoding of the gateway's bounded reply
-        # (``models/responses.py``), ASCII-escaped.
-        return len(json.dumps(value, separators=(",", ":"), allow_nan=False, default=str))
-
-    @classmethod
-    def envelope(cls, search_type, rows, warnings=()):
-        """A projected 9.2.0 page with its widest fields: the longest echoed
-        query, the last offsets, every bucket and Row 25's counts."""
-
-        value = {"success": True, "query": cls.WIDE * reply.QUERY_ECHO_MAX, "entities": [],
-                 "entity_total_matches": 0, "automations": [], "scripts": [], "scenes": [],
-                 "helpers": [], "dashboards": [], "search_types": [search_type],
-                 "config_total_matches": 20_000, "partial": False, "errors": [],
-                 "warnings": list(warnings), "count": len(rows), "offset": 19_999,
-                 "limit": len(rows), "has_more": False, "next_offset": 20_000,
-                 "config_has_more": False, "config_next_offset": 20_000,
-                 "fields_withheld": 20_000, "fields_dropped_by_policy": 20_000,
-                 "upstream_warnings_replaced": 20_000}
-        value[subcalls.BUCKETS[search_type]] = list(rows)
-        return value
-
-    def test_each_row_bound_is_its_largest_row_rounded_up(self):
-        self.assertEqual(set(subcalls.ROW_BYTES), set(subcalls.SUBCALL_TYPES))
-        for search_type in subcalls.SUBCALL_TYPES:
-            with self.subTest(search_type=search_type):
-                row = self.largest(search_type)
-                # The row carries every key its type may carry, and is valid.
-                self.assertEqual(set(row), subcalls._ROW_KEYS[search_type])
-                self.assertTrue(subcalls._row_valid(search_type, row))
-                # Its escaped bytes with the comma between rows, rounded up
-                # to ten; never fewer than its UTF-8 bytes.
-                size = self.escaped(row) + 1
-                self.assertEqual(subcalls.ROW_BYTES[search_type], -(-size // 10) * 10)
-                self.assertGreaterEqual(self.escaped(row), self.encoded(row))
-
-    def test_the_ladder_steps_down_to_each_types_worst_case(self):
-        limit = self.gateway_limit()
-        self.assertEqual(limit, 60_000)
-        # The limit less the gateway's 8,000-byte margin, a 13,000-byte
-        # envelope and 2,000 bytes of warnings and errors.
-        self.assertEqual(subcalls.PAGE_BUDGET_BYTES, limit - 8_000 - 13_000 - 2_000)
-        for search_type in subcalls.SUBCALL_TYPES:
-            with self.subTest(search_type=search_type):
-                self.assertLessEqual(self.escaped(self.envelope(search_type, [])), 13_000)
-        # HAMCP-501 W6 S1 (an architect decision): one ladder for every type,
-        # each size dividing the one above it, the last a page of one.
-        ladder = subcalls.PAGE_SIZE_LADDER
-        self.assertEqual(ladder, (150, 30, 6, 1))
-        self.assertTrue(all(larger > smaller and larger % smaller == 0
-                            for larger, smaller in zip(ladder, ladder[1:])))
-        # The worst case, as documentation: the rows a page of a type's
-        # largest rows holds, and the ladder size a scan of them steps down
-        # to at most.
-        fits = {search_type: subcalls.PAGE_BUDGET_BYTES // size
-                for search_type, size in subcalls.ROW_BYTES.items()}
-        self.assertEqual({search_type: min(rows, ladder[0]) for search_type, rows in fits.items()}, {
-            "helper": 2})
-        self.assertEqual({search_type: max(size for size in ladder if size <= rows)
-                          for search_type, rows in fits.items()}, {
-            "helper": 1})
-        # The call bound: a whole scan in pages of 150, and ten spans each
-        # read again down to a page of one.
-        whole = -(-subcalls.MAX_SCAN_ROWS // ladder[0])
-        again = sum(larger // smaller for larger, smaller in zip(ladder, ladder[1:]))
-        self.assertEqual((whole, again, subcalls.MAX_PAGE_CALLS), (134, 16, 300))
-        self.assertLessEqual(whole + 10 * again, subcalls.MAX_PAGE_CALLS)
-
-    def test_a_full_page_of_each_types_largest_rows_fits_both_bounds(self):
-        limit = self.gateway_limit()
-        # The reserve: 2,000 bytes of warnings in place of the empty list.
-        warnings = ["w" * 1_996]
-        self.assertEqual(self.escaped(warnings), 2_000)
-        # Every ladder size the budget holds, a page of one included.
-        sizes = [(search_type, size) for search_type in subcalls.SUBCALL_TYPES
-                 for size in subcalls.PAGE_SIZE_LADDER
-                 if size * subcalls.ROW_BYTES[search_type] <= subcalls.PAGE_BUDGET_BYTES]
-        self.assertEqual(sizes, [("helper", 1)])
-        for search_type, size in sizes:
-            with self.subTest(search_type=search_type, size=size):
-                value = self.envelope(search_type, [self.largest(search_type)] * size, warnings)
-                # The gateway's check, and the reply with the margin holding
-                # the reply around the data.
-                self.assertLessEqual(self.encoded(value) + 8_000, limit)
-                self.assertLessEqual(self.escaped(value) + 8_000, limit)
-        # A 150-row page of the largest rows overflows for every type: a scan
-        # of them steps down the ladder.
-        for search_type in subcalls.SUBCALL_TYPES:
-            with self.subTest(search_type=search_type, rows=FIRST):
-                rows = [self.largest(search_type)] * FIRST
-                self.assertGreater(self.encoded(self.envelope(search_type, rows)) + 8_000, limit)
-        # Sizes taken from the gateway's UTF-8 check alone overflow the
-        # escaped reply.
-        for search_type, rows in (("helper", 11),):
-            with self.subTest(search_type=search_type, rows=rows):
-                value = self.envelope(search_type, [self.largest(search_type)] * rows)
-                self.assertLessEqual(self.encoded(value) + 8_000, limit)
-                self.assertGreater(self.escaped(value), limit)
-
-    def test_each_type_admits_only_its_own_row_keys(self):
-        admitted = set(subcalls._ROW_KINDS) | {"score"}
-        self.assertEqual(set().union(*subcalls._ROW_KEYS.values()), admitted)
-        self.assertEqual(set(subcalls._ROW_KEYS), set(subcalls.SUBCALL_TYPES))
-        for search_type, keys in subcalls._ROW_KEYS.items():
-            for key in sorted(admitted - keys):
-                with self.subTest(search_type=search_type, key=key):
-                    row = {**self.largest(search_type), key: subcalls._ROW_KINDS[key]()}
-                    self.assertFalse(subcalls._row_valid(search_type, row))
-
-    def test_page_arguments_are_fixed(self):
-        for search_type in subcalls.SUBCALL_TYPES:
-            for size in subcalls.PAGE_SIZE_LADDER:
-                self.assertEqual(subcalls.page_arguments(search_type, "q", False, 3, size), {
-                    "query": "q", "search_types": [search_type], "exact_match": False,
-                    "include_config": False, "offset": 3 * size, "limit": size})
-        # HAMCP-537 (D-7): the retired automation, script and scene
-        # sub-calls have no page arguments.
-        for bad in (("entity", "q", True, 0, FIRST), ("automations", "q", True, 0, FIRST),
-                    ("automation", "q", True, 0, FIRST), ("script", "q", True, 0, FIRST),
-                    ("scene", "q", True, 0, FIRST),
-                    ("helper", 1, True, 0, FIRST), ("helper", "q", 1, 0, FIRST),
-                    ("helper", "q", True, -1, FIRST), ("helper", "q", True, True, FIRST),
-                    ("helper", "q", True, 1.0, FIRST),
-                    # HAMCP-501 W6 S1: the size is a ladder size.
-                    ("helper", "q", True, 0, 0), ("helper", "q", True, 0, 10),
-                    ("helper", "q", True, 0, 2 * FIRST), ("helper", "q", True, 0, float(FIRST)),
-                    ("helper", "q", True, 0, True), ("helper", "q", True, 0, None)):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                subcalls.page_arguments(*bad)
-        with self.assertRaises(TypeError):
-            # The size has no default.
-            subcalls.page_arguments(*("helper", "q", True, 0))
-        # The scan deadline is the policy's ha_search timeout.
-        policy = json.loads((PACKAGE / "upstream_tool_policy_9_2_0.json").read_text(encoding="utf-8"))
-        entry = next(tool for tool in policy["tools"] if tool["upstream_name"] == "ha_search")
-        self.assertEqual(subcalls.SCAN_DEADLINE_SECONDS, float(entry["timeout_seconds"]))
-
-
-class LadderTests(unittest.IsolatedAsyncioTestCase):
-    """HAMCP-501 W6 S1 (an architect decision): a scan steps down the
-    page-size ladder only for a page too large for the reply bound."""
-
-    def setUp(self):
-        self.calls = []
-
-    # HAMCP-537: the helper is the one sub-call type left; a scan keeps its
-    # flow-helper rows (a storage helper row is the native read's).
-    @staticmethod
-    def row(index):
-        return {"entity_id": f"sensor.flow_{index:05}", "name": f"Flow {index}",
-                "helper_type": "template", "score": 90, "match_in_name": True,
-                "match_in_config": False, "match_in_references": False}
-
-    def reader(self, count, fits=None, failing=None):
-        """A 9.2.0 table of ``count`` rows: a page holding row ``i`` is too
-        large when its size exceeds ``fits[i]``, and a page in ``failing``
-        fails with its exception."""
-
-        rows = [self.row(index) for index in range(count)]
-        fits, failing = fits or {}, failing or {}
-
-        async def read(arguments):
-            offset, size = arguments["offset"], arguments["limit"]
-            self.calls.append((offset, size))
-            # The fixed arguments, the offset a multiple of the page's size.
-            self.assertEqual(arguments, subcalls.page_arguments("helper", "flow", True,
-                                                                offset // size, size))
-            window = rows[offset:offset + size]
-            if (offset, size) in failing:
-                raise failing[(offset, size)]
-            if any(size > fits.get(offset + index, size) for index in range(len(window))):
-                raise subcalls.PageTooLarge()
-            return page(window, has_more=offset + len(window) < count, total=count)
-
-        return rows, read
-
-    async def scan(self, read):
-        return await subcalls.scan("helper", read, query="flow", exact_match=True)
-
-    async def test_a_normal_install_is_one_call_per_150_rows(self):
-        rows, read = self.reader(2 * FIRST + 40)
-        outcome = await self.scan(read)
-        self.assertEqual((outcome.status, outcome.pages, outcome.total), (subcalls.COMPLETE, 3, len(rows)))
-        self.assertEqual(self.calls, [(0, FIRST), (FIRST, FIRST), (2 * FIRST, FIRST)])
-        self.assertEqual(outcome.rows, tuple(rows))
-
-    async def test_one_large_row_steps_down_for_its_span_only(self):
-        # Row 200 fits only a page of one: its 150-row span is read again in
-        # pages of 30, its 30-row span in pages of 6 and its 6-row span in
-        # pages of one, and the scan climbs back after each span. Every other
-        # span stays at 150.
-        rows, read = self.reader(600, fits={200: 1})
-        outcome = await self.scan(read)
-        self.assertEqual(self.calls, [
-            (0, 150), (150, 150), (150, 30), (180, 30), (180, 6), (186, 6), (192, 6), (198, 6),
-            (198, 1), (199, 1), (200, 1), (201, 1), (202, 1), (203, 1),
-            (204, 6), (210, 30), (240, 30), (270, 30), (300, 150), (450, 150)])
-        self.assertEqual((outcome.status, outcome.pages), (subcalls.COMPLETE, 4 + 16))
-        self.assertEqual(outcome.rows, tuple(rows))
-
-    async def test_a_row_that_ends_its_spans_climbs_back_at_once(self):
-        # Row 299 is the last row of its 150-, 30- and 6-row spans: after it
-        # the scan is back at 150 in one step.
-        rows, read = self.reader(600, fits={299: 1})
-        outcome = await self.scan(read)
-        self.assertEqual(self.calls, [
-            (0, 150), (150, 150), (150, 30), (180, 30), (210, 30), (240, 30), (270, 30),
-            (270, 6), (276, 6), (282, 6), (288, 6), (294, 6),
-            (294, 1), (295, 1), (296, 1), (297, 1), (298, 1), (299, 1), (300, 150), (450, 150)])
-        self.assertEqual((outcome.status, outcome.pages), (subcalls.COMPLETE, 20))
-        self.assertEqual(outcome.rows, tuple(rows))
-
-    async def test_mixed_sizes_hold_the_rows_of_a_single_size_scan(self):
-        # Large rows in several spans, at the first and last rows and at span
-        # ends: none skipped and none repeated, in the order of a scan that
-        # never steps down.
-        count = 457
-        rows, read = self.reader(count, fits={0: 30, 149: 6, 150: 1, 299: 1, 300: 6, 455: 1, 456: 30})
-        outcome = await self.scan(read)
-        stepped, self.calls = self.calls, []
-        _, plain = self.reader(count)
-        single = await self.scan(plain)
-        self.assertEqual((outcome.status, single.status), (subcalls.COMPLETE, subcalls.COMPLETE))
-        self.assertEqual(outcome.rows, single.rows)
-        self.assertEqual(outcome.rows, tuple(rows))
-        self.assertEqual((outcome.total, single.pages), (single.total, 4))
-        self.assertEqual(self.calls, [(0, 150), (150, 150), (300, 150), (450, 150)])
-        self.assertEqual({size for _, size in stepped}, set(subcalls.PAGE_SIZE_LADDER))
-        self.assertEqual(outcome.pages, len(stepped))
-
-    async def test_a_row_too_large_for_a_page_of_one_is_incomplete(self):
-        rows, read = self.reader(400, fits={170: 0})
-        outcome = await self.scan(read)
-        self.assertEqual(self.calls, [(0, 150), (150, 150), (150, 30), (150, 6), (156, 6), (162, 6),
-                                      (168, 6), (168, 1), (169, 1), (170, 1)])
-        # The rows before it are kept; the bucket is incomplete.
-        self.assertEqual((outcome.status, outcome.pages), (subcalls.INCOMPLETE, 10))
-        self.assertEqual(outcome.rows, tuple(rows[:170]))
-
-    async def test_another_failure_is_not_read_again(self):
-        # Only ``PageTooLarge`` steps down: a failure named for the size bound,
-        # an exception class of the same name and a timeout fail the scan with
-        # no retry, at the first size or after a step-down.
-        named = type("PageTooLarge", (Exception,), {})
-        for error in (RuntimeError("response_too_large"), ValueError("page_too_large"), named(),
-                      TimeoutError()):
-            for span, fits, expected in (
-                    ((150, 150), {}, [(0, 150), (150, 150)]),
-                    ((150, 30), {160: 6}, [(0, 150), (150, 150), (150, 30)])):
-                with self.subTest(error=type(error).__name__, span=span):
-                    self.calls = []
-                    rows, read = self.reader(400, fits=fits, failing={span: error})
-                    outcome = await self.scan(read)
-                    self.assertEqual(self.calls, expected)
-                    self.assertEqual((outcome.status, outcome.rows), (subcalls.INCOMPLETE, tuple(rows[:150])))
-
-    async def test_the_call_bound_ends_a_pathological_scan(self):
-        # Every row fits only a page of one: a 6-row span takes 7 calls, and
-        # the scan stops at the call bound, incomplete, with the rows read.
-        count = 1_000
-        rows, read = self.reader(count, fits={index: 1 for index in range(count)})
-        outcome = await self.scan(read)
-        self.assertEqual((outcome.status, outcome.pages, len(self.calls)),
-                         (subcalls.INCOMPLETE, subcalls.MAX_PAGE_CALLS, subcalls.MAX_PAGE_CALLS))
-        held = len(outcome.rows)
-        self.assertEqual(outcome.rows, tuple(rows[:held]))
-        self.assertEqual((held, sum(size == 1 for _, size in self.calls)), (247, 247))
-        self.calls = []
-        with patch.object(subcalls, "MAX_PAGE_CALLS", 7):
-            outcome = await self.scan(read)
-        self.assertEqual(self.calls, [(0, 150), (0, 30), (0, 6), (0, 1), (1, 1), (2, 1), (3, 1)])
-        self.assertEqual((outcome.status, outcome.rows), (subcalls.INCOMPLETE, tuple(rows[:4])))
-        # The row bound still holds a scan that steps down.
-        self.calls = []
-        with patch.object(subcalls, "MAX_SCAN_ROWS", 5):
-            outcome = await self.scan(read)
-        self.assertEqual((outcome.status, len(outcome.rows), len(self.calls)), (subcalls.INCOMPLETE, 5, 8))
-
-    async def test_a_repeated_row_ends_the_scan_incomplete(self):
-        # An entity id seen twice in one scan, in one page or across pages:
-        # the upstream order moved under the scan. The rows already held are
-        # kept; the repeated page adds none.
-        rows = [self.row(index) for index in range(FIRST)]
-        for label, pages, held in (
-                ("one page", [page([rows[0], rows[1], rows[0]], total=3)], ()),
-                ("across pages", [page(rows, has_more=True, total=FIRST + 1),
-                                  page([rows[0]], total=FIRST + 1)], tuple(rows))):
-            with self.subTest(label=label):
-                reader = AsyncMock(side_effect=pages)
-                outcome = await self.scan(reader)
-                self.assertEqual((outcome.status, outcome.rows, outcome.pages),
-                                 (subcalls.INCOMPLETE, held, len(pages)))
-
-    async def test_the_deadline_spans_the_step_downs(self):
-        rows, read = self.reader(400, fits={160: 1})
-        clock = iter([0.0, 0.0, 0.0, 0.0, 61.0])
-        outcome = await subcalls.scan("helper", read, query="flow", exact_match=True,
-                                      monotonic=lambda: next(clock))
-        # A spent deadline sends no page, also after a step-down.
-        self.assertEqual(self.calls, [(0, 150), (150, 150), (150, 30)])
-        self.assertEqual((outcome.status, outcome.rows), (subcalls.INCOMPLETE, tuple(rows[:150])))
+    def test_the_scan_deadline_is_the_reviewed_timeout(self):
+        # The timeout the reviewed ha-mcp 9.2.0 policy gave ``ha_search``.
+        self.assertEqual(subcalls.SCAN_DEADLINE_SECONDS, 60.0)
 
 
 class ReachabilityTests(unittest.TestCase):
     """The W3 modules reach Core only through the injected W2 session and
-    the delegated route only through the injected page readers."""
+    the configuration files only through the injected readers."""
 
     ALLOWED_IMPORTS = {
         # HAMCP-643: the engine runs the injected options reader and keeps one
@@ -725,10 +357,9 @@ class ReachabilityTests(unittest.TestCase):
                     ".:flow_helpers", ".core_reads",
                     ".entities", ".reply", "__future__", "asyncio", "dataclasses", "math", "re", "time",
                     "types", "typing"},
-        # HAMCP-537: the entity-id probe left with the automation, script and
-        # scene sub-calls, so subcalls no longer imports ..entity_ids.
-        "subcalls": {".:core_contracts", ".:scoring", "__future__", "asyncio",
-                     "dataclasses", "time", "types", "typing"},
+        # HAMCP-652: the page readers are gone; subcalls keeps the scan deadline
+        # and the numeric-query rule.
+        "subcalls": {".:scoring", "__future__"},
         "reply": {"..errors", "..sanitization", "__future__", "dataclasses", "json", "typing"},
         "dashboards": {".:core_contracts", ".:scoring", ".:subcalls", ".core_reads", ".reply",
                        "__future__", "time", "typing"},
@@ -919,9 +550,7 @@ class GoldenTests(World):
         self.assertEqual(self.batches("search/related"),
                          [[{"type": "search/related", "item_type": "entity", "item_id": "light.kitchen"}]])
         self.assertEqual([call[2] for call in self.calls if call[0] == "rest"], ["/states"])
-        # HAMCP-643: no sub-call is left; the flow helpers come from the
-        # config entries read above.
-        self.assertEqual(self.pages, [])
+        # HAMCP-643: the flow helpers come from the config entries read above.
         self.assertEqual(self.config_reads, 1)
 
     async def test_search_entities_oracle_match_sets(self):
@@ -1365,18 +994,13 @@ class RefusalTests(World):
         self.assertEqual(result["search_types"], ["automation", "automation"])
         self.assertEqual(result["applied"]["search_types"], ["automation"])
         self.assertEqual(result["warnings"], [reply.WARNING_ENTITY_SKIPPED])
-        # HAMCP-537: automation bodies come from the configuration files; no
-        # sub-call page is read for an automation-only search.
-        self.assertEqual(self.pages, [])
         # A JSON list is never split on its commas.
         result = await self.go(query="light.kitchen", result_fields='["entity_id", "labels"]')
         self.assertEqual(result["entities"], [{"entity_id": "light.kitchen", "labels": ["Food"]}])
         result = await self.go(query="light.kitchen", fields='["entities"]')
         self.assertEqual(set(result) - reply.ALWAYS_KEPT, {"entities"})
-        before = len(self.pages)
         await self.go(query="routine", config_time_budget=0.001, search_types=["script"])
         await self.go(query="routine", config_time_budget=300, search_types=["script"])
-        self.assertEqual(self.pages[before:], [])
 
 
 class ConfigTests(World):
@@ -1394,7 +1018,6 @@ class ConfigTests(World):
         self.assertEqual(result["entity_total_matches"], 0)
         self.assertNotIn("search_type", result)
         self.assertNotIn("entity_has_more", result)
-        self.assertEqual(self.pages, [])
 
     async def test_include_config_withholds_bodies(self):
         result = await self.go(query="guest", search_types=["helper"], include_config=True)
@@ -1443,7 +1066,6 @@ class ConfigTests(World):
                                 "score": flow["score"], "match_in_name": True, "match_in_config": False,
                                 "match_in_references": False})
         self.assertEqual(reasons_of(result), {("not_searched", "helper", "body_not_read"): 1})
-        self.assertEqual((self.pages, self.retired), ([], []))
         self.assertNotIn("synthetic-options-needle", json.dumps(result))
 
     def stored_options(self, **by_entry):
@@ -1466,7 +1088,6 @@ class ConfigTests(World):
         self.assertEqual(reasons_of(result), {})
         self.assertNotIn("synthetic-options-needle", json.dumps(result["helpers"]))
         self.assertEqual(calls, [1])
-        self.assertEqual(self.pages, [])
         quiet = await self.go(query="withheld", search_types=["helper"])
         self.assertEqual(quiet["helpers"], [])
 
@@ -1577,7 +1198,6 @@ class ConfigTests(World):
         self.assertEqual(self.batches("lovelace/config"), [[
             {"type": "lovelace/config"}, {"type": "lovelace/config", "url_path": "synthetic-board"},
             {"type": "lovelace/config", "url_path": "other-board"}]])
-        self.assertEqual(self.pages, [])
         self.assertNotIn("Garden", json.dumps(result))
         plain = await self.go(query="kitchen", search_types=["automation"])
         self.assertNotIn("dashboards", plain)
@@ -1630,7 +1250,7 @@ class NativeBodyTests(World):
             "entity_id": "automation.morning", "friendly_name": "Morning routine", "score": 100,
             "match_in_name": True, "match_in_config": True, "match_in_references": False}])
         self.assertEqual(reasons_of(result), {})
-        self.assertEqual((self.pages, self.retired, self.config_reads), ([], [], 1))
+        self.assertEqual(self.config_reads, 1)
         self.assertIs(self.report["config_bodies"], True)
         self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 2})
         self.assertEqual([call[2] for call in self.calls if call[0] == "rest"], ["/states"])
@@ -1941,12 +1561,11 @@ class NativeBodyTests(World):
         self.assertEqual(reasons_of(result), {("filtered", "config", "config_bodies_withheld"): 1})
         self.assertEqual(result["fields_withheld"], 1)
         self.assertNotIn("config", result["automations"][0])
-        self.assertEqual(self.pages, [])
 
     async def test_an_entity_scan_is_whole(self):
         # Every loaded automation is a row; one with no file item is
         # name-only and counted.
-        extra = FIRST + 5
+        extra = 155
         self.values["states"].extend(st(f"automation.extra_{index:03}", "on", f"Extra routine {index}")
                                      for index in range(extra))
         result = await self.go(query="routine", search_types=["automation"], limit=1)
@@ -1954,7 +1573,7 @@ class NativeBodyTests(World):
         self.assertEqual([record["entity_id"] for record in result["automations"]], ["automation.morning"])
         self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): extra,
                                               ("paged", "config", "more_matches"): extra})
-        self.assertEqual((self.pages, self.config_reads), ([], 1))
+        self.assertEqual(self.config_reads, 1)
 
     async def test_config_time_budget_is_validated_not_forwarded(self):
         # Changed (disclosed): no read takes a time budget, so a valid budget
@@ -1967,7 +1586,6 @@ class NativeBodyTests(World):
                 self.assertEqual({b: result[b] for b in ("automations", "scripts")},
                                  {b: plain[b] for b in ("automations", "scripts")})
                 self.assertEqual(reasons_of(result), {})
-        self.assertEqual(self.pages, [])
         codes = set().union(*reply.REASON_CODES.values())
         self.assertFalse({"time_budget", "not_readable"} & codes)
 
@@ -2022,11 +1640,24 @@ class ReplyTests(World):
     async def test_fields_projection(self):
         result = await self.go(query="light.kitchen", fields=["entities"])
         self.assertEqual(set(result) - reply.ALWAYS_KEPT, {"entities"})
-        self.assertEqual(result["count"], 1)
+        # HAMCP-558: the count covers every record on the page, shown or not.
+        self.assertEqual(result["count"], 4)
         self.assertEqual(result["config_total_matches"], 3)
         csv = await self.go(query="light.kitchen", fields="entities,scripts")
         self.assertEqual(set(csv) - reply.ALWAYS_KEPT, {"entities", "scripts"})
-        self.assertEqual(csv["count"], 2)
+        self.assertEqual(csv["count"], 4)
+
+    async def test_the_count_does_not_depend_on_fields(self):
+        """HAMCP-558: a projection hides buckets; it never changes the count."""
+
+        whole = await self.go(query="light.kitchen")
+        rows = sum(len(value) for key, value in whole.items() if key in (reply.ENTITY_BUCKET, *reply.CONFIG_BUCKETS))
+        self.assertEqual(whole["count"], rows)
+        for fields in (["entities"], ["scripts"], "entities,scripts", ["scenes"], []):
+            with self.subTest(fields=fields):
+                projected = await self.go(query="light.kitchen", fields=fields)
+                for key in ("count", "has_more", "next_offset"):
+                    self.assertEqual(projected[key], whole[key])
 
     async def test_the_response_budget_pages(self):
         self.values["states"].extend(st(f"sensor.s{i:03}", "1", f"Sensor number {i}") for i in range(200))

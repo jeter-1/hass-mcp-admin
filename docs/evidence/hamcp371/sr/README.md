@@ -146,6 +146,11 @@ own `.dockerignore`.
 
 ## 5. P1: offline startup catalog admission (ruling 2026-11-15 20:17 CST)
 
+Since HAMCP-652 the read gateway that `p1_catalog_admission.py`, `p4_parity.py`
+and `p4b_withheld_names.py` run is no longer in the source. The scripts and
+their committed output stay as the record of that review; to run them, check
+out a commit from before that removal.
+
 `p1_catalog_admission.py` replays each saved D1-flag `tools/list` from S6
 profile B, verbatim and in wire order, through the test suite's loopback peer.
 It checks each file's sha256, its `serverInfo` and its single page first.
@@ -528,6 +533,10 @@ Tests: `tests/test_hamcp371_p3_core_authority.py` (3, OK). These cover the
 PASS case, a seed without its witness (FAIL: invalid cache,
 surface-denied), and the fetcher.
 
+Since 2.21.0 `p3_core_authority.py` can no longer run (HAMCP-899 deleted the harness it imports, `scripts/hamcp371_live_replay_local.py`, and `tests/test_hamcp371_p3_core_authority.py`); `tests/test_hamcp371_core_registry_seed.py` took over the PASS case and the seed without its witness.
+
+Nine scripts under `docs/evidence/hamcp371` import code that HAMCP-899 deleted. They stay as records and need a checkout from before 2.21.0: `s7/generate_output_key_contract.py`, `s8/build_registry_capture.py`, `s8/compare_probes.py`, `s8/profiles-2/check_profiles2.py`, `s8/registry/build_candidate_inputs.py`, `sr/d6_search_pair.py`, `sr/p1_catalog_admission.py`, `sr/p3_core_authority.py` and `sr/p4_parity.py`.
+
 ## 11. SR-b launch 2: PASS
 
 Ruling: architect ruling 2026-11-16 06:05 CST, step 5 (authorized once).
@@ -602,7 +611,7 @@ line-ending normalization that applies to them.
 `run-b-2` files only; nothing was launched. Each read file, recorded
 upstream response and `peer.json` is checked against `run-b-2/SHA256SUMS`
 and the receipt before use. Tests: `tests/test_hamcp371_p4_parity.py`,
-8 OK. Result: **all_explained**.
+8 OK (removed with the read gateway, HAMCP-652). Result: **all_explained**.
 
 - Health record (9.2.0): the three exposed-count fields are all 28, as the
   P1 re-run required. The record carries no names (`exposed_tools` is `[]`,

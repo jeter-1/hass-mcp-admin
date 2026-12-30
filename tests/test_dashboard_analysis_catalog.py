@@ -1,6 +1,5 @@
 """Public integration and provider composition; synthetic authority and peers."""
 
-from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -166,8 +165,12 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_calendar_events",  # + HAMCP-645
                           "get_scene_config",  # + HAMCP-645
                           "ha_config_get_yaml",  # + HAMCP-642
-                          "ha_get_skill_guide"})  # + HAMCP-640 (D28)
-        # HAMCP-686 is undone first: it is the newest change to list_blueprints.
+                          "ha_get_skill_guide",  # + HAMCP-640 (D28)
+                          "ha_get_app"})  # + HAMCP-860 (native)
+        # HAMCP-860 is undone first: it is the only change to create_addon_restart_plan.
+        from hamcp809_descriptor_changes import without_hamcp809_descriptor_changes  # + HAMCP-860
+        current = without_hamcp809_descriptor_changes(self, current)
+        # HAMCP-686 is undone next: it is the newest change to list_blueprints.
         from hamcp686_descriptor_changes import without_hamcp686_descriptor_changes  # + HAMCP-686
         current = without_hamcp686_descriptor_changes(self, current)
         # HAMCP-680 is undone next: it is the newest change to get_automation_config.
@@ -251,54 +254,6 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(baseline["descriptors"]) - set(current), retired)
         kept = {name: value for name, value in baseline["descriptors"].items() if name not in retired}
         self.assertEqual({name: current[name] for name in kept}, kept)
-
-    async def test_old_delegated_descriptors_are_identical(self):
-        from mcp.server.fastmcp import FastMCP
-        from test_beta58_ha_mcp_8_4_3_continuity import _GatewayTransport, _settings
-        from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
-        from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry
-        registry = load_reviewed_upstream_release_registry()
-        release = registry.by_version[CURRENT]
-        capture = json.loads((ROOT / release.capture_resource).read_text())
-        evidence = json.loads((ROOT / release.artifact_evidence_resource).read_text())
-        by_name = {x["name"]: x for x in capture["tools"]}
-        ordered = [by_name[n] for n in evidence["runtime_catalog"]["runtime_tool_order"]]
-        gateway, server = UpstreamReadGateway(), FastMCP("synthetic-descriptor-preservation")
-        with patch("ha_mcp_engineering.providers.upstream_read_gateway.replace_dynamic_upstream_capabilities"):
-            gateway.configure(replace(_settings(""), ha_mcp_release_registry_enabled=False), transport=_GatewayTransport(ordered, version=CURRENT),
-                              release_registry=registry, signed_release_registry=None)
-            await gateway.initialize(server)
-        descriptors = {x.name: x.model_dump(by_alias=True, exclude_none=True) for x in await server.list_tools()}
-        baseline = json.loads((ROOT / "tests/fixtures/dashboard_analysis/delegated-c82-descriptors.json").read_text())
-        # The c82 fixture predates HAMCP-129; every one of its descriptors is
-        # unchanged and the only additions are the three platform reads.
-        # HAMCP-290: except the retired delegated ha_get_hacs_info, which is
-        # never exposed (Josh decision 2026-11-08).
-        from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
-        # HAMCP-501 W6 (G1, as relayed by the architect): the delegated
-        # ha_search is admitted internal-only behind native ha_search, so it
-        # is never listed either; its route stays in gateway._internal.
-        from ha_mcp_engineering.ha_core_readmission.routes import INTERNAL_ONLY_DELEGATED_READS
-        withheld = RETIRED_DELEGATED_READS | INTERNAL_ONLY_DELEGATED_READS
-        # HAMCP-652: the retired set also names reads the c82 baseline never held.
-        withheld_in_baseline = withheld & set(baseline["descriptors"])
-        self.assertTrue(INTERNAL_ONLY_DELEGATED_READS <= set(baseline["descriptors"]))
-        self.assertFalse(withheld & set(descriptors))
-        self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
-        # HAMCP-730: of the three platform reads added after c82, the
-        # integration read is retired in 2.17 (HAMCP-685/669).
-        withheld_added = withheld & {"ha_get_app", "ha_get_integration", "ha_get_system_health"}
-        self.assertEqual(withheld_added, {"ha_get_integration"})
-        self.assertEqual(len(descriptors), 28 - len(withheld_in_baseline) - len(withheld_added))
-        self.assertEqual(len(descriptors), 3)  # HAMCP-730: 14 more retired in 2.17 (the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration)
-        kept = {name: value for name, value in baseline["descriptors"].items() if name not in withheld}
-        # Every kept descriptor is still the c82 baseline (the HAMCP-437 skill
-        # guide description change no longer applies: its delegated read is
-        # retired, HAMCP-652).
-        self.assertNotIn("ha_get_skill_guide", kept)
-        self.assertEqual({name: descriptors[name] for name in kept}, kept)
-        self.assertEqual(set(descriptors) - set(baseline["descriptors"]),
-                         {"ha_get_app", "ha_get_system_health"})
 
     async def test_schema_arguments_and_read_only_no_fallback_policy(self):
         from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements

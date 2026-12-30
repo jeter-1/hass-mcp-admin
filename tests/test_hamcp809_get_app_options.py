@@ -1,10 +1,10 @@
-"""HAMCP-809 (A2, A1 O2): ``include_options`` on the native ``ha_get_app``.
+"""HAMCP-809 (A2, A1 O2): the dormant add-on options read.
 
-The opt-in options read of one installed add-on (design section 7, O2):
+HAMCP-860 A1 serves ``ha_get_app`` without ``include_options`` (the refusal is
+pinned in test_hamcp860_native_app_inventory), so the options code has no
+caller. It stays for the release that serves options, and these tests drive it
+directly:
 
-- T19: ``include_options`` is a strict bool, needs ``slug`` and is refused
-  with a continuation offset, so a bulk options read is impossible; omitting
-  it returns no options; the response stays within ``response_size_limit``;
 - O9 and e9: Engineering's own add-on (``self`` in any case, its own slug, or
   an add-on that cannot be told apart from it) and every add-on whose logs
   Engineering withholds are refused before any options read; an unconfirmed
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -43,14 +44,6 @@ from tests.test_hamcp809_addon_options_gateway import (  # noqa: E402
     options_record,
 )
 from tests.test_hamcp809_get_app_native import ok  # noqa: E402
-
-
-def setUpModule():
-    # D124b: the native route's policy is out of 2.19; publish it again for
-    # these pins of the dormant code (HAMCP-860).
-    from tests.support.dormant_native_get_app import enable_dormant_native_get_app_for_module
-
-    enable_dormant_native_get_app_for_module()
 
 
 class InventorySupervisor(OptionsSupervisor):
@@ -78,76 +71,53 @@ class SwappedInfoSupervisor(InventorySupervisor):
         return await super().__call__(request)
 
 
-def call(arguments, supervisor):
+def dormant_read(supervisor, slug=SLUG, *, listed_as=None):
+    """Drive the options code, which no tool calls (HAMCP-860 A1).
+
+    Lists the add-ons, then runs ``_read_options`` and the ``options`` branch
+    of ``_page_data`` for one of them, as the released caller would. Only the
+    requests of the options read stay in ``supervisor.requests``. ``listed_as``
+    renames the listed record, for a slug Supervisor never lists.
+    """
+
+    async def scenario():
+        client = sa.SupervisorAddonClient(transport=supervisor)
+        listing = await client.list_addons()
+        supervisor.requests.clear()
+        (record,) = [item for item in listing.addons if item.slug == slug]
+        if listed_as is not None:
+            record = replace(record, slug=listed_as)
+        options = await addons._read_options(client, record)
+        if type(options) is str:
+            return {"success": False, "error_code": options}
+        values = {"slug": slug, "include_stats": False, "offset": 0, "limit": 1}
+        built = addons._page_data(
+            [record], listing, values, 1, {}, sa.StatsCollection({}, (), ()),
+            lambda _on_page: [], options,
+        )
+        if built is None:
+            return {"success": False, "error_code": addons.INVALID_RESPONSE}
+        data, redaction = built
+        return {"success": True, "data": data, "redaction": redaction}
+
     telemetry, token = begin_request()
     try:
-        factory = lambda: sa.SupervisorAddonClient(transport=supervisor)  # noqa: E731
-        with mock.patch.object(addons, "_client_factory", factory):
-            reply = asyncio.run(addons.ha_get_app(arguments))
+        result = asyncio.run(scenario())
     finally:
         end_request(token)
-    return reply, json.loads(reply), telemetry
+    return json.dumps(result), result, telemetry
 
 
-def read(supervisor=None, **arguments):
-    supervisor = supervisor or InventorySupervisor()
-    return call({"slug": SLUG, "include_options": True, **arguments}, supervisor)
-
-
-class IncludeOptionsArgumentTests(unittest.TestCase):
-    def assertRefused(self, arguments):
-        supervisor = InventorySupervisor()
-        reply, data, telemetry = call(arguments, supervisor)
-        self.assertFalse(data["success"])
-        self.assertEqual(data["error_code"], "invalid_request")
-        self.assertEqual(telemetry.error_code, "invalid_request")
-        self.assertEqual(supervisor.requests, [], "a refusal sends nothing")
-        self.assertNotIn(SECRET, reply)
-
-    def test_include_options_needs_one_slug_and_no_continuation(self):
-        for arguments in (
-            {"include_options": True},
-            {"include_options": True, "slug": None},
-            {"include_options": True, "limit": 1},
-            {"include_options": True, "slug": SLUG, "offset": 1},
-            {"include_options": True, "slug": SLUG, "offset": addons.MAX_OFFSET},
-        ):
-            with self.subTest(arguments=arguments):
-                self.assertRefused(arguments)
-
-    def test_include_options_is_a_strict_bool(self):
-        for value in ("true", 1, 0, None, [], {}):
-            with self.subTest(value=value):
-                self.assertRefused({"slug": SLUG, "include_options": value})
-
-    def test_omitting_or_declining_options_reads_no_options(self):
-        for arguments in ({"slug": SLUG}, {"slug": SLUG, "include_options": False},
-                          {"include_options": False}):
-            with self.subTest(arguments=arguments):
-                supervisor = InventorySupervisor()
-                reply, data, _ = call(arguments, supervisor)
-                self.assertTrue(data["success"], data)
-                self.assertEqual(supervisor.routes, ["list"])
-                self.assertNotIn("options", data["data"]["apps"][0])
-                self.assertIn("options", data["data"]["fields_withheld"])
-                self.assertNotIn(SECRET, reply)
-
-    def test_the_schema_offers_include_options_and_the_audit_names_it(self):
-        prop = addons.PUBLIC_SCHEMA["properties"]["include_options"]
-        self.assertEqual(prop["type"], "boolean")
-        self.assertFalse(prop["default"])
-        self.assertIn("include_options", addons.DESCRIPTION)
-        self.assertTrue(
-            addons.audit_parameters({"slug": SLUG, "include_options": True})["include_options"]
-        )
+def read(supervisor=None, slug=SLUG, **kwargs):
+    return dormant_read(supervisor or InventorySupervisor(), slug, **kwargs)
 
 
 class OptionsReadTests(unittest.TestCase):
     def test_one_slug_read_shows_classified_options_only(self):
         supervisor = InventorySupervisor()
-        reply, data, telemetry = read(supervisor)
+        reply, data, _ = read(supervisor)
         self.assertTrue(data["success"], data)
-        self.assertEqual(supervisor.routes, ["list", "self_info", "info"])
+        self.assertEqual(supervisor.routes, ["self_info", "info"])
         options = data["data"]["apps"][0]["options"]
         self.assertEqual(
             options["options_shown"],
@@ -162,9 +132,7 @@ class OptionsReadTests(unittest.TestCase):
         self.assertEqual(options["classifier_version"], "addon-options-classifier-v1")
         self.assertFalse(options["truncated"])
         self.assertEqual(data["data"]["completeness"], "complete")
-        self.assertEqual(data["metadata"]["completeness"], "complete")
         self.assertNotIn(SECRET, reply)
-        self.assertEqual(telemetry.result_status, "success")
         self.assertFalse(any(request.method == "POST" for request in supervisor.requests))
 
     def test_a_schemaless_app_withholds_every_value(self):
@@ -211,15 +179,13 @@ class OptionsReadTests(unittest.TestCase):
         record["schema"] = schema + [{"name": "password", "type": "string", "format": "password"}]
         record["options"] = {**values, "password": SECRET}
         supervisor = InventorySupervisor({SLUG: record})
-        reply, data, telemetry = read(supervisor)
+        reply, data, _ = read(supervisor)
         self.assertTrue(data["success"], data)
         options = data["data"]["apps"][0]["options"]
         self.assertTrue(options["truncated"])
         self.assertGreater(options["options_shown_omitted"], 0)
         # A1-06: truncated options never claim a complete read.
         self.assertEqual(data["data"]["completeness"], "partial")
-        self.assertEqual(data["metadata"]["completeness"], "partial")
-        self.assertEqual(telemetry.result_status, "partial")
         self.assertLessEqual(len(reply.encode()), addons._response_limit())
         self.assertNotIn(SECRET, reply)
 
@@ -233,16 +199,10 @@ class OptionsReadTests(unittest.TestCase):
         self.assertEqual(data["error_code"], "options_bounds_exceeded")
         self.assertNotIn(SECRET, reply)
 
-    def test_an_unknown_slug_reads_no_options(self):
-        supervisor = InventorySupervisor()
-        _, data, _ = read(supervisor, slug="local_synthetic_absent")
-        self.assertEqual(data["error_code"], "addon_not_found")
-        self.assertEqual(supervisor.routes, ["list"])
-
 
 class OptionsTargetRefusalTests(unittest.TestCase):
-    def assertTargetRefused(self, supervisor, slug, *, routes):
-        reply, data, _ = read(supervisor, slug=slug)
+    def assertTargetRefused(self, supervisor, slug, *, routes, listed_as=None):
+        reply, data, _ = read(supervisor, slug, listed_as=listed_as)
         self.assertFalse(data["success"])
         self.assertEqual(data["error_code"], "target_refused")
         self.assertEqual(supervisor.routes, routes)
@@ -251,7 +211,9 @@ class OptionsTargetRefusalTests(unittest.TestCase):
     def test_self_in_any_case_is_refused_before_any_request(self):
         for slug in ("self", "SELF", "Self"):
             with self.subTest(slug=slug):
-                self.assertTargetRefused(InventorySupervisor(), slug, routes=[])
+                self.assertTargetRefused(
+                    InventorySupervisor(), SLUG, routes=[], listed_as=slug
+                )
 
     def test_withheld_log_slugs_are_refused_before_any_request(self):
         # e9: the ha-mcp app (any repository prefix or variant suffix).
@@ -264,14 +226,14 @@ class OptionsTargetRefusalTests(unittest.TestCase):
         supervisor = InventorySupervisor(
             {SLUG: options_record(), SELF.slug: options_record(SELF.slug)}
         )
-        self.assertTargetRefused(supervisor, SELF.slug, routes=["list", "self_info"])
+        self.assertTargetRefused(supervisor, SELF.slug, routes=["self_info"])
 
     def test_an_add_on_indistinguishable_from_engineering_is_refused(self):
         lookalike = options_record("local_synthetic_lookalike", version=SELF.version)
         lookalike.update(name=SELF.name, repository=SELF.repository)
         supervisor = InventorySupervisor({"local_synthetic_lookalike": lookalike})
         self.assertTargetRefused(
-            supervisor, "local_synthetic_lookalike", routes=["list", "self_info"]
+            supervisor, "local_synthetic_lookalike", routes=["self_info"]
         )
 
     def test_an_unconfirmed_self_identity_reads_no_options(self):
@@ -279,7 +241,7 @@ class OptionsTargetRefusalTests(unittest.TestCase):
         supervisor.self_record = None
         reply, data, _ = read(supervisor)
         self.assertEqual(data["error_code"], "self_identity_unavailable")
-        self.assertEqual(supervisor.routes, ["list", "self_info"])
+        self.assertEqual(supervisor.routes, ["self_info"])
         self.assertNotIn(SECRET, reply)
 
     def test_a_role_without_full_options_access_is_capability_unavailable(self):
@@ -287,14 +249,14 @@ class OptionsTargetRefusalTests(unittest.TestCase):
         supervisor = InventorySupervisor(role="homeassistant")
         reply, data, _ = read(supervisor)
         self.assertEqual(data["error_code"], "capability_unavailable")
-        self.assertEqual(supervisor.routes, ["list", "self_info"])
+        self.assertEqual(supervisor.routes, ["self_info"])
         self.assertNotIn("options_shown", reply)
 
     def test_an_info_answer_for_another_slug_is_refused(self):
         supervisor = SwappedInfoSupervisor()
         reply, data, _ = read(supervisor)
         self.assertEqual(data["error_code"], "invalid_response")
-        self.assertEqual(supervisor.routes, ["list", "self_info", "info"])
+        self.assertEqual(supervisor.routes, ["self_info", "info"])
         self.assertNotIn(SECRET, reply)
 
 

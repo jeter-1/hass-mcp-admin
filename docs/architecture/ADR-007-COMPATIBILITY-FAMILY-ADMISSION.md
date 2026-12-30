@@ -6,7 +6,8 @@ by [ADR-025](ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md)** for Engineering
 (D3). The text below is the historical record. This is not
 [ADR-007-GOVERNED-OPERATIONAL-ADMINISTRATION](ADR-007-GOVERNED-OPERATIONAL-ADMINISTRATION.md),
 which is unchanged. ha-mcp stays on its exact registry in 2.15 and is removed in
-2.16 (D11).
+2.16 (D11). Note of 2026-12-27: ha-mcp and its registry are removed in 2.21.0
+(HAMCP-652), not in 2.16.
 
 ## Context
 

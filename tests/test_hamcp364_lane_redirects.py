@@ -49,7 +49,7 @@ from ha_mcp_engineering.configuration import Settings  # noqa: E402
 
 SCRIPTS = ROOT / "scripts"
 LOOPBACK = "127.0.0.1"
-MAIN_PORT, LOCAL_PORT, UPSTREAM_PORT = 8123, 18123, 18086
+MAIN_PORT, LOCAL_PORT = 8123, 18123
 MAIN_CORE, LOCAL_CORE = f"http://{LOOPBACK}:{MAIN_PORT}", f"http://{LOOPBACK}:{LOCAL_PORT}"
 MAIN_SOCKET, LOCAL_SOCKET = f"ws://{LOOPBACK}:{MAIN_PORT}/api/websocket", f"ws://{LOOPBACK}:{LOCAL_PORT}/api/websocket"
 # The Thread/Matter lanes: A1's Core on its own loopback port; A2's Core and stub on the
@@ -88,10 +88,10 @@ def configured_local():
 
 
 def configured_device():
-    """Settings for the device-configuration clients, whose pin reads all three URLs of the lane's Core."""
+    """Settings for the device-configuration clients, whose pin reads the URLs of the lane's Core."""
     return Settings(ha_url=f"http://{LOOPBACK}:{DEVICE_PORT}", ha_token=TOKEN, access_secret="synthetic-secret",
                     port=8100, audit_path="unused", rate_limit_per_minute=120, rate_limit_burst=25,
-                    destructive_services=frozenset(), upstream_dashboard_mcp_url=device.UPSTREAM_URL)
+                    destructive_services=frozenset())
 
 
 class Stub:
@@ -881,10 +881,7 @@ class HarnessRest(Wired):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.enterContext(patch.object(harness, "HA_URL", MAIN_CORE))
-        self.enterContext(patch.object(harness, "UPSTREAM_PORT", UPSTREAM_PORT))
-        self.enterContext(patch.object(harness, "UPSTREAM_IMAGE", "registry.invalid/ha-mcp@sha256:" + "0" * 64))
         self.enterContext(patch.object(harness, "_docker_command", AsyncMock()))
-        self.enterContext(patch.dict(os.environ, {"HA_CONTRACT_NETWORK": ""}))
         self.scratch = self.enterContext(tempfile.TemporaryDirectory())
 
     async def json_request(self, session_factory, method, **more):
@@ -931,24 +928,6 @@ class HarnessRest(Wired):
                     await harness.bootstrap_disposable_admin()
                 self.assert_refused(raised, MAIN_PORT)
                 self.assertEqual(self.stub.requests, [("GET", "/api/onboarding")])
-
-    async def test_upstream_liveness_redirect_is_refused_at_once(self):
-        for session_factory in (subject.lane_session, plain_session):
-            with self.subTest(session=session_factory.__name__):
-                self.redirect(302, f"http://{ELSEWHERE}:{UPSTREAM_PORT}/healthz")
-                with patch.object(harness, "lane_session", session_factory), self.no_waiting(), \
-                        self.assertRaises(Exception) as raised:
-                    await harness._start_exact_upstream(TOKEN, environment_directory=self.scratch)
-                self.assert_refused(raised, UPSTREAM_PORT)
-                self.assertEqual(self.stub.requests, [("GET", "/healthz")])
-        self.assertEqual(os.listdir(self.scratch), [])
-
-    async def test_upstream_liveness_still_ends_on_the_expected_answer(self):
-        self.stub.body = {"status": "ok", "server": "ha-mcp"}
-        with self.no_waiting():
-            await harness._start_exact_upstream(TOKEN, environment_directory=self.scratch)
-        self.assertEqual(self.stub.requests, [("GET", "/healthz")])
-        self.assertEqual((self.wire.connects, self.wire.off_host), ([(LOOPBACK, UPSTREAM_PORT)], []))
 
     async def handed_over(self, started):
         """Use the session the harness hands on as a careless caller would; return what was seen."""
@@ -1108,7 +1087,7 @@ class Inventory(unittest.TestCase):
         "marketplace_read_contract_acceptance.py": (1, 1),
         "security_metadata_contract_acceptance.py": (1, 1),
         "entity_metadata_contract_acceptance.py": (1, 1),
-        "real_ha_contract_tests.py": (3, 0),
+        "real_ha_contract_tests.py": (2, 0),
         # No session of their own: the created-object client dials through the shared
         # ``call`` above and its runner signs in through the harness's bootstrap.
         "created_object_contract_acceptance.py": (0, 0),
@@ -1130,7 +1109,7 @@ class Inventory(unittest.TestCase):
     }
     # script: the requests it makes on a session, each inside ``async with``
     REQUESTS = {
-        "real_ha_contract_tests.py": ["session.get", "session.get", "session.request"],
+        "real_ha_contract_tests.py": ["session.get", "session.request"],
         "core_thread_matter_topology_a2_local.py": ["session.request"],
         "core_radio_stub_lane_local.py": ["session.request"],  # HAMCP-778
         "device_configuration_contract_acceptance.py": ["session.request", "session.request"],
@@ -1213,15 +1192,17 @@ class Inventory(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     self.test_every_script_that_imports_the_helper_is_listed_here()
 
-    def test_the_one_other_session_of_the_harness_is_the_protocol_client_not_an_http_session(self):
-        tree = self.tree("real_ha_contract_tests.py")
-        imported = [node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-                    and any(alias.name == "ClientSession" and alias.asname is None for alias in node.names)]
-        self.assertEqual(imported, ["mcp"])
-        built = [ast.unparse(call) for call in calls(tree) if named(call) == "ClientSession"]
-        self.assertEqual(built, ["ClientSession(read_stream, write_stream)"])
-        for name in set(self.SCRIPTS) - {"real_ha_contract_tests.py"}:
-            self.assertEqual([call for call in calls(self.tree(name)) if named(call) == "ClientSession"], [])
+    def test_no_lane_script_opens_an_mcp_protocol_session(self):
+        # HAMCP-652: the harness spoke to ha-mcp over one mcp ClientSession. That lane is gone,
+        # so the only sessions left are the shared lane sessions.
+        for name in self.SCRIPTS:
+            with self.subTest(script=name):
+                tree = self.tree(name)
+                self.assertEqual([node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                                  and (node.module or "").split(".")[0] == "mcp"], [])
+                self.assertEqual([alias.name for node in ast.walk(tree) if isinstance(node, ast.Import)
+                                  for alias in node.names if alias.name.split(".")[0] == "mcp"], [])
+                self.assertEqual([call for call in calls(tree) if named(call).endswith("ClientSession")], [])
 
     def test_every_websocket_of_a_lane_script_is_opened_on_its_lane_session(self):
         for name, (_sessions, sockets) in self.SCRIPTS.items():

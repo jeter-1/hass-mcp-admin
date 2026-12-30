@@ -379,7 +379,7 @@ class ChildCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(service._health_read_lock.locked())
 
     async def test_noncanonical_parent_paths_refuse_without_navigation_or_cache_publication(self):
-        for variant in ("misplaced", "wrong_plan", "wrong_task", "duplicate"):
+        for variant in ("misplaced", "duplicate"):
             for public in (False, True):
                 with self.subTest(variant=variant, public=public):
                     fixture = fixtures.OrphanChildRecoveryTests()
@@ -391,12 +391,8 @@ class ChildCollectionTests(unittest.IsolatedAsyncioTestCase):
                         parents = service.task_repository
                         task = parents.list()[0]
                         canonical = parents._path(task.task_id, plan_id=task.plan_id)
-                        wrong_plan = task.plan_id[:-1] + ("0" if task.plan_id[-1] != "0" else "1")
-                        wrong_task = task.task_id[:-1] + ("0" if task.task_id[-1] != "0" else "1")
                         name = {
                             "misplaced": "misplaced-parent.json",
-                            "wrong_plan": f"{wrong_plan}.{task.task_id}.json",
-                            "wrong_task": f"{task.plan_id}.{wrong_task}.json",
                             "duplicate": "duplicate-parent.json",
                         }[variant]
                         misplaced = canonical.with_name(name)
@@ -462,15 +458,54 @@ class ChildCollectionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(child_storage.ExecutionRecordCorrupt):
             await self.children.collect_health(self.fence())
 
-    async def test_parent_corruption_is_not_masked_as_its_quarantine_race(self):
+    async def test_a_parent_under_another_name_is_one_gap(self):
+        """HAMCP-829: health answers; the change stays refused and as stored."""
+
+        for variant in ("wrong_plan", "wrong_task"):
+            for public in (False, True):
+                with self.subTest(variant=variant, public=public):
+                    fixture = fixtures.OrphanChildRecoveryTests()
+                    await fixture.asyncSetUp()
+                    try:
+                        fixture._populate_terminal_history(task_count=3, declarations_per_task=2)
+                        service, runtime = fixture.service, fixture.runtime
+                        parents = service.task_repository
+                        task = parents.list()[0]
+                        canonical = parents._path(task.task_id, plan_id=task.plan_id)
+                        flip = lambda value: value[:-1] + ("0" if value[-1] != "0" else "1")
+                        name = {
+                            "wrong_plan": f"{flip(task.plan_id)}.{task.task_id}.json",
+                            "wrong_task": f"{task.plan_id}.{flip(task.task_id)}.json",
+                        }[variant]
+                        canonical.rename(canonical.with_name(name))
+                        bodies = {path.name: path.read_bytes() for path in parents.root.glob("*.json")}
+                        rebuilds = parents.index_rebuild_count
+                        for _ in range(2):
+                            if public:
+                                health = await service.async_health_summary()
+                                self.assertEqual(health["status"], "degraded")
+                            else:
+                                await runtime.async_health()
+                            with self.assertRaises(ExecutionTaskStorageError):
+                                parents.get_for_plan(task.plan_id)
+                        # One rebuild for the renamed file, not one per read.
+                        self.assertLessEqual(parents.index_rebuild_count, rebuilds + 1)
+                        self.assertIn(task.plan_id, parents.unlisted_plan_ids())
+                        self.assertEqual({path.name: path.read_bytes() for path in parents.root.glob("*.json")}, bodies)
+                        self.assertNotIn("health", runtime.readiness_state()["faults"])
+                        self.assertFalse(any(call[0] == "write" for call in fixture.gateway.calls))
+                    finally:
+                        await fixture.asyncTearDown()
+
+    async def test_a_corrupt_parent_is_counted_once_and_answered(self):
         self.fixture._populate_terminal_history(task_count=2, declarations_per_task=2)
         parents = self.fixture.service.task_repository
         next(parents.root.glob('*.json')).write_text('{')
         before = parents.corruption_count
-        with self.assertRaises(ExecutionTaskStorageError):
+        for _ in range(2):
             await self.runtime.async_health()
         self.assertEqual(parents.corruption_count, before + 1)
-        self.assertIn('health', self.runtime.readiness_state()['faults'])
+        self.assertNotIn('health', self.runtime.readiness_state()['faults'])
 
     async def test_in_place_child_movement_is_detected_by_final_file_fence(self):
         self.fixture._populate_terminal_history(task_count=2, declarations_per_task=2)

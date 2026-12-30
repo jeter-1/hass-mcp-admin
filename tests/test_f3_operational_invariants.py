@@ -20,8 +20,6 @@ from ha_mcp_engineering.f3.operational_models import (  # noqa: E402
     CREATE_FULL_BACKUP,
     OPERATIONAL_PLAN_CONTRACT_VERSION,
     OPERATIONAL_PREPARED_AUTHORITY_MODEL,
-    LEGACY_PROVIDER_IDENTITIES,
-    OPERATIONAL_PROVIDER_CONTRACT_MODEL,
     PROVIDER_CONTRACT_MODELS,
     RESTART_ADDON,
     RESTART_HOME_ASSISTANT,
@@ -102,7 +100,7 @@ class RuntimeInertAndSchemaTests(unittest.TestCase):
         # HAMCP-155: +1 inactive create_configuration_delete_plan (after HAMCP-165).
         # HAMCP-232/145: +4 inactive (create_helper_options_plan,
         # create_input_select_option_plan, list_script_traces, get_script_trace).
-        self.assertEqual(len(registered_tools(get_registered_server())), 115)  # HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
+        self.assertEqual(len(registered_tools(get_registered_server())), 116)  # HAMCP-860: + native ha_get_app; HAMCP-690: - run_held_read_canary; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
         self.assertEqual(TASK_SCHEMA_VERSION, 1)
         service_tree = ast.parse(
             (BETA / "ha_mcp_engineering/governance/service.py").read_text(
@@ -152,7 +150,6 @@ class RuntimeInertAndSchemaTests(unittest.TestCase):
     def test_current_provider_routing_does_not_import_f3_operational_modules(self):
         for relative in (
             "ha_mcp_engineering/providers/operational_backup.py",
-            "ha_mcp_engineering/providers/operational_lifecycle.py",
             "ha_mcp_engineering/governance/operational.py",
             "ha_mcp_engineering/governance/operational_lifecycle.py",
         ):
@@ -177,88 +174,45 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
-    async def test_exact_7_14_2_and_8_0_0_provider_models_are_preserved(self):
-        expected = {
-            "7.14.2": (
-                "ha-mcp-lifecycle-addon-text-json-v1",
-                "mcp-text-content-v1",
-            ),
-            "8.0.0": (
-                "ha-mcp-lifecycle-addon-structured-content-v1",
-                "mcp-direct-structured-content-v1",
-            ),
+    async def test_every_provider_model_is_code_owned(self):
+        """HAMCP-898: no operation has a provider that an ha-mcp version binds."""
+
+        supervisor_actions = {
+            RESTART_ADDON: "restart",
+            RESTART_SELF_ADDON: "self_restart",
+            START_ADDON: "start",
+            STOP_ADDON: "stop",
+            UPDATE_ADDON: "update",
+            SET_ADDON_OPTIONS: "set_addon_options",
         }
-        for version, response_contract in expected.items():
-            for operation in SUPPORTED_OPERATIONS:
-                with self.subTest(version=version, operation=operation):
-                    context = make_context(
-                        self.root / version / operation,
-                        operation,
-                        version=version,
-                    )
-                    prepared = await prepare_context(context)
-                    evidence = prepared.provider_evidence
-                    if operation == SET_INPUT_BOOLEAN_STATE:
-                        self.assertEqual(
-                            evidence["provider_contract_model"],
-                            "direct-ha-exact-input-boolean-v1",
-                        )
-                        self.assertEqual(evidence["fallback"], "none")
-                        continue
-                    if operation == SET_INPUT_SELECT_OPTION:
-                        # A direct Core provider: no upstream version binds it.
-                        self.assertEqual(
-                            evidence["provider_contract_model"],
-                            "direct-ha-exact-input-select-option-v1",
-                        )
-                        self.assertEqual(evidence["fallback"], "none")
-                        continue
-                    if operation in {
-                        RESTART_SELF_ADDON,
-                        START_ADDON,
-                        STOP_ADDON,
-                        UPDATE_ADDON,
-                        SET_ADDON_OPTIONS,
-                    }:
-                        # HAMCP-809 (D54, A2 c): the Supervisor add-on client
-                        # only; no ha-mcp version binds it.
-                        self.assertEqual(
-                            evidence,
-                            supervisor_addons.provider_evidence(
-                                {
-                                    RESTART_SELF_ADDON: "self_restart",
-                                    START_ADDON: "start",
-                                    STOP_ADDON: "stop",
-                                    UPDATE_ADDON: "update",
-                                    SET_ADDON_OPTIONS: "set_addon_options",
-                                }[operation]
-                            ),
-                        )
-                        self.assertNotIn("server_version", evidence)
-                        continue
-                    if operation in NATIVE_OPERATIONS:
-                        # HAMCP-644: code-owned, no ha-mcp version binds it.
-                        self.assertEqual(
-                            evidence["provider_contract_model"],
-                            "direct-ha-operational-v1",
-                        )
-                        self.assertEqual(evidence["fallback"], "none")
-                        self.assertNotIn("server_version", evidence)
-                        continue
-                    self.assertEqual(evidence["server_version"], version)
-                    self.assertEqual(evidence["protocol_version"], "2025-03-26")
+        models = {
+            SET_INPUT_BOOLEAN_STATE: "direct-ha-exact-input-boolean-v1",
+            SET_INPUT_SELECT_OPTION: "direct-ha-exact-input-select-option-v1",
+            **{
+                operation: "direct-ha-operational-v1"
+                for operation in NATIVE_OPERATIONS
+            },
+        }
+        self.assertEqual(
+            {*supervisor_actions, *models}, set(SUPPORTED_OPERATIONS)
+        )
+        for operation in SUPPORTED_OPERATIONS:
+            with self.subTest(operation=operation):
+                context = make_context(self.root / operation, operation)
+                evidence = (await prepare_context(context)).provider_evidence
+                self.assertEqual(evidence["fallback"], "none")
+                self.assertNotIn("server_version", evidence)
+                if operation in models:
                     self.assertEqual(
-                        evidence["aggregate_fingerprint_model"],
-                        "ha-mcp-reviewed-normalized-catalog-v1",
+                        evidence["provider_contract_model"], models[operation]
                     )
-                    if operation != CREATE_FULL_BACKUP:
-                        self.assertEqual(
-                            (
-                                evidence["lifecycle_addon_response_contract_model"],
-                                evidence["lifecycle_addon_response_envelope_variant"],
-                            ),
-                            response_contract,
-                        )
+                else:
+                    self.assertEqual(
+                        evidence,
+                        supervisor_addons.provider_evidence(
+                            supervisor_actions[operation]
+                        ),
+                    )
 
     async def test_migration_equivalence_preserves_policy_risk_effects_and_limits(self):
         for operation in SUPPORTED_OPERATIONS:
@@ -304,15 +258,9 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
             self.assertEqual(prepared.warnings, tuple(plan.warnings))
             self.assertEqual(prepared.limitations, tuple(operational.limitations))
             self.assertEqual(prepared.provider_id, operational.provider)
-            # HAMCP-809: the fixture's add-on restart plan names the
-            # reviewed ha-mcp provider, which keeps its own contract model.
             self.assertEqual(
                 prepared.provider_contract_model,
-                OPERATIONAL_PROVIDER_CONTRACT_MODEL
-                if operational.provider
-                == LEGACY_PROVIDER_IDENTITIES.get(operation)
-                and operation == RESTART_ADDON
-                else PROVIDER_CONTRACT_MODELS[operation],
+                PROVIDER_CONTRACT_MODELS[operation],
             )
             self.assertEqual(
                 prepared.provider_evidence,
@@ -330,7 +278,7 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
             self.assertEqual(prepared.provider_operation, {
                 CREATE_FULL_BACKUP: "ha_ws_backup_generate",
                 CONTROLLED_RELOAD: "ha_ws_call_service_reload",
-                RESTART_ADDON: "ha_manage_addon",
+                RESTART_ADDON: "supervisor_rest_addon_restart",
                 RESTART_SELF_ADDON: "supervisor_rest_addon_self_restart",
                 START_ADDON: "supervisor_rest_addon_start",
                 STOP_ADDON: "supervisor_rest_addon_stop",

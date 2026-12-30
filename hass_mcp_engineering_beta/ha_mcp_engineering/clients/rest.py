@@ -1,7 +1,7 @@
 """Observable Home Assistant REST transport with safe error mapping."""
 
 import asyncio
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 import json
 import re
@@ -23,7 +23,8 @@ from ..observability import METRICS
 from ..request_context import current_telemetry
 from .. import secret_set
 from ..sanitization import (
-    MARKER_COLLISION, REDACTION_MARKER, SANITIZATION_FAILURE_MARKER, sanitize_untrusted_data,
+    MARKER_COLLISION, REDACTION_MARKER, SANITIZATION_FAILURE_MARKER, WRAPPED_SECRET_FLOOR,
+    ScreenedSpans, sanitize_untrusted_data,
 )
 from .paths import Route, request_url, require_route
 from .single_read import SINGLE_READ, session_options, response_text
@@ -72,7 +73,7 @@ _REASON_CUT = "..."
 # longer); a shorter one would match ordinary words. A piece this long of a
 # secret present in the text does not survive the screen, unless the text also
 # holds it apart from the secret.
-_WRAPPED_SECRET_FLOOR = 8
+_WRAPPED_SECRET_FLOOR = WRAPPED_SECRET_FLOOR
 # R746 load: the whitespace-varied search for a present secret costs about the
 # reason's length times the secret's at worst (a secret repeating within itself,
 # matched with whitespace between its characters, through a long run of that
@@ -176,7 +177,7 @@ def _exact_spans(text: str, secret: str) -> list[tuple[int, int]]:
 
 
 def _screen_splits_a_secret(text: str, safe: str, known_secrets: tuple[str, ...],
-                            present: tuple[str, ...]) -> bool:
+                            present: tuple[str, ...], spans: ScreenedSpans) -> bool:
     """Whether the screen of ``text`` may have replaced only part of an occurrence of a secret.
 
     R746-02. The screen replaces each known secret as written, so every such
@@ -190,10 +191,18 @@ def _screen_splits_a_secret(text: str, safe: str, known_secrets: tuple[str, ...]
     those left whole, and fewer of them means a marker took part of one.
     Coverage is decided per occurrence; when it cannot be established, the
     text is withheld.
+
+    HAMCP-761: the screen now finds a wrapped secret itself. An occurrence it
+    took is covered only if it lies whole inside one span the screen replaced
+    and no span of the rules run in turn (``spans.hidden``) took a part of
+    it; one that only stands beside it does not count. Any other occurrence
+    must still reach ``safe`` whole.
     """
     exact = sorted({span for secret in known_secrets for span in _exact_spans(text, secret)})
     lows = [low for low, _high in exact]
     widest = max((high - low for low, high in exact), default=0)
+    replaced, hidden = spans.replaced, spans.hidden
+    hidden_ends = [high for _low, high in hidden]
     for secret in dict.fromkeys(known_secrets):
         if "".join(secret.split()) not in present:
             continue
@@ -211,8 +220,14 @@ def _screen_splits_a_secret(text: str, safe: str, known_secrets: tuple[str, ...]
                     inside = True
                     continue
                 return True
-            if not inside:
-                free += 1
+            if inside:
+                continue
+            index = bisect_right(replaced, (start, len(text) + 1)) - 1
+            if index >= 0 and stop <= replaced[index][1]:
+                index = bisect_left(hidden_ends, start + 1)
+                if index == len(hidden) or hidden[index][0] >= stop:
+                    continue
+            free += 1
         if free and sum(1 for _span in _occurrences(safe, secret)) < free:
             return True
     return False
@@ -262,7 +277,7 @@ def _reason_text(value: Any, limit: int, known_secrets: tuple[str, ...]) -> str 
     part of an occurrence of a present secret (``_screen_splits_a_secret``),
     the whole text is withheld; so is a text longer than
     ``_SECRET_SCAN_MAX_CHARS`` that holds a present secret, without that
-    search (R746 load). Otherwise each whitespace-varied occurrence of
+    search and without the screen, which searches the same way (R746 load). Otherwise each whitespace-varied occurrence of
     a known secret is replaced by a marker. The cut follows and never ends
     inside a marker (HAMCP-727, R746-05). A reply that still holds a known
     secret as written (a marker's own words, such as an endpoint query key
@@ -281,14 +296,15 @@ def _reason_text(value: Any, limit: int, known_secrets: tuple[str, ...]) -> str 
         return None
     known_secrets = secret_set.union(known_secrets)
     wrapped = secret_set.private(known_secrets)
-    result = sanitize_untrusted_data(text, known_secrets=known_secrets)
-    safe = result.value
-    if type(safe) is not str:
-        reply = SANITIZATION_FAILURE_MARKER
+    present = _present_secrets(value, wrapped)
+    if present and len(text) > _SECRET_SCAN_MAX_CHARS:
+        reply = _SECRET_MARKER
     else:
-        present = _present_secrets(value, wrapped)
-        if present and (len(text) > _SECRET_SCAN_MAX_CHARS
-                        or _screen_splits_a_secret(text, safe, known_secrets, present)):
+        spans = ScreenedSpans()
+        safe = sanitize_untrusted_data(text, known_secrets=known_secrets, spans=spans).value
+        if type(safe) is not str:
+            reply = SANITIZATION_FAILURE_MARKER
+        elif present and _screen_splits_a_secret(text, safe, known_secrets, present, spans):
             reply = _SECRET_MARKER
         else:
             reply = _reason_cut(_redact_wrapped(safe, wrapped) if present else safe, limit)

@@ -45,7 +45,6 @@ from tests.hamcp069b_fixtures import (  # noqa: E402
     PROFILES_069B,
     AdmittingCore,
     AvailabilityExposureServiceTestCase,
-    _provider_identity,
 )
 from tests.test_beta37_exact_helper_state import (  # noqa: E402
     FakeDependencyRiskReader,
@@ -254,7 +253,6 @@ class InputSelectServiceTestCase(AvailabilityExposureServiceTestCase):
             backup_gateway=None,
             lifecycle_gateway=None,
             input_select_gateway=getattr(self, "select_gateway", None),
-            provider_identity_reader=_provider_identity,
             retention_days=90,
             core_runtime=self.core,
         )

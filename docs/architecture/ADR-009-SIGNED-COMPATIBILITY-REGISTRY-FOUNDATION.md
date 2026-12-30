@@ -1,5 +1,9 @@
 # ADR-009: Signed compatibility registry foundation
 
+> **Note, 2.21.0** (2026-12-28, HAMCP-652). The ha-mcp release registry is
+> deleted. The signed Core registry goes on; see
+> [Core registry operation](../CORE_RELEASE_REGISTRY.md).
+
 Status: accepted as an inert foundation for later 2.2 integration
 
 ## Context

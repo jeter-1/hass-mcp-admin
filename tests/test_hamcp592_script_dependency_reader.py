@@ -39,7 +39,6 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
 from ha_mcp_engineering.dependency import script_sources  # noqa: E402
 from ha_mcp_engineering.search import config_files  # noqa: E402
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantApiError, HomeAssistantUnavailableError  # noqa: E402
 from ha_mcp_engineering.providers import routing as provider_routing  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
@@ -461,7 +460,7 @@ class CurrentTests(unittest.IsolatedAsyncioTestCase):
 
     def test_the_policy_route_is_checked(self):
         decision = provider_routing.routing_for_tool("get_script_config")
-        moved = replace(decision, route=provider_routing.CapabilityRoute.STANDARD_MCP_PREFERRED)
+        moved = replace(decision, route=provider_routing.CapabilityRoute.UNAVAILABLE)
         with patch.object(script_config.provider_routing, "routing_for_tool", return_value=moved):
             self.assertIsNone(Harness().reader())
 
@@ -623,17 +622,14 @@ class WiringTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         application.create_application(settings(str(Path(directory.name) / "audit.jsonl")))
         provider = application.DEPENDENCY_ANALYSIS.require().index.provider
-        native, delegated, yaml = [], [], []
+        native, yaml = [], []
         with patch.object(script_config, "script_dependency_reader",
                           side_effect=lambda **kw: native.append(kw)), \
-                patch.object(application.UPSTREAM_READ_GATEWAY, "script_dependency_reader",
-                             side_effect=lambda **kw: delegated.append(kw)), \
                 patch.object(config_files, "native_yaml_config_reader",
                              side_effect=lambda **kw: yaml.append(kw)):
             provider.script_reader_factory()
             provider.yaml_reader_factory()
         self.assertEqual(len(native), 1)
-        self.assertEqual(delegated, [])
         self.assertEqual(set(native[0]), {"audit"})
         self.assertIsNotNone(native[0]["audit"])
         self.assertIs(native[0]["audit"], yaml[0]["audit"])
@@ -644,7 +640,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

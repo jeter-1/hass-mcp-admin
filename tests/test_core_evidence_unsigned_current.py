@@ -126,7 +126,7 @@ class DeniedCoreVersions(unittest.TestCase):
     def test_surface_denied_is_runtime_state_with_no_journal_field(self):
         # The runtime's registry-wide surface_denied (cache or witness write failure) is process state,
         # never a journal field, so CI's journal parse has nothing to read for it.
-        source = (ROOT / 'hass_mcp_engineering_beta/ha_mcp_engineering/ha_mcp_readmission/registry.py').read_text()
+        source = (ROOT / 'hass_mcp_engineering_beta/ha_mcp_engineering/signed_registry/journal.py').read_text()
         self.assertIn('self._surface_denied = True', source)
         models = (ROOT / 'hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/registry_models.py').read_text()
         self.assertNotIn('surface_denied', models)

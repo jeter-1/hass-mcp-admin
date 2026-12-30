@@ -1,5 +1,5 @@
 name: HA MCP Engineering Server Beta
-version: "2.4.2-beta.25"
+version: "2.4.2-beta.26"
 slug: hass_mcp_engineering_beta
 description: Governed Home Assistant engineering with external admin approval
 url: https://github.com/jeter-1/hass-mcp-admin
@@ -10,7 +10,7 @@ image: ghcr.io/jeter-1/hass-mcp-engineering-beta
 init: false
 homeassistant_api: true
 hassio_api: true
-hassio_role: homeassistant
+hassio_role: manager
 journald: true
 ingress: true
 ingress_port: 8110
@@ -31,11 +31,6 @@ options:
   mcp_allowed_origins: []
   access_secret: ""
   approval_notification_service: ""
-  upstream_dashboard_mcp_url: ""
-  upstream_trust_registry_enabled: false
-  upstream_trust_registry_public_key: ""
-  ha_mcp_release_registry_enabled: false
-  ha_mcp_release_registry_public_key: ""
   ha_core_release_registry_enabled: false
   ha_core_release_registry_public_key: ""
   dependency_index_prewarm: false
@@ -69,11 +64,6 @@ schema:
     - str
   access_secret: str
   approval_notification_service: str
-  upstream_dashboard_mcp_url: password
-  upstream_trust_registry_enabled: bool
-  upstream_trust_registry_public_key: str
-  ha_mcp_release_registry_enabled: bool
-  ha_mcp_release_registry_public_key: str
   ha_core_release_registry_enabled: bool
   ha_core_release_registry_public_key: str
   dependency_index_prewarm: bool

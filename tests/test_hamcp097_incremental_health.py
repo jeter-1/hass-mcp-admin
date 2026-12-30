@@ -27,11 +27,9 @@ from tests.test_2_1a_beta2_operational_lifecycle import LegacyGateway
 from tests.test_f3_runtime_integration import (
     _F3LifecycleGateway,
     _UnusedExactConfigurationGateway,
-    _provider_identity,
 )
 from ha_mcp_engineering.bulk_executor import BULK_EXECUTOR  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
 from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration
 from ha_mcp_engineering.governance import service as service_module
@@ -319,17 +317,17 @@ class LegacyDifferentialTests(
         await self.service.async_health_summary()
         bad = self.repository.root / ("a" * 32 + ".json")
         bad.write_text("{bad json", encoding="utf-8")
-        # Unchanged from the base: the scan that meets the corrupt record
-        # quarantines it and fails closed, and every derived entry is dropped.
-        with self.assertRaises(GovernanceError) as raised:
-            await self.service.async_health_summary()
-        self.assertEqual(raised.exception.code, ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
-        self.assertEqual(self.service._health_projection_memo, {})
-        self.assertIsNone(self.service._health_assembly_memo)
-        self.assertEqual(self.repository.health_record_memo.metrics()["entries"], 0)
-        after = await self.service.async_health_summary()
-        self.assertEqual(after["storage_corruption_count"], 1)
-        self.assertEqual(hot(after)["terminal_plan_records_deserialized"], 1)
+        # HAMCP-829: the scan that meets the corrupt record quarantines it,
+        # names it, and answers for the others.
+        met = await self.service.async_health_summary()
+        self.assertFalse(bad.exists())
+        self.assertEqual(len(list(self.repository.quarantine.glob("*.corrupt"))), 1)
+        for answer in (met, await self.service.async_health_summary()):
+            self.assertEqual(answer["status"], "degraded")
+            self.assertEqual(answer["storage_corruption_count"], 1)
+            self.assertEqual(
+                [(row["kind"], row["id"]) for row in answer["damaged_records"]],
+                [("change_plan", "a" * 32)])
         await self.assert_incremental_equals_full("corruption", restart=False)
 
     async def test_removed_record_is_pruned_from_every_index(self):
@@ -696,14 +694,14 @@ class HistoricalValidationTests(
         await self.history()
         task_repository = self.service.task_repository
         cases = (
-            ("plans", ErrorCode.CHANGE_PLAN_STORAGE_ERROR,
+            ("plans",
              self.repository.root / f"{'a' * 32}.json",
              self.service.repository.quarantine),
-            ("tasks", ErrorCode.EXECUTION_TASK_STORAGE_ERROR,
+            ("tasks",
              task_repository.root / f"{'a' * 32}.{'f' * 32}.json",
              task_repository.quarantine),
         )
-        for kind, code, path, quarantine in cases:
+        for kind, path, quarantine in cases:
             with self.subTest(kind=kind):
                 self.service = await self.fresh_service()
                 path.write_text('{"synthetic-corrupt-marker": ', encoding="utf-8")
@@ -711,8 +709,9 @@ class HistoricalValidationTests(
                 self.assertFalse(path.exists())
                 self.assertEqual(len(list(quarantine.glob(f"{path.stem}.*.corrupt"))), 1)
                 report = self.service._historical_validation_health()
-                self.assertEqual(report["state"], "failed")
-                self.assertEqual(report["failure_category"], code.value)
+                # HAMCP-829: one damaged record does not end the validation.
+                self.assertEqual(report["state"], "complete")
+                self.assertIsNone(report.get("failure_category"))
                 self.assertEqual(report["writes"], "corrupt_record_quarantine")
                 self.assertEqual(report["lifecycle_writes"], "none")
                 expected = {"plans": 0, "tasks": 0, kind: 1}
@@ -731,8 +730,9 @@ class HistoricalValidationTests(
                 # quarantine is not attributed to it.
                 later = self.repository.root / f"{'9' * 32}.json"
                 later.write_text("{", encoding="utf-8")
-                with self.assertRaises(GovernanceError):
-                    await self.service.async_health_summary()
+                health = await self.service.async_health_summary()
+                self.assertEqual(health["status"], "degraded")
+                self.assertFalse(later.exists())
                 self.assertEqual(
                     self.service._historical_validation_health()["quarantined_records"],
                     expected)
@@ -800,7 +800,7 @@ class HistoricalValidationTests(
                     self.assertEqual(self.store_bytes(), before)
                     self.assertFalse(list(repository.quarantine.glob("*.corrupt")))
                     report = self.service._historical_validation_health()
-                    self.assertEqual(report["state"], "failed")
+                    self.assertEqual(report["state"], "complete")
                     self.assertEqual(report["writes"], "none")
                     self.assertEqual(report["failed_writes"], "corrupt_record_quarantine")
                     self.assertEqual(report["lifecycle_writes"], "none")
@@ -810,17 +810,21 @@ class HistoricalValidationTests(
                     zero = {"plans": 0, "tasks": 0}
                     self.assertEqual(report["quarantine_outcomes"],
                                      {"moved": zero, "removed": zero, "failed": failed})
-                    # Derived health is still invalidated, and health keeps
-                    # failing closed while the corrupt record stays in place.
+                    # Derived health is still invalidated, and health names
+                    # the corrupt record while it stays in place.
                     self.assertGreater(repository.quarantine_generation, generation)
-                    with self.assertRaises(GovernanceError):
-                        await self.service.async_health_summary()
+                    health = await self.service.async_health_summary()
+                    self.assertEqual(health["status"], "degraded")
+                    self.assertEqual(
+                        [row["kind"] for row in health["damaged_records"]],
+                        ["execution_task" if kind == "tasks" else "change_plan"])
                     # Frozen: the later failed attempt is not attributed to it.
                     self.assertEqual(self.service._historical_validation_health(), report)
                 self.assert_no_sensitive_text(report, [path])
                 path.unlink()
 
-    async def test_fallback_removal_is_reported_as_a_completed_write(self):
+    async def test_a_record_that_cannot_be_moved_is_never_removed(self):
+        # HAMCP-777: it used to be deleted when only the move failed.
         await self.history()
         for kind in ("plans", "tasks"):
             with self.subTest(kind=kind):
@@ -828,21 +832,24 @@ class HistoricalValidationTests(
                 repository = (self.service.task_repository if kind == "tasks"
                               else self.service.repository)
                 (path,) = self.corrupt_records(1, tasks=kind == "tasks")
+                before = self.store_bytes()
                 with _DeniedQuarantine(move={path}):
                     await self.service.start_historical_validation()
-                self.assertFalse(path.exists())
+                self.assertTrue(path.exists())
+                self.assertEqual(self.store_bytes(), before)
                 self.assertFalse(list(repository.quarantine.glob("*.corrupt")))
-                report = (await self.service.async_health_summary())["historical_validation"]
-                self.assertEqual(report["writes"], "corrupt_record_quarantine")
-                self.assertEqual(report["failed_writes"], "none")
+                report = self.service._historical_validation_health()
+                self.assertEqual(report["writes"], "none")
+                self.assertEqual(report["failed_writes"], "corrupt_record_quarantine")
                 self.assertEqual(report["lifecycle_writes"], "none")
-                removed = {"plans": 0, "tasks": 0, kind: 1}
+                failed = {"plans": 0, "tasks": 0, kind: 1}
                 zero = {"plans": 0, "tasks": 0}
-                self.assertEqual(report["quarantined_records"], removed)
-                self.assertEqual(report["quarantine_failures"], zero)
+                self.assertEqual(report["quarantined_records"], zero)
+                self.assertEqual(report["quarantine_failures"], failed)
                 self.assertEqual(report["quarantine_outcomes"],
-                                 {"moved": zero, "removed": removed, "failed": zero})
+                                 {"moved": zero, "removed": zero, "failed": failed})
                 self.assert_no_sensitive_text(report, [path])
+                path.unlink()
 
     async def test_mixed_quarantine_outcomes_are_counted_exactly(self):
         await self.history()
@@ -851,7 +858,8 @@ class HistoricalValidationTests(
         tasks = self.corrupt_records(3, tasks=True)
         for path in plans + tasks:
             path.rename(path.with_suffix(".held"))
-        # Plans: two moved, one removed, one failed. Tasks: one of each.
+        # Plans: two moved, two failed. Tasks: one moved, two failed. A failed
+        # move leaves the record, removable or not (HAMCP-777).
         denied = _DeniedQuarantine(move={plans[2], plans[3], tasks[1], tasks[2]},
                                    remove={plans[3], tasks[2]})
         controlled = _ControlledValidation()
@@ -866,20 +874,20 @@ class HistoricalValidationTests(
             self.service.task_repository.list()
             controlled.release.set()
             await asyncio.gather(job, return_exceptions=True)
-        self.assertEqual([path.exists() for path in plans], [False, False, False, True])
-        self.assertEqual([path.exists() for path in tasks], [False, False, True])
+        self.assertEqual([path.exists() for path in plans], [False, False, True, True])
+        self.assertEqual([path.exists() for path in tasks], [False, True, True])
         self.assertEqual(len(list(self.service.repository.quarantine.glob("*.corrupt"))), 2)
         self.assertEqual(len(list(self.service.task_repository.quarantine.glob("*.corrupt"))), 1)
         report = self.service._historical_validation_health()
         self.assertEqual(report["writes"], "corrupt_record_quarantine")
         self.assertEqual(report["failed_writes"], "corrupt_record_quarantine")
         self.assertEqual(report["lifecycle_writes"], "none")
-        self.assertEqual(report["quarantined_records"], {"plans": 3, "tasks": 2})
-        self.assertEqual(report["quarantine_failures"], {"plans": 1, "tasks": 1})
+        self.assertEqual(report["quarantined_records"], {"plans": 2, "tasks": 1})
+        self.assertEqual(report["quarantine_failures"], {"plans": 2, "tasks": 2})
         self.assertEqual(report["quarantine_outcomes"], {
             "moved": {"plans": 2, "tasks": 1},
-            "removed": {"plans": 1, "tasks": 1},
-            "failed": {"plans": 1, "tasks": 1},
+            "removed": {"plans": 0, "tasks": 0},
+            "failed": {"plans": 2, "tasks": 2},
         })
         self.assert_no_sensitive_text(report, plans + tasks)
 
@@ -1032,7 +1040,6 @@ class F3DifferentialTests(_DifferentialMixin, unittest.IsolatedAsyncioTestCase):
             configuration_gateway=_UnusedExactConfigurationGateway(),
             backup_gateway=None,
             lifecycle_gateway=self.lifecycle,
-            provider_identity_reader=_provider_identity,
             retention_days=90,
         )
         service.f3_runtime = runtime
@@ -1524,9 +1531,6 @@ class ServeLaunchTests(unittest.IsolatedAsyncioTestCase):
         async def recovery(trigger, *, strict=False):
             events.append(f"recovery:{trigger}:{strict}")
 
-        async def upstream(_gateway, *, listener_started=None):
-            await asyncio.Event().wait()
-
         class FakeConfig:
             def __init__(self, app, **kwargs):
                 self.port = kwargs["port"]
@@ -1550,8 +1554,6 @@ class ServeLaunchTests(unittest.IsolatedAsyncioTestCase):
             application, "create_approval_application", return_value=object()
         ), patch.object(
             application, "_run_f3_recovery_pass", side_effect=recovery
-        ), patch.object(
-            application, "_supervise_upstream_reconciliation", side_effect=upstream
         ), patch.object(
             application.TRACE_SNAPSHOTS, "start_poller", return_value=None
         ), patch.object(
@@ -1605,7 +1607,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

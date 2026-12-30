@@ -1,5 +1,80 @@
 # v2 Beta Response, Error, Audit, and Observability Contracts
 
+## 2.21.0 ha-mcp is retired in health and at start (HAMCP-897, HAMCP-675, HAMCP-731)
+
+Sections below that describe `upstream_dashboard`, `upstream_read_gateway`,
+`delegated_tools` or the first ha-mcp reconcile describe versions until
+2.4.2-beta.25.
+
+- **Health.** `upstream_dashboard`, `upstream_read_gateway` and
+  `delegated_tools` are each exactly `{"status": "retired"}`, and
+  `provider_routing.standard_ha_mcp_delegation` is `retired`. `server_info` has
+  the same value for its `upstream_read_gateway` and `delegated_tools`. This is
+  not a failure and raises no warning. The keys stay for readers of the old ones;
+  a later release removes them.
+- **`check_ha=true`** checks Home Assistant Core only. It no longer asks ha-mcp.
+- **Start.** The start makes no ha-mcp reconcile and does not wait for one, so
+  `/ready` never reports `initial_reconciliation_pending` for ha-mcp. The events
+  `startup_phase_timing` with phase `first_reconcile` and
+  `initial_reconciliation_deadline_elapsed` no longer occur.
+- **Runtime record in a restart plan.** `delegated_tool_count` and
+  `fallback_count` are always 0, and `upstream_version`, `upstream_protocol`,
+  `upstream_catalog_fingerprint` and `upstream_admission_status` are `null`.
+- **`lifecycle_provider`** in the full, restricted and section health is
+  `{"status": "retired"}` too (HAMCP-898).
+- **Plans stored with ha-mcp (HAMCP-898).** Records of an older version keep the
+  provider they name, for example `upstream_operational_lifecycle`; no new record
+  names one. Such a plan is never sent and never read back:
+  - approve and apply fail with `operational_provider_unavailable` and the reason
+    `operational_plan_predates_native_provider`, or
+    `dashboard_plan_predates_native_save` for a dashboard save. The failure says
+    `retryable: false`, because the same call can never succeed later;
+  - a child that was not sent ends with `provider_not_admitted` or `plan_expired`
+    and gives its locks back;
+  - a child that was sent goes to manual review with the reason
+    `retired_provider_unverified`. The five operations with a timed hold keep
+    their lock until 24 hours after the send (`unconfirmed_24h_release`); a
+    dashboard save gives it back at once.
+
+## 2.21.0 changes to records and failures (HAMCP-860, HAMCP-858, HAMCP-857)
+
+Source paths are under `hass_mcp_engineering_beta/ha_mcp_engineering/`. The
+2.19.0 section below keeps its own release's wording.
+
+- **`ha_get_app` is native.** Its audit record names the provider `engineering`,
+  with fallback `none`. It holds the validated `slug`, `include_stats`, `offset`
+  and `limit`. A refused call holds `validation: rejected`, the names of the
+  known argument fields that were given, and `unknown_fields_present`; it never
+  holds a refused value or an unknown field's name.
+- **The reply** names `provider: engineering` and `data_providers:
+  ["direct_supervisor_addon_lifecycle"]`.
+- **Supervisor refusal.** HTTP 403 on the list is `permission_failure`, not an
+  empty list.
+- **`addon_not_found` in add-on restart planning and apply.** `source_coverage`
+  names the provider that was asked: `direct_supervisor_addon_lifecycle`, and
+  `unknown` when the failure carries none.
+  `upstream_attempted` is `true` only when a request was made. Both values are
+  in memory only; no stored record has a new field.
+- **Add-on restarts are native.** The runtime always wires the Supervisor add-on
+  client (`governance/runtime.py`), so a new plan for `restart_addon` or
+  `restart_self_addon` names `direct_supervisor_addon_lifecycle`. A plan that an older version made with
+  ha-mcp is refused (HAMCP-898, above). The full
+  health rows of the add-on operations report the provider as available now.
+  `start_addon`, `stop_addon`, `update_addon` and `set_addon_options` cannot be
+  planned (`ADDON_ACTIONS_BEYOND_RESTART_OFFERED`, `governance/service.py`).
+- **Audit record of `create_addon_restart_plan`.** The slug is in `resource_ids`
+  under the shared identifier rule. `parameters` holds only: `action`
+  (`restart` when none was given, one of the five known names, else `invalid`);
+  `acknowledged` (whether `acknowledge_version_relation` was given);
+  `expiration_minutes` when it is a whole number from 5 to 1440;
+  `change_count`, capped at 33, when `changes` is a list;
+  `unknown_fields_present: true` when an argument is not offered; and `plan_id`
+  when a plan was made. A refused value or an unknown field's name is never
+  recorded.
+- **`native_addon_holds`** in `governance.f3.downgrade_inventory` counts the
+  `permanent_holds` that belong to a native add-on operation, both restarts
+  included. It does not change `status`. See "Before a downgrade" below.
+
 ## 2.19.0 health fields and events from landed items (HAMCP-781, HAMCP-801, HAMCP-804, HAMCP-798)
 
 Written against `release/2.19.0` at
@@ -10,6 +85,8 @@ Every field is additive, and these items change no tool description or
 schema. Nor does A2 in 2.19: D124b (#796) ships the beta.23 add-on
 tools. Fields from items that
 have not landed are added when they land.
+What this section says about add-on operations describes 2.19 to 2.20; the
+2.21.0 section above replaces it for the two restarts.
 
 **Add-on operations (HAMCP-809 A2, #782; built, not enabled in 2.19,
 D124b, #796).** No native add-on tool is registered, no native Supervisor
@@ -198,8 +275,9 @@ Three consequences are visible:
   is then `"legacy_tasks_only_f3_unavailable"`: its outcome counts cover
   legacy tasks only. With F3 counts available it stays
   `"parent_aggregate_phase"`, and without an F3 runtime `"legacy_tasks_only"`.
-  This holds when the summary is served from its warm cache; a cold
-  `health_summary` that meets corrupt plan ownership raises (HAMCP-829).
+  Since HAMCP-829 a cold `health_summary` that meets one unusable plan or task
+  answers too, with `status: "degraded"`; see "One stored record that cannot be
+  used". It still raises when two records claim the same plan.
 
 ## 2.18.0 `list_change_plans` projection index (HAMCP-738)
 
@@ -310,14 +388,14 @@ All fields below are computed at runtime. No stored watch key changes.
 
 ## 2.6.0 build startup readiness, phase timing and log timestamps (HAMCP-350)
 
-- **Bounded startup wait.** With ha-mcp configured, authenticated MCP traffic
+- **Bounded startup wait (until 2.20).** With ha-mcp configured, authenticated MCP traffic
   waits at most 20 seconds after the MCP listener starts for the first ha-mcp
   reconcile ([`ADR-006`](../docs/architecture/ADR-006-CONTRACT-LEVEL-UPSTREAM-COMPATIBILITY.md),
   Recovery and reprobe cadence). `/ready` adds two booleans:
   `initial_reconciliation_deadline_elapsed` and `accepting_mcp_requests`.
   `ready` and `status` keep their meaning: HTTP 503 with
   `status=initial_reconciliation_pending` until the first reconcile returns.
-- **Delegated tool status.** `server_info` and `get_server_health` add
+- **Delegated tool status (until 2.20).** `server_info` and `get_server_health` add
   `delegated_tools`: `configured`, `admitted`, `admitted_tool_count`,
   `reconciliation_status` and `notice`. While ha-mcp is configured but no
   delegated tool is admitted, `notice` is fixed text saying that only
@@ -646,7 +724,11 @@ under `plans_by_policy_class.projection_failed` and increments
 exactly one policy bucket. Projection failures remain non-actionable and do not
 enter any pending counter. List responses retain valid projections and expose
 bounded `projection_failures`, their total count, truncation, and `partial=true`.
-Systemic repository or task-storage failure remains a top-level failure.
+Since HAMCP-830 a plan whose own stored plan or task cannot be used is such a row
+too, also when it was set aside at the start. In a list the
+row's `error_code` is the storage error; in health its `category` is
+`category_unavailable`. The row holds no text of the plan. Systemic repository or task-storage
+failure remains a top-level failure.
 
 ## 2.2.0-beta.7 configuration-provider response truth
 
@@ -879,6 +961,9 @@ write, screenshot, preference operation, or fallback is introduced.
 
 ## RC2dev9 upstream admission health
 
+> Until 2.4.2-beta.25. Since 2.21.0 this block is only `{"status": "retired"}`;
+> see the HAMCP-897 section at the top.
+
 `get_server_health.upstream_dashboard` adds bounded contract-family admission
 evidence: `admission_status`, `admission_source`, `contract_family`, attestation
 ID, observed/attested versions, attested source/image identity, normalized input,
@@ -897,6 +982,9 @@ capabilities remain only dashboard inventory and exact configuration evidence;
 writes, screenshots and preferences remain false.
 
 ## RC3A dashboard-provider observability
+
+> Until 2.4.2-beta.25. Since 2.21.0 this block is only `{"status": "retired"}`;
+> see the HAMCP-897 section at the top.
 
 `get_server_health.upstream_dashboard` reports configured/credential state,
 reachability, capability status, sanitized live upstream identity, MCP protocol,
@@ -1211,12 +1299,15 @@ error; it does not raise into a read-only tool call.
 
 ## Redaction rules
 
-Redaction is centralized, recursive, deterministic, idempotent, and fail-closed.
+Redaction is centralized, recursive, deterministic, and fail-closed.
 Key-aware rules cover verified authentication, webhook, Matter commissioning, auth
 flow, cookie, and password fields without treating every field named `code` as secret.
 Every string leaf is then scanned for credential-bearing URLs, query/fragment
 parameters, login-flow and webhook paths, bearer/JWT-like credentials, Matter `MT:`
-payloads, and quoted Python/JSON assignments. Stable category markers are emitted.
+payloads, and quoted Python/JSON assignments. It is also scanned for GitHub and known
+`sk-` tokens without a label, for the generated private path of ha-mcp, and for
+configured secrets of at least 8 characters with whitespace inside. Every rule reads the
+original text. Stable category markers are emitted.
 Redaction always precedes string and payload bounding.
 
 Never log or audit:
@@ -1229,9 +1320,10 @@ Never log or audit:
 - unbounded request/response payloads.
 
 If sanitation of one field raises, that field becomes
-`[REDACTED:sanitization_failure]`; the raw value is never returned or logged. Existing
-markers are not reprocessed. System Log redaction telemetry contains only the applied
-flag, field count, bounded unique categories, and fail-closed state.
+`[REDACTED:sanitization_failure]`; the raw value is never returned or logged. Text
+that itself looks like a marker is never trusted: it becomes
+`[REDACTED:redaction_marker_collision]`. System Log redaction telemetry contains only
+the applied flag, field count, bounded unique categories, and fail-closed state.
 
 `redaction_enabled` must remain true; startup validation rejects false.
 
@@ -1334,7 +1426,7 @@ envelope containing safe operational data:
 - redaction and configuration-validation state;
 - tool-call, retry, and timeout counts.
 - safe provider-routing counters and `standard_ha_mcp_delegation`, which is
-  `available` only while delegated ha-mcp reads are admitted (HAMCP-414).
+  always `retired` since 2.21.0 (HAMCP-897).
 
 It never returns the secret, tokens, headers, cookies, complete MCP endpoint
 paths, private request payloads, or raw audit/log records.
@@ -1347,7 +1439,7 @@ excluded from every pending approval and Ingress counter. The projection is
 read-only and does not rewrite the persisted record. Pre-F2 plans without a
 policy snapshot intentionally retain their legacy status-based actionability.
 
-The delegation diagnostic reflects current reality: Beta 12 verifies the Home Assistant
+Until 2.20 the delegation diagnostic worked as follows. Beta 12 verifies the Home Assistant
 MCP endpoint but does not configure or call it because Assist lacks exact mappings for
 the approved administrative reads. It must not be interpreted as a Home Assistant API
 connectivity failure. Provider failures and partial coverage remain visible; the five
@@ -1616,6 +1708,10 @@ zero. Proposal tool audit records use `access=proposal`; provider and
 governance events retain the same request and plan correlation without logging
 raw results or credentials.
 
+> For a restart carried out as a task, the evidence named below is checked inside
+> Engineering and is in no public reply. The result is in `get_execution_task`: `state`,
+> `verification_summary` and `f3_children`.
+
 For Home Assistant restart, the persisted evidence includes bounded outage
 state, the original dispatch timestamp, immutable outage-observation deadline,
 window status, earliest/latest unavailable timestamps, observation count,
@@ -1633,6 +1729,9 @@ Expected post-dispatch Core unavailability does not remain a permanent
 operational provider failure after successful recovery.
 
 ## 2.8.0 delegated-read health truthfulness
+
+> Until 2.4.2-beta.25. Since 2.21.0 the field is `retired` and the block is only `{"status": "retired"}`;
+> see the HAMCP-897 section at the top.
 
 `provider_routing.standard_ha_mcp_delegation` follows the current delegated
 ha-mcp read admission (HAMCP-414). It is `available` while at least one
@@ -1672,9 +1771,8 @@ included, counts two Core requests (the list, then the config); a YAML-mode
 dashboard counts one (the list) and reads its file. The dependency index always
 names the default dashboard `lovelace`, because Core does not list it.
 
-`get_server_health.upstream_dashboard` still describes the delegated provider,
-which the governed dashboard update path uses until HAMCP-641; the three read
-tools do not depend on it. Public error codes keep
+`get_server_health.upstream_dashboard` described the delegated provider until
+2.20 and is `retired` since 2.21.0; the three read tools never depended on it. Public error codes keep
 their `upstream_dashboard_*` names; the prefix is a legacy family name and
 does not mean the failure came from an upstream provider. A Core frame over the
 4 MiB (4,194,304-byte) websocket bound is Engineering's own refusal, reported
@@ -1763,8 +1861,8 @@ nothing for them, an administrator's release refuses them, and their target
 stays blocked. A decided release whose lock differs is not reported as done.
 A start goes on with such a decided release only if all its holds are still
 there under one owner, or if none is left. If some are gone, or the holds name
-more than one owner, the start is refused, as before, and nothing is changed.
-The way back is to restore an add-on backup; never delete a record.
+more than one owner, nothing is changed and the server opens with governed
+changes off (HAMCP-879, see below).
 
 **An unreadable lock store has its own signal (HAMCP-848).** At the recovery
 bound a pass that cannot read the lock store waits, as in 2.19.0. For changes
@@ -1852,35 +1950,116 @@ An undo, an add-on update, start, stop or options change, and every other hold
 stay until an administrator releases them. Every release of a hold is written
 to the audit log as `f3_conflict_hold_release_recorded`, also if the log
 refused at first. One release can appear in both the old and the new form, and
-twice after a crash; it is never missing.
+twice after a crash; it is never missing. An entry the log refused is counted in
+`terminal_obligations_pending` at once (HAMCP-892), not only at the next pass.
 
-**When the plan or the task record is gone.** Finished plans are removed after
-90 days. A sent child without its plan or task goes to manual review like any
-other. A change of an `input_boolean` state or of a dashboard can never be an
+**Which old records are removed (HAMCP-878).** Each start removes ended plans
+and tasks older than 90 days, but not those that something still needs: a lock,
+a held lock, a step that is not finished, or an audit entry that is owed. They
+go at the first start that finds nothing needing them any more. So an administrator can
+still recheck and release a held change after 90 days. If the start cannot read
+one of the lists that say what is needed, it removes nothing and logs
+`governance_retention_skipped`. The clean-up is the last step of a start, and a
+start that leaves governed changes refused removes nothing.
+
+**When the plan or the task record is gone.** Earlier versions removed a plan
+after 90 days also while its lock was held, and damage can lose one. A sent
+child without its plan or task goes to manual review like any other. A change of an `input_boolean` state or of a dashboard can never be an
 undo, so its own lock is released; the five operations above follow their
 24 hours; everything else stays held, because it may be an undo. A multi-step
 undo holds every key, `home_assistant:core` included, so all other governed
 changes are then refused with `lock_conflict`: look for that held undo first.
-**Nobody can clear a hold whose plan is gone (HAMCP-878).** Clear a
-manual-review hold before its plan is 90 days old. A child that was never sent
-ends as `cancelled_pre_dispatch` and gives its own locks back. If it cannot be
+**Nobody can clear a hold whose plan is already gone.** The way back is the
+whole add-on backup from before the loss. A child that was never sent ends as
+`cancelled_pre_dispatch` and gives its own locks back. Since HAMCP-880 this
+includes a backup, a reload and the restarts that stopped between taking their
+lock and storing it. If it cannot be
 proven whose lock it is, the lock stays, `undetermined_lock_count` counts it,
-and it can block unrelated changes; it does not stop a start. One corrupt task
-record still stops every start (HAMCP-879): restore an add-on backup, never
-delete a record.
+and it can block unrelated changes; it does not stop a start.
 
-**Before a downgrade to 2.4.2-beta.24.** An older version does not know these
-files and loses what they stand for, so wait until recovery has finished:
+**A plan that said "failed" although every step was verified (HAMCP-883).** The
+next start corrects it and writes `f3_plan_result_corrected` to the audit log
+first, with the plan's status and outcome before and after. Nothing is read from
+Home Assistant and nothing is sent. The whole behavior after a stop is in
+`docs/GOVERNED_EXECUTION_RECOVERY.md`, "A stop in the middle of a change".
+
+**One stored record that cannot be used (HAMCP-777, HAMCP-829, HAMCP-830).** A
+start sets one damaged change aside when the other records prove which locks it
+needs. Other changes go on after that start. `get_server_health` then answers
+with `governance.status` `degraded` and three more fields:
+
+- `damaged_records`: at most ten rows `{kind, id, state}`. `state` is
+  `unusable`, `plan_missing`, `task_missing` or `plan_and_task_missing`. No
+  content of the record is shown.
+- `damaged_record_count`: the number of all such records.
+- `damaged_records_next_step`: what to do.
+
+The three fields are absent when no record is damaged. The plan also counts as a
+projection failure, so `list_change_plans` answers with `partial: true` instead
+of failing. The state lasts until a restart finds the record usable again.
+
+A set-aside backup, reload or restart that was sent and never confirmed also
+gets the `unconfirmed_24h_release` above, but not before the time to observe its
+result and the step's last claim are over too. One that had ended with a known
+result, and stopped before its locks were released, gives them back when all of
+them have expired. In both cases locks that are not exactly the recorded ones
+stay.
+
+A record that is damaged while the server runs is named in the same three
+fields. Known limit (HAMCP-937): no approved change goes through until the
+add-on is restarted once; then the damaged change is set aside and new changes
+work.
+
+A plan that the disk could not read is not moved. It is counted in `total_plans`
+and named in `projection_failures`.
+
+While the disk cannot read a stored plan, health answers and names that plan. If
+its change has not ended, new plans are usually refused. If its change has
+started and has not ended, other approved changes are refused too, from the next
+recovery check on (about every 30 seconds). Once the file can be read, both end
+without a restart: usually after the next recovery check, at the latest after
+about five minutes. Health names the plan as damaged until the next start.
+
+In a rarer fault the disk cannot even look up the file. Then health gives no
+answer, and the list of plans can fail too, until the disk works again.
+
+**A start without that proof (HAMCP-879).** The server opens with every governed
+change and every new direct control write refused; reads work, and
+`get_server_health` names the damaged record and the next step. Restart the
+add-on once. If the state stays, restore the whole add-on backup from before the
+damage. Restore an add-on backup only when more than 24 hours have passed since
+that backup finished. If not, stop the add-on and wait before you restore. The
+add-on starts by itself after a restore. Never delete a stored record or its
+quarantine copy. The full list is in `docs/GOVERNED_EXECUTION_RECOVERY.md`,
+"Stored records that cannot be read at a start".
+
+**Before a downgrade to 2.4.2-beta.25.** 2.4.2-beta.25 is the only version that
+2.4.2-beta.26 supports going back to, and only when all three conditions of step
+4 are met. In every other case the way back is the whole add-on backup made
+before the update. Restore an add-on backup only when more than 24 hours have
+passed since that backup finished. If not, stop the add-on and wait before you
+restore. The add-on starts by itself after a restore. If you need 2.4.2-beta.24, go to 2.4.2-beta.25 first and then
+follow the rollback section of its release notes. 2.4.2-beta.25 cannot check or
+release a native add-on operation, so wait until recovery has finished:
 
 1. Approve and apply nothing new.
 2. Call `get_server_health` with `detail="compact"` and read
    `governance.f3.downgrade_inventory`.
-3. Stop the add-on while its `status` is `drained`. `pending` lists what is
-   still open, per kind.
+3. If `native_addon_holds` is not 0, release here what can be released: an older
+   version cannot do it.
+4. Stop the add-on only while all three are true:
+   - `status` is `drained`; `pending` lists what is still open, per kind;
+   - `native_addon_holds` is 0;
+   - no damaged or set-aside record exists. Each one that this start found, or
+     that was found since, counts under `parent_not_finished`, also when its
+     change finished long ago, so `status` stays `pending`. After a start with
+     governed changes off (HAMCP-879, above) `status` is `not_checked`. If a
+     damaged record was found at any time, or if you are not sure, use the
+     backup.
 
 | `pending` kind | What is still open | What ends it |
 |---|---|---|
-| `child_not_finished`, `parent_not_finished` | a change that is not finished | recovery |
+| `child_not_finished`, `parent_not_finished` | a change that is not finished, or a stored record that cannot be used | recovery; for a damaged record only the whole add-on backup from before the damage |
 | `audit_tail_undelivered`, `release_audit_owed` | audit entries the log has not taken | recovery, once the log accepts writes |
 | `hold_not_made`, `parent_cleanup_pending`, `unsent_lock_cleanup`, `finished_lock_cleanup` | a lock to hold or to give back | recovery |
 | `timed_hold_waiting` | a lock of one of the five operations | recovery, 24 hours after the send, or an administrator |
@@ -1891,5 +2070,39 @@ A later change makes the answer stale (`checked_at` says when it was read). No
 answer, an error, an answer without the inventory and `not_checked` all mean
 "not drained": wait and ask again. `permanent_holds` counts complete holds that
 recovery never ends, also that of a verified change whose plan is gone (perhaps
-an undo). They do not block the downgrade, because beta.24 keeps them. An
-undetermined lock does block it. No other older version was tested.
+an undo). They do not block the downgrade, because 2.4.2-beta.25 keeps them,
+except those that `native_addon_holds` counts. An undetermined lock does block
+it.
+
+**Native add-on operations and an older version.** This table is what tests of
+the shipped code of both versions showed. It is not a promise for 2.4.2-beta.24:
+only the records of add-on restarts were tested with it. Neither version sends
+such an operation again.
+
+| Record of a native restart | 2.4.2-beta.25 | 2.4.2-beta.24 |
+|---|---|---|
+| planned, or approved and not applied | readable; an apply is refused before anything is sent; it expires | the same |
+| sent and not finished | ends in manual review with a hold on `addon:<slug>`; the result cannot be checked | the same |
+| sent and not finished, but the task it belongs to has already ended | ends in manual review with a hold on `addon:<slug>` | stays `observing` and keeps its lock on `addon:<slug>`; nothing settles it |
+| the timed hold of a restart in manual review, also when its plan is gone | recovery gives it back 24 hours after the send | stays |
+| the lasting hold of a verified restart whose plan is gone | stays | stays |
+| finished | readable | readable |
+
+- **Two kinds of hold.** A restart that was sent and could not be confirmed goes
+  to manual review with a *timed* hold; it is `timed_hold_waiting`, and recovery
+  ends it 24 hours after the send, also when the plan is gone. A *lasting* hold
+  is that of a restart that was verified, but whose plan was gone before its
+  lock was given back. Recovery never ends it.
+- **A count that stays above 0.** `native_addon_holds` counts lasting holds
+  only. The administrator's release needs the plan (HAMCP-878). While such a
+  hold stays, governed restarts of that one add-on are refused with
+  `lock_conflict`, on every version. A downgrade is not supported then: the way
+  back is the whole add-on backup made before the update.
+- **An older version restarts add-ons through ha-mcp again**, so it needs that
+  add-on for it.
+- **2.4.2-beta.24.** Not supported directly; go to 2.4.2-beta.25 first. It does
+  not know the files in `terminal-obligations` and loses what they stand for.
+- **2.4.2-beta.23 or older.** Not supported. These versions do not know the
+  restart of Engineering itself, so they cannot read its record, not even when it
+  has finished. The way back is the whole add-on backup made before the update;
+  it also brings back the old records.

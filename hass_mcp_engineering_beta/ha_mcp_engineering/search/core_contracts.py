@@ -326,9 +326,8 @@ EXPOSURE_ASSISTANTS = ("cloud.alexa", "cloud.google_assistant", "conversation")
 # lists one ``todo_item_counts`` call reads (one page's limit).
 TODO_STATUSES = ("needs_action", "completed")
 TODO_LISTS_PER_READ = 200
-# HAMCP-591: the ``system_health`` values kept, by domain, in order (a test
-# binds them to ``providers/upstream_platform_reads.py`` ``_PLATFORM_KEYS``,
-# the ``ha_get_system_health`` twin's). Every other domain is named only.
+# HAMCP-591: the ``system_health`` values kept, by domain, in order. A test
+# pins them. Every other domain is named only.
 SYSTEM_HEALTH_KEYS = MappingProxyType({
     "homeassistant": (
         "version", "installation_type", "dev", "hassio", "docker", "virtualenv",

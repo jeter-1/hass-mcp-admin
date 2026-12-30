@@ -19,7 +19,6 @@ from ha_mcp_engineering.signed_registry import (  # noqa: E402
     AcceptedRegistryState,
     RegistryErrorCode,
     RegistryValidationError,
-    ReviewedReleaseEntry,
     TrustAnchorStore,
     ValidationStatus,
     canonical_json,
@@ -36,26 +35,6 @@ from tests.signed_registry_fixtures import (  # noqa: E402
 )
 
 
-COMPILED_REGISTRY = (
-    BETA / "ha_mcp_engineering" / "upstream_release_registry.json"
-)
-POLICY_7142 = (
-    BETA / "ha_mcp_engineering" / "upstream_tool_policy_7_14_2.json"
-)
-POLICY_920 = (
-    BETA / "ha_mcp_engineering" / "upstream_tool_policy_9_2_0.json"
-)
-# Compiled-registry provenance that the 9.2.0 entry carries and the signed
-# release model refuses as unknown fields (registry_entry_fields_invalid).
-COMPILED_ONLY_FIELDS_920 = (
-    "addon_artifact_digests",
-    "artifact_evidence_resource",
-    "artifact_evidence_sha256",
-    "source_tag_object",
-    "source_tree",
-    "strict_full_contract_fingerprint",
-    "strict_full_contract_fingerprint_model",
-)
 SIGNED_PACKAGE = (
     BETA / "ha_mcp_engineering" / "signed_registry"
 )
@@ -243,8 +222,6 @@ class SignatureAndTrustTests(unittest.TestCase):
             importers,
             {
                 "hass_mcp_engineering_beta/ha_mcp_engineering/application.py",
-                "hass_mcp_engineering_beta/ha_mcp_engineering/ha_mcp_readmission/ha_mcp.py",
-                "hass_mcp_engineering_beta/ha_mcp_engineering/ha_mcp_readmission/registry.py",
                 "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/registry.py",
                 "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/registry_models.py",
             },
@@ -551,86 +528,6 @@ class StrictModelTests(unittest.TestCase):
             b"raw untrusted registry content",
             repr(first).encode("utf-8"),
         )
-
-    def test_compiled_release_evidence_omits_local_diagnostics_explicitly(self):
-        before = COMPILED_REGISTRY.read_bytes()
-        compiled = json.loads(before)
-        # HAMCP-437: projected from the reviewed 9.2.0 entry (was 7.14.2).
-        release = next(
-            item
-            for item in compiled["releases"]
-            if item["version"] == "9.2.0"
-        )
-        policy = json.loads(POLICY_920.read_text(encoding="utf-8"))
-        restrictions = {
-            item["upstream_name"]: item["argument_restrictions"]
-            for item in policy["tools"]
-        }
-        projected = deepcopy(release)
-        projected.pop("runtime_contract_fingerprint_model")
-        # Provider dispositions are compiled-registry admission state, not
-        # signed release evidence; every compiled entry declares them
-        # (HAMCP-184 F-05).
-        projected.pop("provider_dispositions")
-        for field in COMPILED_ONLY_FIELDS_920:
-            projected.pop(field)
-        projected["tool_contracts"] = [
-            {
-                "tool_name": name,
-                **{
-                    field: item
-                    for field, item in contract.items()
-                    if field != "runtime_contract_field_fingerprints"
-                },
-                "argument_restrictions": restrictions[name],
-            }
-            for name, contract in sorted(
-                release["tool_contracts"].items()
-            )
-        ]
-        projected["provider_argument_constraints"] = [
-            {
-                "provider_id": "upstream_dashboard",
-                "tool_name": "ha_config_get_dashboard",
-                "constraints_fingerprint": release[
-                    "dashboard_attestation"
-                ]["compiled_constraints_fingerprint"],
-            }
-        ]
-
-        model = ReviewedReleaseEntry.from_mapping(projected)
-        self.assertEqual(model.server_name, release["server_name"])
-        self.assertEqual(model.version, release["version"])
-        self.assertEqual(
-            model.allowed_protocol_versions,
-            tuple(release["allowed_protocol_versions"]),
-        )
-        self.assertEqual(
-            model.source_commit,
-            release["source_commit"],
-        )
-        self.assertEqual(
-            model.image_index_digest,
-            release["image_index_digest"],
-        )
-        self.assertEqual(
-            dict(model.architecture_image_digests),
-            release["architecture_image_digests"],
-        )
-        self.assertEqual(
-            model.catalog_fingerprint,
-            release["catalog_fingerprint"],
-        )
-        self.assertEqual(model.advertised_tool_count, 77)
-        self.assertEqual(len(model.tool_contracts), 77)
-        self.assertEqual(
-            sum(
-                item.reviewed_automatic_read
-                for item in model.tool_contracts
-            ),
-            23,
-        )
-        self.assertEqual(COMPILED_REGISTRY.read_bytes(), before)
 
 
 if __name__ == "__main__":

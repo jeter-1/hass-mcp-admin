@@ -29,7 +29,6 @@ from tests.test_hamcp809_addon_lifecycle import (  # noqa: E402
     SELF,
     UPSTREAM_SLUG,
     FakeSupervisor,
-    LegacyProvider,
     gateway,
     info,
     run,
@@ -52,9 +51,8 @@ class AddonStatePlanningTests(unittest.TestCase):
         for operation, (action, before, expected) in OPERATIONS.items():
             with self.subTest(operation=operation):
                 supervisor = supervisor_for(operation)
-                legacy = LegacyProvider()
                 evidence = run(
-                    gateway(supervisor, legacy=legacy).planning_evidence(
+                    gateway(supervisor).planning_evidence(
                         operation, "core_vlc"
                     )
                 )
@@ -73,7 +71,6 @@ class AddonStatePlanningTests(unittest.TestCase):
                     baseline["target_identity"]["identity_source"],
                     "supervisor_addon_info",
                 )
-                self.assertEqual(legacy.calls, [])
                 self.assertEqual(supervisor.posts, [])
 
     def test_an_addon_already_in_the_requested_state_is_refused(self):
@@ -116,24 +113,26 @@ class AddonStatePlanningTests(unittest.TestCase):
                 )
                 self.assertEqual(supervisor.requests, [])
 
-    def test_the_upstream_addon_is_never_started_or_stopped(self):
+    def test_the_upstream_addon_is_an_ordinary_target(self):
+        # HAMCP-860: the add-on that serves ha-mcp has no rule of its own.
         for operation in OPERATIONS:
             with self.subTest(operation=operation):
-                supervisor = FakeSupervisor({UPSTREAM_SLUG: info(UPSTREAM_SLUG)})
-                with self.assertRaises(LifecycleGatewayError) as caught:
-                    run(gateway(supervisor).planning_evidence(operation, UPSTREAM_SLUG))
-                self.assertEqual(
-                    caught.exception.category,
-                    "upstream_addon_identity_unavailable",
+                state = "stopped" if operation == "start_addon" else "started"
+                supervisor = FakeSupervisor(
+                    {UPSTREAM_SLUG: info(UPSTREAM_SLUG, state=state)}
                 )
-                self.assertEqual(supervisor.requests, [])
+                evidence = run(
+                    gateway(supervisor).planning_evidence(operation, UPSTREAM_SLUG)
+                )
+                self.assertEqual(evidence["provider"]["provider"], sa.PROVIDER_ID)
+                self.assertEqual(evidence["baseline"]["target_class"], "other_addon")
 
     def test_only_the_supervisor_provider_plans_start_and_stop(self):
         for operation in OPERATIONS:
             with self.subTest(operation=operation, case="no native client"):
                 with self.assertRaises(LifecycleGatewayError) as caught:
                     run(
-                        gateway(None, legacy=LegacyProvider()).planning_evidence(
+                        gateway(None).planning_evidence(
                             operation, "core_vlc"
                         )
                     )
@@ -267,20 +266,6 @@ class AddonStateDispatchTests(unittest.TestCase):
         self.assertEqual(caught.exception.category, "indeterminate_dispatch")
         self.assertTrue(caught.exception.dispatched)
         self.assertEqual(len(supervisor.posts), 1)
-
-    def test_the_upstream_addon_is_never_dispatched(self):
-        supervisor = FakeSupervisor({})
-        with self.assertRaises(LifecycleGatewayError) as caught:
-            run(
-                gateway(supervisor).dispatch_addon_state(
-                    UPSTREAM_SLUG, action="stop", before_dispatch=lambda: None,
-                    provider=sa.PROVIDER_ID,
-                )
-            )
-        self.assertEqual(
-            caught.exception.category, "upstream_addon_identity_unavailable"
-        )
-        self.assertEqual(supervisor.requests, [])
 
 
 class AddonStateVerificationTests(unittest.TestCase):

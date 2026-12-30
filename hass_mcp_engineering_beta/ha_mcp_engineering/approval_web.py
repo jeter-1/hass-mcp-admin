@@ -30,6 +30,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 from starlette.routing import Route
 
+from . import secret_set
 from .approval_identity import (
     APPROVAL_IDENTITY_COUNTERS,
     AdministratorVerdict,
@@ -53,6 +54,8 @@ from .governance.semantic_projection import (
     length_only_pointers,
     projection_hash,
 )
+from .models.responses import shown
+from .sanitization import cut_text
 
 
 MAX_BODY_BYTES = 8_192
@@ -545,7 +548,7 @@ class IngressApprovalApplication:
             rows = []
             for review in reviews[:100]:
                 plan_id = _text(review.get("plan_id"), 64)
-                title = _text(review.get("title"), 160)
+                title = _shown(review.get("title"), 160)
                 operations, projection_error = _bounded_operation_summaries(review)
                 if "operation_summaries" in review:
                     target = (
@@ -554,8 +557,8 @@ class IngressApprovalApplication:
                         else "configuration plan with an unavailable review projection"
                     )
                 else:
-                    target = _text(review.get("target_id"), 160)
-                kind = _text(review.get("approval_kind"), 16)
+                    target = _shown(review.get("target_id"), 160)
+                kind = _shown(review.get("approval_kind"), 16)
                 rows.append(
                     "<li><a href=\"{}\">{}</a> — {} for {}</li>".format(
                         escape(f"{prefix}/plans/{plan_id}", quote=True),
@@ -591,7 +594,7 @@ class IngressApprovalApplication:
         try:
             review, csrf = await self.governance.require().issue_external_csrf(plan_id, challenge_id)
         except GovernanceError as exc:
-            explanation = escape(exc.safe_message)
+            explanation = escape(_shown(exc.safe_message))
             if exc.code.value == "configuration_projection_unreviewable":
                 explanation += (
                     " This historical or malformed record does not contain "
@@ -634,9 +637,9 @@ class IngressApprovalApplication:
             rows.append(
                 '<li><a href="{}">{}</a> — {} — {}</li>'.format(
                     escape(f"{prefix}/f3/{child_id}", quote=True),
-                    escape(child_id),
-                    escape(_text(item["operation_id"], 96)),
-                    escape(_text(item["normalized_outcome"] or item["state"], 96)),
+                    escape(_shown(item["child_id"], 128)),
+                    escape(_shown(item["operation_id"], 96)),
+                    escape(_shown(item["normalized_outcome"] or item["state"], 96)),
                 )
             )
         content = "<p>No unresolved F3 executions or holds.</p>" if not rows else "<ul>" + "".join(rows) + "</ul>"
@@ -672,6 +675,8 @@ class IngressApprovalApplication:
                 404,
             )
         token = secrets.token_urlsafe(32)
+        # HAMCP-859: the holds as this page showed them stay here with the
+        # one-time token. A hold key holds a target id, so it is in no form.
         hold_generation_binding = ",".join(
             f"{value['key']}:{value['generation']}"
             for value in item["hold_tokens"]
@@ -686,12 +691,12 @@ class IngressApprovalApplication:
             hold_generation_binding,
         )
         rows = "".join(
-            f"<tr><th>{escape(label)}</th><td><code>{escape(_text(value, 1000))}</code></td></tr>"
-            for label, value in (
+            f"<tr><th>{escape(label)}</th><td><code>{escape(_cut(value, 1000))}</code></td></tr>"
+            for label, value in _shown_rows(
                 ("Public task", item["public_task_id"]),
                 ("Plan", item["plan_id"]),
                 ("Child", item["child_id"]),
-                ("Operation / ordinal", f"{item['operation_id']} / {item['ordinal']}"),
+                ("Operation / ordinal", _Parts(item["operation_id"], " / ", item["ordinal"])),
                 ("Target", item["target"]),
                 ("Prepared hash", item["prepared_hash"]),
                 ("State", item["state"]),
@@ -703,7 +708,7 @@ class IngressApprovalApplication:
                 ("Dispatch intents", item["dispatch_count"]),
                 ("Dispatch phase", item.get("dispatch_phase", "unknown")),
                 ("Provider response", item["provider_response_received"]),
-                ("Observation / verification", f"{item['observation_count']} / {item['verification_count']}"),
+                ("Observation / verification", _Parts(item["observation_count"], " / ", item["verification_count"])),
                 ("Selective holds", item["selective_hold_keys"]),
                 ("Reason codes", item["reason_codes"]),
                 ("Current readback summary", item["last_readback_summary"]),
@@ -716,7 +721,6 @@ class IngressApprovalApplication:
                 ("csrf", token),
                 ("record_generation", item["record_generation"]),
                 ("prepared_hash", item["prepared_hash"]),
-                ("hold_generation_binding", hold_generation_binding),
             )
         )
         action_url = escape(f"{prefix}/f3/{child_id}/reconcile", quote=True)
@@ -769,19 +773,14 @@ class IngressApprovalApplication:
             if binding is None or binding[1] != principal or not hmac.compare_digest(binding[0], supplied):
                 raise ValueError
             generation = int(one("record_generation"))
-            hold_generation_binding = one("hold_generation_binding")[:2048]
-            if (
-                generation,
-                one("prepared_hash"),
-                hold_generation_binding,
-            ) != binding[2:]:
+            if (generation, one("prepared_hash")) != binding[2:4]:
                 raise ValueError
             result = await self.governance.require().f3_runtime.reconcile_child(
                 child_id=child_id,
                 action=one("action")[:64],
                 record_generation=generation,
                 prepared_hash=one("prepared_hash")[:64],
-                hold_generation_binding=hold_generation_binding,
+                hold_generation_binding=binding[4],
                 authorized_principal=principal,
             )
         except TimeoutError:
@@ -806,7 +805,7 @@ class IngressApprovalApplication:
             return self._response(
                 _page(
                     "Reconciliation refused",
-                    f"<p>{escape(exc.safe_message)}</p>",
+                    f"<p>{escape(_shown(exc.safe_message))}</p>",
                     prefix=prefix,
                 ),
                 409,
@@ -814,7 +813,7 @@ class IngressApprovalApplication:
         return self._response(
             _page(
                 "Reconciliation recorded",
-                f"<p>{escape(_text(result.get('status'), 96))}</p>"
+                f"<p>{escape(_shown(result.get('status'), 96))}</p>"
                 f'<p><a href="{escape(f"{prefix}/f3", quote=True)}">'
                 "Return to F3 reconciliation</a></p>",
                 prefix=prefix,
@@ -854,10 +853,10 @@ class IngressApprovalApplication:
                 rows.append(
                     '<li><a href="{}">{}</a> — {} — {} — {}</li>'.format(
                         escape(f"{prefix}/typed/{kind}/{task_id}", quote=True),
-                        escape(task_id),
+                        escape(_shown(item["task_id"], 32)),
                         escape(kind),
-                        escape(_text(item["entity_id"], 255)),
-                        escape(_text(item["manual_review_reason"], 96)),
+                        escape(_shown(item["entity_id"], 255)),
+                        escape(_shown(item["manual_review_reason"], 96)),
                     )
                 )
         content = (
@@ -903,6 +902,7 @@ class IngressApprovalApplication:
         token = secrets.token_urlsafe(32)
         if len(self._typed_csrf) >= 128:
             self._typed_csrf.pop(next(iter(self._typed_csrf)))
+        # HAMCP-859: the hold stays here, as for the F3 record.
         self._typed_csrf[(kind, task_id)] = (
             hashlib.sha256(token.encode()).hexdigest(),
             principal,
@@ -911,16 +911,18 @@ class IngressApprovalApplication:
             item["hold_binding"],
             item["readback_hash"],
         )
+        # One text of key and generation: the key is masked for itself.
+        hold = _Parts(*str(item["hold_binding"]).rpartition(":"))
         rows = "".join(
-            f"<tr><th>{escape(label)}</th><td><code>{escape(_text(value, 1000))}</code></td></tr>"
-            for label, value in (
+            f"<tr><th>{escape(label)}</th><td><code>{escape(_cut(value, 1000))}</code></td></tr>"
+            for label, value in _shown_rows(
                 ("Kind", kind),
                 ("Task", item["task_id"]),
                 ("Operation", item["operation_id"]),
                 ("Entity", item["entity_id"]),
                 ("Action", item["action"]),
                 ("Prepared hash", item["prepared_hash"]),
-                ("Hold", item["hold_binding"]),
+                ("Hold", hold),
                 ("Evidence deadline", item["evidence_deadline"]),
                 ("Manual review reason", item["manual_review_reason"]),
                 ("Observation attempts", item["observation_attempts"]),
@@ -934,7 +936,6 @@ class IngressApprovalApplication:
                 ("csrf", token),
                 ("record_generation", item["record_generation"]),
                 ("prepared_hash", item["prepared_hash"]),
-                ("hold_binding", item["hold_binding"]),
             )
         )
         action_url = escape(f"{prefix}/typed/{kind}/{task_id}/release", quote=True)
@@ -985,8 +986,7 @@ class IngressApprovalApplication:
             if binding is None or binding[1] != principal or not hmac.compare_digest(binding[0], supplied):
                 raise ValueError
             generation = int(one("record_generation"))
-            hold_binding = one("hold_binding")[:512]
-            if (generation, one("prepared_hash"), hold_binding) != binding[2:5]:
+            if (generation, one("prepared_hash")) != binding[2:4]:
                 raise ValueError
             service = self._typed_service(kind)
             if service is None:
@@ -995,7 +995,7 @@ class IngressApprovalApplication:
                 task_id,
                 record_generation=generation,
                 prepared_hash=one("prepared_hash")[:64],
-                hold_binding=hold_binding,
+                hold_binding=binding[4],
                 reviewed_readback_hash=binding[5],
                 authorized_principal=principal,
             )
@@ -1006,7 +1006,7 @@ class IngressApprovalApplication:
             )
         except EngineeringServerError as exc:
             return self._response(
-                _page("Hold release refused", f"<p>{escape(_text(exc.safe_message, 96))}</p>", prefix=prefix),
+                _page("Hold release refused", f"<p>{escape(_shown(exc.safe_message, 96))}</p>", prefix=prefix),
                 409,
             )
         except (UnicodeDecodeError, ValueError):
@@ -1027,10 +1027,10 @@ class IngressApprovalApplication:
         return self._response(
             _page(
                 "Hold release recorded",
-                f"<p>{escape(_text(result.get('status'), 96))}</p>"
+                f"<p>{escape(_shown(result.get('status'), 96))}</p>"
                 f"{comparison}"
                 "<p>Dispatch: none. Outcome remains "
-                f"{escape(_text(result.get('terminal_outcome'), 96))}.</p>"
+                f"{escape(_shown(result.get('terminal_outcome'), 96))}.</p>"
                 f"{_typed_audit_status(result)}"
                 f'<p><a href="{escape(f"{prefix}/typed", quote=True)}">'
                 "Return to typed hold release</a></p>",
@@ -1077,11 +1077,11 @@ class IngressApprovalApplication:
                 ("acknowledged: current defect", "acknowledged_current_defect_ids"),
             ):
                 for record_id in bucket.get(field, [])[:_MAX_RECORD_ROWS]:
-                    record_id = _text(record_id, 32)
+                    link_id = _text(record_id, 32)
                     rows.append(
                         '<li><a href="{}">{}</a> — {}</li>'.format(
-                            escape(f"{prefix}/records/{kind}/{record_id}", quote=True),
-                            escape(record_id),
+                            escape(f"{prefix}/records/{kind}/{link_id}", quote=True),
+                            escape(_shown(record_id, 32)),
                             escape(state),
                         )
                     )
@@ -1094,7 +1094,7 @@ class IngressApprovalApplication:
                 + ("<ul>" + "".join(rows) + "</ul>" if rows else "<p>None.</p>")
                 + truncated
             )
-        ledger = _text(stuck.get("ledger_status"), 32)
+        ledger = _shown(stuck.get("ledger_status"), 32)
         notice = (
             "<p>Acknowledging a record only stops its health warning. It never "
             "changes, deletes or re-enables the record.</p>"
@@ -1111,14 +1111,28 @@ class IngressApprovalApplication:
         prefix, principal = context
         kind = request.path_params["kind"]
         record_id = request.path_params["record_id"]
+        # HAMCP-900: with governed changes off this raises, and the page answers
+        # like the other governed pages.
+        governance = self.governance.require()
         view = None
         if kind in _RECORD_KINDS and _TYPED_TASK_ID.fullmatch(record_id):
             try:
-                view = self.governance.require().inspect_governance_record(
+                view = governance.inspect_governance_record(
                     record_kind=kind, record_id=record_id
                 )
-            except Exception:
-                view = None
+            except Exception as exc:
+                if getattr(exc, "code", None) not in (
+                    "change_plan_not_found",
+                    "execution_task_not_found",
+                ):
+                    return self._response(
+                        _page("Record could not be read",
+                              "<p>The server could not look up this record, so it "
+                              "is not known whether it exists. Nothing was changed. "
+                              "Try again.</p>",
+                              prefix=prefix),
+                        503,
+                    )
         if view is None:
             return self._response(
                 _page("Record unavailable",
@@ -1239,7 +1253,7 @@ class IngressApprovalApplication:
         if status == "refused":
             return self._response(
                 _page("Acknowledgement refused",
-                      f"<p>{escape(_text(result.get('refusal_reason'), 64))}</p>"
+                      f"<p>{escape(_shown(result.get('refusal_reason'), 64))}</p>"
                       "<p>Nothing was recorded.</p>" + back, prefix=prefix),
                 409,
             )
@@ -1248,7 +1262,7 @@ class IngressApprovalApplication:
             # is confirmed by the next acknowledgement or a restart.
             return self._response(
                 _page("Acknowledgement pending",
-                      f"<p>{escape(_text(result.get('refusal_reason'), 64))}</p>"
+                      f"<p>{escape(_shown(result.get('refusal_reason'), 64))}</p>"
                       "<p>The decision is stored but is not in effect. It takes "
                       "effect only when its audit event is written.</p>" + back,
                       prefix=prefix),
@@ -1257,7 +1271,7 @@ class IngressApprovalApplication:
         audit = "recorded" if result.get("audit_recorded") else "not recorded"
         return self._response(
             _page("Decision recorded",
-                  f"<p>{escape(status)}</p><p>The record itself was not changed. "
+                  f"<p>{escape(_shown(result.get('status'), 32))}</p><p>The record itself was not changed. "
                   f"Audit: {escape(audit)}.</p>" + back, prefix=prefix)
         )
 
@@ -1334,7 +1348,7 @@ class IngressApprovalApplication:
             return self._response(
                 _page(
                     "Approval refused",
-                    f"<p>{escape(exc.safe_message)}</p>",
+                    f"<p>{escape(_shown(exc.safe_message))}</p>",
                     prefix=prefix,
                 ),
                 409,
@@ -1363,7 +1377,7 @@ class IngressApprovalApplication:
         return self._response(
             _page(
                 "Approval decision recorded",
-                f"<p>The exact governed plan was <strong>{escape(status)}</strong>.</p>"
+                f"<p>The exact governed plan was <strong>{escape(_shown(result.get('status'), 32))}</strong>.</p>"
                 + follow_up,
                 prefix=prefix,
             )
@@ -1389,7 +1403,73 @@ def create_approval_application(
     ).create()
 
 
-def _text(value: Any, limit: int) -> str:
+class _Parts(tuple):
+    """Values that a page shows as one text. Each is masked for itself."""
+
+    def __new__(cls, *values: Any) -> "_Parts":
+        return super().__new__(cls, values)
+
+
+def _separated(values: Any) -> list[Any]:
+    parts: list[Any] = []
+    for value in values:
+        parts.extend((", ", value) if parts else (value,))
+    return parts
+
+
+def _shown_rows(*rows: tuple[str, Any]):
+    """The rows of a table with each stored or live value masked, not cut."""
+
+    for label, value in rows:
+        if isinstance(value, _Parts):
+            yield label, "".join(str(shown(part)) for part in value)
+        else:
+            yield label, shown(value)
+
+
+def _cut(value: Any, limit: int | None = None) -> str:
+    """Masked ``value`` as text. A cut never leaves a part of a marker."""
+
+    text = _text(value, None)
+    return text if limit is None else cut_text(text, limit)
+
+
+def _shown(value: Any, limit: int | None = None) -> str:
+    """A stored or live value as a page shows it (HAMCP-779, 761, 859).
+
+    Masked as the single value it is, then made a text, then cut. For shown
+    text only: a form value, a link and a comparison take the value itself.
+    """
+
+    return _cut(shown(value), limit)
+
+
+def _shown_path(path: Any) -> tuple[str, bool]:
+    """A JSON pointer as a page shows it, and whether a part is hidden.
+
+    It is read as a whole and part by part, there with ``~1`` and ``~0``
+    undone: a ``/`` inside a key is written ``~1``. When the two readings hide
+    different text, the whole path is hidden.
+    """
+
+    text = str(path)
+    whole = shown(text)
+    parts = []
+    for part in text.split("/"):
+        plain = part.replace("~1", "/").replace("~0", "~")
+        safe = shown(plain)
+        parts.append(
+            part if safe == plain else safe.replace("~", "~0").replace("/", "~1")
+        )
+    by_part = "/".join(parts)
+    if whole == text:
+        return by_part, by_part != text
+    if by_part == text or by_part == whole:
+        return whole, True
+    return secret_set.marker(), True
+
+
+def _text(value: Any, limit: int | None) -> str:
     raw = str(value or "")
     safe = "".join(
         character
@@ -1419,20 +1499,20 @@ def _render_record_view(view: dict[str, Any]) -> str:
         ("Policy class", view.get("policy_class")),
         ("Failure reason code", failure.get("reason_code")),
         ("Failure category", failure.get("category")),
-        ("Unreadable fields", ", ".join(str(item) for item in view.get("unreadable_fields") or []) or "none"),
+        ("Unreadable fields", _Parts(*_separated(view.get("unreadable_fields") or [])) if view.get("unreadable_fields") else "none"),
         ("Acknowledgement", acknowledgement.get("state")),
         ("Classification", acknowledgement.get("classification")),
         ("Audit pending", acknowledgement.get("audit_pending")),
         ("Fingerprint", view.get("record_fingerprint")),
     )
     table = "".join(
-        f"<tr><th>{escape(label)}</th><td><code>{escape(_text(value, 160))}</code></td></tr>"
-        for label, value in rows
+        f"<tr><th>{escape(label)}</th><td><code>{escape(_cut(value, 160))}</code></td></tr>"
+        for label, value in _shown_rows(*rows)
     )
     events = "".join(
         "<li>{} ({})</li>".format(
-            escape(_text(event.get("event"), 96)),
-            escape(_text(event.get("result_status") or event.get("state_after"), 64)),
+            escape(_shown(event.get("event"), 96)),
+            escape(_shown(event.get("result_status") or event.get("state_after"), 64)),
         )
         for event in (view.get("events") or [])[:_MAX_RECORD_EVENTS]
         if isinstance(event, dict)
@@ -1448,7 +1528,8 @@ def _render_record_view(view: dict[str, Any]) -> str:
 def _typed_state_value(value: Any, *, requested: bool) -> str:
     if value is None:
         return "any" if requested else "not reported"
-    return _text(str(value), 64)
+    # The mask reads the value itself; the verdict beside it never this text.
+    return _cut(str(shown(value)), 64)
 
 
 def _typed_audit_status(result: Any) -> str:
@@ -1462,7 +1543,7 @@ def _typed_audit_status(result: Any) -> str:
     }.get(reason, "not confirmed")
     return (
         '<p class="typed-audit-status">Audit entry: not recorded ('
-        f"{escape(_text(reason or 'unknown', 32))}: {escape(detail)}).</p>"
+        f"{escape(_shown(reason or 'unknown', 32))}: {escape(detail)}).</p>"
     )
 
 
@@ -1471,7 +1552,7 @@ def _typed_state_comparison(rows: Any, matches: bool, read_label: str) -> str:
 
     body = "".join(
         "<tr><th>{}</th><td><code>{}</code></td><td><code>{}</code></td><td>{}</td></tr>".format(
-            escape(_text(field, 32)),
+            escape(_shown(field, 32)),
             escape(_typed_state_value(requested, requested=True)),
             escape(_typed_state_value(read, requested=False)),
             "same" if requested is None or requested == read else "<strong>DIFFERENT</strong>",
@@ -1781,15 +1862,17 @@ def _bounded_dashboard_review(
 def _summary_scalar(value: Any, limit: int) -> str:
     if isinstance(value, (dict, list, tuple, set)):
         return "[structured value omitted]"
-    return _text(value, limit)
+    return _shown(value, limit)
 
 
 def _operation_target(operation: dict[str, Any]) -> tuple[str, str]:
     target_type = operation.get("resource_type") or "unknown"
     if target_type == "helper" and operation.get("helper_type"):
         target_type = f"helper/{_summary_scalar(operation.get('helper_type'), 32)}"
+    else:
+        target_type = _summary_scalar(target_type, 64)
     target_id = operation.get("target_id") or "unknown"
-    return _summary_scalar(target_type, 64), _summary_scalar(target_id, 160)
+    return _cut(target_type, 64), _summary_scalar(target_id, 160)
 
 
 def _operation_dependencies(operation: dict[str, Any]) -> str:
@@ -1819,13 +1902,32 @@ def _operation_risk(operation: dict[str, Any]) -> tuple[str, str]:
     return _summary_scalar(level or "unknown", 32), "; ".join(safe_reasons) or "none reported"
 
 
+_HIDDEN_IN_PROJECTION = (
+    "A secret is hidden in the values below. The approval covers the stored "
+    "values, hidden parts included."
+)
+
+
+def _hides_a_value(snapshot: Any) -> bool:
+    if not isinstance(snapshot, dict) or snapshot.get("state") != "value":
+        return False
+    value = snapshot.get("value")
+    return shown(value) is not value
+
+
 def _render_projection_snapshot(snapshot: dict[str, Any]) -> str:
+    """One checked value of a projection.
+
+    The projection was checked as it is stored. Only this copy is masked,
+    before it becomes JSON text, keys included.
+    """
+
     state = snapshot.get("state")
     if state == "absent":
         return "<em>absent</em>"
     if state == "redacted":
         categories = ", ".join(
-            str(item) for item in snapshot.get("categories", [])
+            _shown(str(item)) for item in snapshot.get("categories", [])
         )
         return (
             "<strong>Protected value changed</strong> "
@@ -1841,9 +1943,11 @@ def _render_projection_snapshot(snapshot: dict[str, Any]) -> str:
         else:
             size = f"{length} character" + ("" if length == 1 else "s")
         return f"<strong>Value not shown</strong> <code>({size})</code>"
+    value = snapshot.get("value")
+    masked = shown(value)
     try:
         encoded = json.dumps(
-            snapshot.get("value"),
+            masked,
             sort_keys=True,
             indent=2,
             ensure_ascii=False,
@@ -1854,9 +1958,14 @@ def _render_projection_snapshot(snapshot: dict[str, Any]) -> str:
     safe = escape(encoded)
     if len(encoded) <= 200 and "\n" not in encoded:
         return f"<code>{safe}</code>"
+    # With a hidden part neither "complete" nor the size of the value is said.
+    heading = (
+        f"Inspect complete value ({len(encoded.encode('utf-8'))} UTF-8 bytes)"
+        if masked is value
+        else "A secret is hidden here"
+    )
     return (
-        "<details><summary>Inspect complete value "
-        f"({len(encoded.encode('utf-8'))} UTF-8 bytes)</summary>"
+        f"<details><summary>{heading}</summary>"
         f"<pre><code>{safe}</code></pre></details>"
     )
 
@@ -1874,12 +1983,12 @@ def _render_complete_semantic_projection(
     binding = projection.get("binding", {})
     changes = projection.get("changes", [])
     identity_rows = (
-        ("Projection schema", projection.get("projection_schema_version")),
+        ("Projection schema", shown(projection.get("projection_schema_version"))),
         ("Projection complete", projection.get("projection_complete")),
-        ("Policy classification", risk.get("policy_classification")),
+        ("Policy classification", shown(risk.get("policy_classification"))),
         (
             "Physical impact",
-            risk.get("physical_impact_classification"),
+            shown(risk.get("physical_impact_classification")),
         ),
         ("Projection hash", binding.get("projection_hash")),
         ("Prepared configuration hash", binding.get("prepared_config_hash")),
@@ -1887,20 +1996,28 @@ def _render_complete_semantic_projection(
     )
     identity = "<table>" + "".join(
         "<tr><th>{}</th><td><code>{}</code></td></tr>".format(
-            escape(label), escape(_text(str(value), 256))
+            escape(label), escape(_cut(str(value), 256))
         )
         for label, value in identity_rows
     ) + "</table>"
+    hidden = False
     if not changes:
         change_table = "<p>No semantic configuration changes.</p>"
     else:
         rows = []
         for change in changes:
+            path, path_hidden = _shown_path(change.get("path"))
+            hidden = (
+                hidden
+                or path_hidden
+                or _hides_a_value(change.get("before"))
+                or _hides_a_value(change.get("after"))
+            )
             rows.append(
                 "<tr><td><code>{}</code></td><td>{}</td>"
                 "<td>{}</td><td>{}</td></tr>".format(
-                    escape(str(change.get("path"))),
-                    escape(str(change.get("change_type"))),
+                    escape(path),
+                    escape(_shown(str(change.get("change_type")))),
                     _render_projection_snapshot(change.get("before", {})),
                     _render_projection_snapshot(change.get("after", {})),
                 )
@@ -1911,9 +2028,14 @@ def _render_complete_semantic_projection(
             + "".join(rows)
             + "</table>"
         )
+    heading = (
+        f"<h4>Semantic changes</h4><p><strong>{_HIDDEN_IN_PROJECTION}</strong></p>"
+        if hidden
+        else "<h4>Complete semantic changes</h4>"
+    )
     return (
         "<h4>Authoritative semantic approval projection</h4>"
-        f"{identity}<h4>Complete semantic changes</h4>{change_table}"
+        f"{identity}{heading}{change_table}"
     )
 
 
@@ -1923,7 +2045,15 @@ def _render_complete_dashboard_projection(
     """Render complete inert JSON for every declared dashboard patch unit."""
 
     rows: list[str] = []
+    hidden = False
     for operation in operations:
+        path, path_hidden = _shown_path(operation.get("path"))
+        hidden = (
+            hidden
+            or path_hidden
+            or _hides_a_value(operation.get("previous"))
+            or _hides_a_value(operation.get("proposed"))
+        )
         rows.append(
             "<li><table>"
             "<tr><th>Operation ID</th><td><code>{}</code></td></tr>"
@@ -1931,17 +2061,23 @@ def _render_complete_dashboard_projection(
             "<tr><th>Exact path</th><td><code>{}</code></td></tr>"
             "</table><h4>Existing target</h4>{}"
             "<h4>Approved target</h4>{}</li>".format(
-                escape(str(operation.get("operation_id"))),
-                escape(str(operation.get("operation"))),
-                escape(str(operation.get("path"))),
+                escape(_shown(str(operation.get("operation_id")))),
+                escape(_shown(str(operation.get("operation")))),
+                escape(path),
                 _render_projection_snapshot(operation.get("previous", {})),
                 _render_projection_snapshot(operation.get("proposed", {})),
             )
         )
+    notice = (
+        "Dashboard values below are untrusted inert data and are not executed "
+        f"by this page. <strong>{_HIDDEN_IN_PROJECTION}</strong>"
+        if hidden
+        else "Dashboard values below are untrusted inert data. They are displayed "
+        "completely for approval and are not executed by this page."
+    )
     return (
         "<h2>Complete declared dashboard changes</h2>"
-        "<p>Dashboard values below are untrusted inert data. They are displayed "
-        "completely for approval and are not executed by this page.</p><ol>"
+        f"<p>{notice}</p><ol>"
         + "".join(rows)
         + "</ol>"
     )
@@ -2133,6 +2269,11 @@ def _render_safety_critical(
 
 def _render_review(prefix: str, review: dict[str, Any], csrf: str) -> str:
     def row(label: str, value: Any) -> str:
+        text = next(_shown_rows((label, value)))[1]
+        return f"<tr><th>{escape(label)}</th><td><code>{escape(_cut(text, 2_000))}</code></td></tr>"
+
+    def made_here(label: str, value: Any) -> str:
+        # An id or a hash that the server makes itself is never masked.
         return f"<tr><th>{escape(label)}</th><td><code>{escape(_text(value, 2_000))}</code></td></tr>"
 
     operation_summaries, operation_projection_error = (
@@ -2150,8 +2291,8 @@ def _render_review(prefix: str, review: dict[str, Any], csrf: str) -> str:
     rows = [
         row("Title", review.get("title")),
         row("Description", review.get("description")),
-        row("Plan ID", review.get("plan_id")),
-        row("Exact plan hash", review.get("plan_hash")),
+        made_here("Plan ID", review.get("plan_id")),
+        made_here("Exact plan hash", review.get("plan_hash")),
         row("Plan version", review.get("plan_version")),
         row("Approval kind", review.get("approval_kind")),
         row(
@@ -2173,7 +2314,7 @@ def _render_review(prefix: str, review: dict[str, Any], csrf: str) -> str:
                     else (
                         "review projection unavailable"
                         if has_operation_projection or has_dashboard_projection
-                        else f"{review.get('target_type')}: {review.get('target_id')}"
+                        else _Parts(review.get("target_type"), ": ", review.get("target_id"))
                     )
                 )
             ),
@@ -2183,7 +2324,7 @@ def _render_review(prefix: str, review: dict[str, Any], csrf: str) -> str:
         row("Risk delta", review.get("risk_delta")),
         row("Physical consequence", review.get("physical_consequence")),
         row("Policy reason codes", review.get("policy_reason_codes")),
-        row("Policy decision hash", review.get("policy_decision_hash")),
+        made_here("Policy decision hash", review.get("policy_decision_hash")),
         row("Administrator action", review.get("approval_action")),
         row("Approval bundle state", review.get("approval_bundle_state")),
         row(
@@ -2201,8 +2342,8 @@ def _render_review(prefix: str, review: dict[str, Any], csrf: str) -> str:
         rows.extend(
             [
                 row("Original apply timestamp", review.get("original_apply_timestamp")),
-                row("Current post-apply fingerprint", review.get("current_post_apply_fingerprint")),
-                row("Snapshot fingerprint", review.get("snapshot_fingerprint")),
+                made_here("Current post-apply fingerprint", review.get("current_post_apply_fingerprint")),
+                made_here("Snapshot fingerprint", review.get("snapshot_fingerprint")),
                 row("Rollback target", review.get("rollback_target")),
             ]
         )
@@ -2238,7 +2379,7 @@ def _render_review(prefix: str, review: dict[str, Any], csrf: str) -> str:
         change_table = "<h2>Bounded change summary</h2><table><tr><th>Field</th><th>Before</th><th>After</th></tr>" + change_rows + "</table>"
     else:
         change_table = "<h2>Bounded change summary</h2><p>No changed-field summary is available.</p>"
-    warnings = "".join(f"<li>{escape(_text(value, 500))}</li>" for value in (review.get("warnings") or [])[:20])
+    warnings = "".join(f"<li>{escape(_shown(value, 500))}</li>" for value in (review.get("warnings") or [])[:20])
     warning_block = f"<h2>Warnings</h2><ul>{warnings}</ul>" if warnings else "<h2>Warnings</h2><p>None reported.</p>"
     hidden = "".join(
         f'<input type="hidden" name="{escape(name, quote=True)}" value="{escape(_text(value, 256), quote=True)}">'

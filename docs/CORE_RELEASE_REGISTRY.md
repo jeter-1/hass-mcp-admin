@@ -5,6 +5,12 @@ scope ends here; remaining work is review, release preparation and acceptance.
 Historical RC receipts remain evidence for their exact source/Core pairing.
 This document is an implementation and operator contract, not release authority.
 
+> **Note, 2.21.0** (2026-12-28, HAMCP-652). Engineering no longer uses
+> ha-mcp: no tool is delegated to it, its release registry is deleted, and no CI
+> lane pairs a Core with it. What this document says about ha-mcp adapters,
+> delegated reads and pairing with an ha-mcp version describes versions until
+> 2.4.2-beta.25. The signed Core registry goes on unchanged.
+
 ## What changes for a later Core release
 
 > **2.15.0 (Engineering 2.4.2-beta.19), [ADR-025](architecture/ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md).**
@@ -802,7 +808,7 @@ still enforces `surface_denied`, which is runtime-only process state with no
 journal field, so CI cannot see it. The signed registry still gates runtime
 admission. Local mode limit: `LANE_CORES` and `PREDECESSORS` in the
 `scripts/core_*_local.py` lanes do not name a Core until the registry signs it, so
-a rotated-but-unsigned current such as 2026.12.2 is not a local-mode Core there.
+a rotated-but-unsigned current such as 2026.12.3 is not a local-mode Core there.
 
 Disable **Automated Core release evidence** in Actions to stop detection. Manual
 binding PRs and the existing signing runbook remain available. Preparation no

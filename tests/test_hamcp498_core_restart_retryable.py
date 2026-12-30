@@ -61,11 +61,6 @@ class RealRuntimeRestartWindowTests(unittest.IsolatedAsyncioTestCase):
         )
         self.gateway, self.app = readmission.gateway_for(self.runtime)
 
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     def assert_window(self, payload: dict, state: str) -> None:
         self.assertFalse(payload["success"])
         self.assertEqual(payload["error"], "CoreCapabilityUnavailable")
@@ -137,11 +132,6 @@ class RealRuntimeRestartWindowTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RealRuntimeUnsupportedTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     async def test_a_missing_capability_on_a_stable_runtime_stays_non_retryable(self):
         partial = [
             item for item in core9._core_2026_9_evidence()
@@ -217,11 +207,6 @@ def recovery(state, *, retired_at=RETIRED, restored_at=None):
 
 
 class RecoveryStateMatrixTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities
-
-        replace_dynamic_upstream_capabilities((), {})
-
     async def refused(self, runtime) -> dict:
         gateway, app = readmission.gateway_for(runtime)
         payload = await call(gateway, "list_areas")

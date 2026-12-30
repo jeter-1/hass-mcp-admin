@@ -12,9 +12,7 @@ from .sanitization import marker_collision_health
 from .capabilities import (
     BETA_NATIVE_CAPABILITIES,
     CAPABILITIES,
-    delegated_tool_status,
-    delegated_tools_admitted,
-    dynamic_upstream_capabilities,
+    ha_mcp_retired_status,
 )
 from .version import SERVER_ID, SERVER_NAME, SERVER_VERSION
 
@@ -32,8 +30,6 @@ class HealthRegistry:
     integrity: Any = None
     incident: Any = None
     handoff: Any = None
-    upstream_dashboard: Any = None
-    upstream_read_gateway: Any = None
     core_readmission: Any = None
     fan_operations: Any = None
     power_operations: Any = None
@@ -52,8 +48,6 @@ class HealthRegistry:
         integrity=None,
         incident=None,
         handoff=None,
-        upstream_dashboard=None,
-        upstream_read_gateway=None,
         core_readmission=None,
         fan_operations=None,
         power_operations=None,
@@ -71,8 +65,6 @@ class HealthRegistry:
         self.integrity = integrity
         self.incident = incident
         self.handoff = handoff
-        self.upstream_dashboard = upstream_dashboard
-        self.upstream_read_gateway = upstream_read_gateway
         self.core_readmission = core_readmission
         self.fan_operations = fan_operations
         self.power_operations = power_operations
@@ -100,18 +92,6 @@ class HealthRegistry:
         *, governance_summary: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         metrics = METRICS.snapshot()
-        upstream_read_gateway = (
-            self.upstream_read_gateway.health_projection()
-            if self.upstream_read_gateway
-            else {
-                "configured": False,
-                "initialized": False,
-                "generic_delegation_available": False,
-                "dynamically_exposed_count": 0,
-                "writes_allowed": False,
-                "direct_ha_fallback_allowed": False,
-            }
-        )
         return {
             "server": {"id": SERVER_ID, "name": SERVER_NAME, "version": SERVER_VERSION},
             "runtime": "home_assistant_addon" if self.settings and self.settings.ha_url == "http://supervisor/core" else "standalone",
@@ -133,14 +113,12 @@ class HealthRegistry:
             "mcp_operation_count": metrics["mcp_operation_count"],
             "mcp_operation_methods": metrics["mcp_operation_methods"],
             "registered_tool_count": (
-                len(CAPABILITIES)
-                + len(BETA_NATIVE_CAPABILITIES)
-                + len(dynamic_upstream_capabilities())
+                len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES)
             ),
             "engineering_registered_tool_count": (
                 len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES)
             ),
-            "dynamic_upstream_tool_count": len(dynamic_upstream_capabilities()),
+            "dynamic_upstream_tool_count": 0,
             "audit": self.audit.state() if self.audit else {"enabled": False, "configured": False},
             # HAMCP-205: refused Ingress approval attempts (no identity, not an
             # administrator, role lookup failed) since process start. Counts only.
@@ -163,11 +141,8 @@ class HealthRegistry:
             "domain_outcome_counts": metrics["domain_outcome_counts"],
             "provider_routing": {
                 **metrics["provider_routing"],
-                # HAMCP-414: reported from the current delegated-read
-                # admission, not a fixed value.
-                "standard_ha_mcp_delegation": (
-                    "available" if delegated_tools_admitted() else "unavailable"
-                ),
+                # HAMCP-897: no tool is delegated to ha-mcp any more.
+                "standard_ha_mcp_delegation": "retired",
                 "direct_fallback_requires_explicit_policy": True,
                 "approved_direct_read_tools": [
                     "search_entities",
@@ -178,37 +153,11 @@ class HealthRegistry:
                 ],
                 "standard_ha_mcp_exact_mapping_count": 0,
             },
-            "upstream_dashboard": (
-                self.upstream_dashboard.health_snapshot()
-                if self.upstream_dashboard
-                else {
-                    "configured": False,
-                    "credential_present": False,
-                    "reachable": False,
-                    "capability_status": "unconfigured",
-                    "trust_mode": None,
-                    "trust_profile": None,
-                    "reviewed_contract_match": False,
-                    "expected_input_schema_fingerprint": None,
-                    "observed_input_schema_fingerprint": None,
-                    "input_schema_match": False,
-                    "expected_reviewed_security_contract_fingerprint": None,
-                    "observed_reviewed_security_contract_fingerprint": None,
-                    "reviewed_security_contract_match": False,
-                    "expected_fixture_runtime_descriptor_fingerprint": None,
-                    "expected_published_runtime_descriptor_fingerprint": None,
-                    "observed_runtime_descriptor_fingerprint": None,
-                    "runtime_descriptor_match": False,
-                    "published_runtime_descriptor_match": False,
-                    "runtime_descriptor_drift": "not_observed",
-                    "argument_constraints_active": True,
-                    "screenshots_allowed": False,
-                    "preference_writes_allowed": False,
-                    "writes_allowed": False,
-                }
-            ),
-            "upstream_read_gateway": upstream_read_gateway,
-            "delegated_tools": delegated_tool_status(upstream_read_gateway),
+            # HAMCP-897: the three ha-mcp blocks stay for readers of the old
+            # keys. Not a failure: whether an address is set changes nothing.
+            "upstream_dashboard": ha_mcp_retired_status(),
+            "upstream_read_gateway": ha_mcp_retired_status(),
+            "delegated_tools": ha_mcp_retired_status(),
             "home_assistant_core_authority": (
                 self.core_readmission.health_projection()
                 if self.core_readmission
@@ -309,6 +258,9 @@ COMPACT_HEALTH_PATHS: dict[str, Any] = {
                 "manual_review_warning",
                 # HAMCP-811: why governance is pending, and for how long.
                 "status", "pending_reason", "pending_fields",
+                # HAMCP-829: which records cannot be used, and the way back.
+                "damaged_records", "damaged_record_count",
+                "damaged_records_next_step",
                 "historical_validation",
             )
         },
@@ -356,6 +308,35 @@ KEEP_LAST_HEALTH_PATHS = frozenset(_kept_paths(COMPACT_HEALTH_PATHS, ("data",)))
 def compact_health(full: dict[str, Any]) -> dict[str, Any]:
     """The compact answer: the full answer's values at the kept paths, in its order."""
     return {**_project(full, COMPACT_HEALTH_PATHS), "full_detail_available": True}
+
+
+# HAMCP-893: the health sections that can be read alone, with the governance
+# keys that say whether the section is settled yet.
+HEALTH_SECTIONS: dict[str, dict[str, Any]] = {
+    "operational_administration": {
+        "governance": {
+            "status": True,
+            "pending_reason": True,
+            "pending_fields": True,
+            "operational_administration": True,
+        },
+    },
+}
+
+
+def health_section(full: dict[str, Any], section: str) -> dict[str, Any]:
+    """One section of the full answer, at the full answer's own path.
+
+    ``available`` is false when the full answer has no such section either.
+    """
+    kept = _project(full, HEALTH_SECTIONS[section])
+    governance = kept.get("governance")
+    return {
+        "section": section,
+        "available": isinstance(governance, dict) and section in governance,
+        **kept,
+        "full_detail_available": True,
+    }
 
 
 HEALTH = HealthRegistry()

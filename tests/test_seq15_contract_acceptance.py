@@ -885,7 +885,9 @@ class DashboardContentReadTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reads_the_forced_config_and_binds_engineering_config_hash(self):
         from ha_mcp_engineering.governance.runtime import _dashboard_content_fingerprint_reader
-        from ha_mcp_engineering.providers.upstream_dashboard import _engineering_config_hash
+        from ha_mcp_engineering.providers.dashboard_results import (
+            _engineering_config_hash,
+        )
         config, seen = {"title": "Seq15 ", "views": [{"cards": []}]}, []
         socket = self.Socket(config)
         read = _dashboard_content_fingerprint_reader(seq15.DashboardContentRead(socket, seen), 60_000)

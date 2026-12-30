@@ -45,11 +45,10 @@ from ha_mcp_engineering.errors import (  # noqa: E402
 )
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
 from ha_mcp_engineering.history_slices import contracts as c  # noqa: E402
-from ha_mcp_engineering.history_slices import native  # noqa: E402
+from ha_mcp_engineering.history_slices import native, service  # noqa: E402
 from ha_mcp_engineering.history_slices.service import HistorySliceService, ReadSlots  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.observability import GATEWAY_CONSUMERS, RuntimeMetrics  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
 
 
@@ -319,16 +318,13 @@ class ReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((client.calls, reader.core_reads), ([], 0))
 
     def test_factory_shares_one_client_and_carries_the_gateway_redaction_set(self):
-        endpoint = f"http://local-ha-mcp:9583/{ENDPOINT_SECRET}/mcp"
-        factory = native.reader_factory(settings(upstream_dashboard_mcp_url=endpoint))
+        factory = native.reader_factory(settings())
         first, second = factory(), factory()
         self.assertIsNot(first, second)
         self.assertIs(first.client, second.client)
         self.assertIsInstance(first.client, HomeAssistantRestClient)
         self.assertEqual(first.core_reads, 0)
-        self.assertEqual(first.known_secrets[:2], (ACCESS_SECRET, HA_TOKEN))
-        self.assertTrue(any(ENDPOINT_SECRET in secret for secret in first.known_secrets[2:]))
-        self.assertEqual(native.reader_factory(settings())().known_secrets, (ACCESS_SECRET, HA_TOKEN))
+        self.assertEqual(first.known_secrets, (ACCESS_SECRET, HA_TOKEN))
         self.assertEqual((first.version, first.contract), (c.NATIVE_VERSION, native.CONTRACT))
         self.assertEqual(c.REVIEWED_VERSIONS, {c.NATIVE_VERSION})
 
@@ -638,8 +634,6 @@ class NativeServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.telemetry.audit_context["upstream_calls"], 1)
         self.assertEqual(self.telemetry.audit_context["failure"], "core_read_timeout")
         # No delegated history route remains anywhere in the package.
-        self.assertFalse(hasattr(gateway_module.UpstreamReadGateway, "history_reader"))
-        self.assertFalse(hasattr(gateway_module, "HistoryReader"))
         for path in PACKAGE.rglob("*.py"):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
@@ -683,20 +677,6 @@ class GatewayConsumerTests(unittest.TestCase):
         self.assertEqual(sum(split.values()), metrics.provider_requests["upstream_read_gateway"])
         metrics.reset()
         self.assertEqual(metrics.snapshot()["provider_routing"]["upstream_read_gateway_requests_by_consumer"], {})
-
-    def test_each_request_has_one_consumer_class(self):
-        consumer = gateway_module._gateway_consumer
-        self.assertEqual(consumer(None, "ha_synthetic"), "unattributed")
-        telemetry, token = begin_request()
-        try:
-            telemetry.tool_name = "ha_synthetic"
-            self.assertEqual(consumer(telemetry, "ha_synthetic"), "delegated_tool")
-            telemetry.tool_name = "get_synthetic"
-            self.assertEqual(consumer(telemetry, "ha_synthetic"), "engineering_tool")
-            telemetry.audit_context["parent_request_id"] = "synthetic-parent"
-            self.assertEqual(consumer(telemetry, "ha_synthetic"), "internal_reader")
-        finally:
-            end_request(token)
 
 
 # -- parity with the delegated route (P1, P4) ----------------------------------------
@@ -918,6 +898,13 @@ class CatalogParityTests(unittest.IsolatedAsyncioTestCase):
         row = next(item for item in CAPABILITY_PROVIDER_MATRIX if item["tool"] == "get_history_slices")
         self.assertEqual((row["direct_ha_coverage"], row["fallback_policy"]), ("reviewed_fixed_reads", "none"))
         self.assertEqual(c.UPSTREAM_TOOL, "core_history_period")
+
+    def test_history_slices_are_not_bound_to_an_upstream_release(self):
+        # HAMCP-511: get_history_slices reads Core natively; no ha-mcp
+        # release, parser row or gateway reader admits it.
+        self.assertEqual(c.REVIEWED_VERSIONS, frozenset({c.NATIVE_VERSION}))
+        self.assertNotIn("9.2.0", c.REVIEWED_VERSIONS)
+        self.assertFalse(hasattr(service, "_PARSERS"))
 
 
 if __name__ == "__main__":

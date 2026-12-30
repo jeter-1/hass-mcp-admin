@@ -30,26 +30,23 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 from tests import test_hamcp481_native_search_engine as w3  # noqa: E402
-from tests import test_hamcp501_search_subcall_readers as w4  # noqa: E402
 from tests.config_files_fixtures import ConfigTree, dump, failed_reader  # noqa: E402
 from tests.test_hamcp481_native_search_engine import reasons_of  # noqa: E402
 from tests.test_hamcp476_automation_run_counts import (  # noqa: E402
     ACCESS_SECRET, HA_TOKEN, settings as gateway_settings)
-from tests.test_hamcp501_native_search_cutover import NativeBase  # noqa: E402
-from ha_mcp_engineering.configuration import parse_upstream_dashboard_endpoint  # noqa: E402
+from tests.test_hamcp501_native_search_cutover import NativeBase, native_dashboards  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as gw  # noqa: E402
-from ha_mcp_engineering.search import config_files, reply as reply_module, subcalls  # noqa: E402
+from ha_mcp_engineering.search import config_files, reply as reply_module  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as c  # noqa: E402
 from ha_mcp_engineering.tools import search as search_module  # noqa: E402
+
 
 # Design section 6.4: the closed keys of the audit summary.
 AUDIT_KEYS = {"outcome", "basis", "files_read", "bytes_read", "skipped", "duration_ms", "items",
               "items_not_read", "mapped", "cause"}
 CORE_SEARCH_REQUIREMENTS = ("core.basic_rest_read", "core.basic_websocket_read",
                             "core.non_device_registry_read", "core.direct_device_registry_read")
-ENDPOINT = "https://synthetic-upstream.invalid/synthetic-endpoint-path-537/mcp"
 
 
 class DeclarationTests(unittest.TestCase):
@@ -82,8 +79,7 @@ class DeclarationTests(unittest.TestCase):
 
     def test_core_requirements_independence_and_routing_are_unchanged(self):
         self.assertEqual(routes.STATIC_TOOL_CORE_REQUIREMENTS["ha_search"], CORE_SEARCH_REQUIREMENTS)
-        self.assertEqual(routes.DELEGATED_CORE_REQUIREMENTS["ha_search"], ("core.delegated_device_effective_area",))
-        self.assertEqual(routes.delegated_requirements("ha_search"), ("core.delegated_device_effective_area",))
+        self.assertNotIn("ha_search", routes.DELEGATED_CORE_REQUIREMENTS)
         self.assertNotIn("ha_search", routes.CORE_INDEPENDENT_STATIC_TOOLS)
         # A body search takes the same Core requirements as any other search:
         # the files are no Core read.
@@ -113,12 +109,6 @@ class DeclarationTests(unittest.TestCase):
         self.assertIn("read from the configuration files as saved", search_module.DESCRIPTION)
         self.assertIn("!secret or !env_var", search_module.DESCRIPTION)
 
-    def test_the_sub_call_readers_are_helper_only(self):
-        # D-7: no automation, script or scene sub-call remains to fall back to.
-        self.assertEqual(subcalls.SUBCALL_TYPES, ("helper",))
-        self.assertEqual(dict(subcalls.BUCKETS), {"helper": "helpers"})
-        self.assertEqual(dict(gw.SEARCH_SUBCALL_BUCKETS), {"helper": "helpers"})
-
 
 class RuntimeSecretsTests(unittest.TestCase):
     """Design section 4.2: the files read withholds the gateway's whole
@@ -130,29 +120,24 @@ class RuntimeSecretsTests(unittest.TestCase):
         return runtime
 
     def test_the_known_secrets_are_the_gateway_redaction_set(self):
-        endpoint = parse_upstream_dashboard_endpoint(ENDPOINT)
-        runtime = self.runtime(upstream_dashboard_mcp_url=ENDPOINT)
-        self.assertEqual(runtime.known_secrets,
-                         tuple(dict.fromkeys((ACCESS_SECRET, HA_TOKEN, *endpoint.secret_values))))
-        self.assertIn("synthetic-endpoint-path-537", runtime.known_secrets)
         self.assertEqual(self.runtime().known_secrets, (ACCESS_SECRET, HA_TOKEN))
 
     def test_the_reader_binds_the_secrets_and_the_default_bases(self):
-        runtime = self.runtime(upstream_dashboard_mcp_url=ENDPOINT)
+        runtime = self.runtime()
         reader = runtime.config_reader()
         self.assertIsInstance(reader, functools.partial)
         self.assertIs(reader.func, config_files.read_bodies)
         self.assertEqual((reader.args, reader.keywords), ((), {"known_secrets": runtime.known_secrets}))
 
-    def test_a_value_equal_to_an_endpoint_secret_is_withheld(self):
-        runtime = self.runtime(upstream_dashboard_mcp_url=ENDPOINT)
+    def test_a_value_equal_to_a_known_secret_is_withheld(self):
+        # A plain word: only the known set tells it from ordinary text.
+        value = "synthetic-plain-value-537"
         tree = ConfigTree.of([{"id": "1700000000001", "alias": "Morning routine",
-                               "actions": [{"action": "notify.notify",
-                                            "data": {"message": "synthetic-endpoint-path-537"}}]}])
-        (body,) = tree.read(runtime.known_secrets).automations
-        self.assertNotIn("synthetic-endpoint-path-537", json.dumps(body.corpus))
+                               "actions": [{"action": "notify.notify", "data": {"message": value}}]}])
+        (body,) = tree.read(self.runtime(access_secret=value).known_secrets).automations
+        self.assertNotIn(value, json.dumps(body.corpus))
         (body,) = tree.read(self.runtime().known_secrets).automations
-        self.assertIn("synthetic-endpoint-path-537", json.dumps(body.corpus))
+        self.assertIn(value, json.dumps(body.corpus))
 
 
 class ToolBase(NativeBase):
@@ -205,7 +190,7 @@ class DisclosureTests(ToolBase):
         self.assertEqual(audit["mapped"], {"automation": 1})
 
     async def test_absent_when_no_body_type_is_searched(self):
-        w4.native_dashboards(self.values)
+        native_dashboards(self.values)
         for arguments in ({"search_types": ["scene"]}, {"search_types": ["helper"]},
                           {"search_types": ["dashboard"]}, {"domain_filter": "light"}):
             with self.subTest(arguments=arguments):
@@ -253,9 +238,9 @@ class HelperParityTests(ToolBase):
     """L-3: the files read never changes a helper row or a helper code."""
 
     async def test_a_failed_files_read_leaves_the_helpers_unchanged(self):
-        self.serve("helper", w4.pages_of("helper", [w4.flow(index) for index in range(3)]))
-        arguments = {"query": "kitchen", "search_types": ["automation", "script", "helper"]}
+        arguments = {"query": "guest", "search_types": ["automation", "script", "helper"]}
         read = await self.ok(**arguments)
+        self.assertTrue(read["helpers"])
         self.files = failed_reader()
         failed = await self.ok(**arguments)
         self.assertEqual(failed["helpers"], read["helpers"])

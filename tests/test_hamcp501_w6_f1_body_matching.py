@@ -11,24 +11,18 @@ before and after the scans does not show a clean scrub.
 The upstream results are the committed golden
 (``docs/evidence/hamcp501/f1``), which its generator produced by executing the
 pinned 9.2.0 component offline with synthetic secrets. ``GoldenTests`` bind
-the golden to its source and to the native constants;
-``AcceptanceTests`` carry every golden result through native search over the
-9.2.0 gateway's page readers, under both descriptors. No test prints a
-reviewed scrub-degraded text: those are compared by sha256 or by
-``assertFalse`` with a fixed message.
+the golden to its source and to the native constants.
 
 HAMCP-537: automation and script bodies are read from the mounted
 configuration files and scenes from the states and the registry, so the
 automation, script and scene sub-calls and the helper probe are retired.
-The rule now guards the helper bucket only: the golden is unchanged (it
-records 9.2.0), its helper and flow results still pass through native search,
-and its automation results, with the probe, are negative-reachability cases
-(no route page is read, no route row or body code reaches the reply).
+HAMCP-652: the helper sub-call is gone too. The numeric-query rule still
+guards the native helper and dashboard searches; the golden is unchanged (it
+records 9.2.0).
 """
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import importlib.util
 import json
@@ -40,11 +34,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "tests")]
 
-from tests import test_hamcp501_search_subcall_readers as w4  # noqa: E402
-from tests.test_hamcp481_native_search_engine import MARKER, reasons_of  # noqa: E402
-from ha_mcp_engineering.providers import upstream_read_gateway as gw  # noqa: E402
-from ha_mcp_engineering.providers import upstream_reads_9_2_keys as k  # noqa: E402
-from ha_mcp_engineering.search import configs, reply, scoring, subcalls  # noqa: E402
+from ha_mcp_engineering.search import scoring, subcalls  # noqa: E402
 
 F1 = ROOT / "docs/evidence/hamcp501/f1"
 GENERATOR = F1 / "generate_body_match_fixtures.py"
@@ -70,15 +60,10 @@ def sha256(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-BODY_CODES = ("body_numeric_query", "body_scrub_degraded", "body_scrub_unverified")
 NUMERIC_KINDS = ("numeric_secret_full", "numeric_secret_substring", "numeric_secret_near",
                  "numeric_secret_mixed", "float_secret_full", "legit_numeric")
-SECRET_KINDS = ("numeric_secret_full", "numeric_secret_substring", "numeric_secret_near",
-                "numeric_secret_mixed", "float_secret_full", "string_secret_full",
-                "string_secret_substring", "string_secret_near", "list_secret_member")
 # The disclosed residual (for 2.11): a list or dict secret is never collected
 # by 9.2.0 ``_collect_secret_strings``, so its members stay matchable.
-RESIDUAL = ("list_secret_member", "clean")
 
 # The A'+ trigger as decided, written here independently of the source:
 # exact mode, a non-empty query of only 0-9 . + - e : T and space (after
@@ -108,45 +93,6 @@ def golden_score(bucket, variant, query, exact):
 
 
 TIERS = {(row["bucket"], row["query"], row["exact"]): row["tier"] for row in GOLDEN["name_tiers"]}
-DEGRADED_TEXT = {sha: text for text in k.SEARCH_SCRUB_DEGRADED_WARNINGS
-                 for sha in (sha256(text),)}
-# The text a 9.2.0 helper page carries when the scrub degraded and the
-# search did not ask for bodies (``include_config`` is never forwarded).
-MATCH_TEXT = DEGRADED_TEXT[GOLDEN["degraded_text_sha256"]["SCRUB_DEGRADED_MATCH_WARNING"]]
-PAGE_TYPE = {"automation": "automation", "helper": "helper", "flow": "helper"}
-FLOW_ENTRY = "01JSYNTHETICFLOW"
-
-
-def upstream_row(bucket, result):
-    """The 9.2.0 component row (``_normalize_component_config_record``) the
-    golden subject scores as ``result``."""
-
-    score, in_name, in_config = result
-    flags = {"score": score, "match_in_name": in_name, "match_in_config": in_config,
-             "match_in_references": False}
-    if bucket == "automation":
-        return {"entity_id": "automation.front_gate", "friendly_name": "Front gate", **flags}
-    if bucket == "helper":
-        return {"entity_id": "timer.front_gate", "helper_type": "timer", "name": "Front gate",
-                **flags}
-    return {"entry_id": FLOW_ENTRY, "helper_type": "template", "name": "Front gate flow",
-            "options_withheld": True, **flags}
-
-
-def subject_records(result, bucket):
-    if bucket == "automation":
-        return [record for record in result.get("automations", ())
-                if record.get("entity_id") == "automation.front_gate"]
-    if bucket == "helper":
-        return [record for record in result.get("helpers", ())
-                if record.get("entity_id") == "timer.front_gate"]
-    return [record for record in result.get("helpers", ())
-            if record.get("name") == "Front gate flow"]
-
-
-def flags_of(records):
-    return [(record["score"], record["match_in_name"], record["match_in_config"])
-            for record in records]
 
 
 class GoldenTests(unittest.TestCase):
@@ -195,28 +141,6 @@ class GoldenTests(unittest.TestCase):
                     self.assertIs(row["degraded"], row["variant"] == "degraded")
                 else:
                     self.assertIsNone(row["degraded"])
-
-    def test_the_reviewed_texts_are_the_upstream_texts(self):
-        self.assertEqual({sha256(text) for text in k.SEARCH_SCRUB_DEGRADED_WARNINGS},
-                         set(GOLDEN["degraded_text_sha256"].values()))
-        texts = {entry["text"] for entry in GOLDEN["page_warning_texts"]}
-        self.assertLessEqual(k.SEARCH_NEUTRAL_PAGE_WARNINGS, texts)
-        self.assertIn(w4.SKIP, k.SEARCH_NEUTRAL_PAGE_WARNINGS)
-        self.assertIn(GOLDEN["helper_flows_degraded_warning"], k.SEARCH_NEUTRAL_PAGE_WARNINGS)
-        self.assertIn(k.SEARCH_PARTIAL_MIRROR_PREFIX, texts)
-        # The others are the two composed-name notes, which apply only when
-        # ``result_fields`` names ``name``; a sub-call page never sends it.
-        others = [entry for entry in GOLDEN["page_warning_texts"]
-                  if entry["text"] not in k.SEARCH_NEUTRAL_PAGE_WARNINGS
-                  and entry["text"] != k.SEARCH_PARTIAL_MIRROR_PREFIX]
-        self.assertEqual([entry["file"] for entry in others], [GEN.ENTITIES_PATH] * 2)
-        for search_type in subcalls.SUBCALL_TYPES:
-            self.assertNotIn("result_fields", subcalls.page_arguments(search_type, "q", True, 0, 1))
-
-    def test_the_scrub_states_agree(self):
-        self.assertEqual(subcalls.SCRUB_STATES, k.SCRUB_STATES)
-        self.assertEqual((subcalls.SCRUB_CLEAN, subcalls.SCRUB_DEGRADED, subcalls.SCRUB_UNVERIFIED),
-                         (k.SCRUB_CLEAN, k.SCRUB_DEGRADED, k.SCRUB_UNVERIFIED))
 
     def test_the_trigger_is_the_decided_predicate(self):
         for row in GOLDEN["tokens"]:
@@ -283,84 +207,6 @@ class GoldenTests(unittest.TestCase):
         for query, tier in (("frt g", None), ("fr gt", None), ("frnt gx", 70)):
             with self.subTest(query=query):
                 self.assertEqual(scoring.name_tier(query, texts, exact=False), tier)
-
-    def test_the_raw_page_scrub_state(self):
-        other = [text for text in k.SEARCH_SCRUB_DEGRADED_WARNINGS if text != MATCH_TEXT]
-        self.assertEqual(len(other), 1)
-        flows = GOLDEN["helper_flows_degraded_warning"]
-        mirror = k.SEARCH_PARTIAL_MIRROR_PREFIX + "synthetic reason"
-        cases = [
-            ({"warnings": [w4.SKIP]}, k.SCRUB_CLEAN),
-            ({"warnings": [w4.SKIP, flows]}, k.SCRUB_CLEAN),
-            ({"warnings": [w4.SKIP, mirror], "partial": True,
-              "partial_reason": "synthetic reason"}, k.SCRUB_CLEAN),
-            ({"warnings": [w4.SKIP, MATCH_TEXT]}, k.SCRUB_DEGRADED),
-            ({"warnings": [w4.SKIP, other[0]]}, k.SCRUB_DEGRADED),
-            ({"warnings": ["prefix: " + MATCH_TEXT + " (suffix)"]}, k.SCRUB_DEGRADED),
-            (None, k.SCRUB_UNVERIFIED), ([], k.SCRUB_UNVERIFIED), ("x", k.SCRUB_UNVERIFIED),
-            ({}, k.SCRUB_UNVERIFIED), ({"warnings": None}, k.SCRUB_UNVERIFIED),
-            ({"warnings": []}, k.SCRUB_UNVERIFIED), ({"warnings": w4.SKIP}, k.SCRUB_UNVERIFIED),
-            ({"warnings": [w4.SKIP, 1]}, k.SCRUB_UNVERIFIED),
-            ({"warnings": [w4.SKIP, MATCH_TEXT, None]}, k.SCRUB_UNVERIFIED),
-            ({"warnings": [w4.SKIP, "a synthetic unreviewed warning"]}, k.SCRUB_UNVERIFIED),
-            ({"warnings": [w4.SKIP, mirror], "partial": False,
-              "partial_reason": "synthetic reason"}, k.SCRUB_UNVERIFIED),
-            ({"warnings": [w4.SKIP, mirror], "partial": True,
-              "partial_reason": "another reason"}, k.SCRUB_UNVERIFIED),
-            ({"warnings": [w4.SKIP, k.SEARCH_PARTIAL_MIRROR_PREFIX], "partial": True,
-              "partial_reason": ""}, k.SCRUB_UNVERIFIED),
-        ]
-        for index, (payload, expected) in enumerate(cases):
-            with self.subTest(case=index):
-                self.assertEqual(k.page_scrub_state(payload), expected)
-
-
-
-
-class GuardTests(unittest.TestCase):
-    """The scan checks each page itself: the gateway refuses an invalid page
-    first, so only a direct reader reaches this guard."""
-
-    @staticmethod
-    def page(**changes):
-        fields = {"rows": (), "partial": False, "has_more": False,
-                  "config_total_matches": 0, "scrub": subcalls.SCRUB_CLEAN}
-        fields.update(changes)
-        return subcalls.PageResult(**fields)
-
-    @staticmethod
-    def reader(page, sent):
-        async def read(arguments):
-            sent.append(arguments)
-            return page
-        return read
-
-    def scan(self, page):
-        return asyncio.run(subcalls.scan("helper", self.reader(page, []), query="gate",
-                                         exact_match=True))
-
-    def test_a_scan_page_with_an_invalid_scrub_is_incomplete(self):
-        for scrub in subcalls.SCRUB_STATES:
-            with self.subTest(scrub=scrub):
-                outcome = self.scan(self.page(scrub=scrub))
-                self.assertEqual((outcome.status, outcome.scrub), (subcalls.COMPLETE, scrub))
-        for scrub in (None, "", "Clean", "bogus", 0, True):
-            with self.subTest(scrub=scrub):
-                self.assertEqual(self.scan(self.page(scrub=scrub)).status, subcalls.INCOMPLETE)
-
-    def test_the_probe_and_the_entity_body_types_are_retired(self):
-        # HAMCP-537: no automation, script or scene route body is read, so no
-        # probe reads the helper scrub for them; the helper is the only body
-        # type, and its own pages carry the flag.
-        for name in ("probe_scrub", "PROBE_SIZE", "ENTITY_TYPES"):
-            with self.subTest(name=name):
-                self.assertFalse(hasattr(subcalls, name))
-        self.assertEqual(subcalls.BODY_TYPES, ("helper",))
-        self.assertEqual(subcalls.SUBCALL_TYPES, ("helper",))
-
-
-
-
 
 
 if __name__ == "__main__":

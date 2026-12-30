@@ -3,12 +3,13 @@
 HA MCP Engineering Server is a Home Assistant add-on that gives an AI client
 one MCP endpoint for inspecting, analyzing and safely changing a Home
 Assistant installation. The client connects to that endpoint through the
-Home Assistant Cloud (Nabu Casa) path. Reviewed
-[ha-mcp](https://github.com/homeassistant-ai/ha-mcp) tools serve as internal
-delegated providers behind it, and Engineering-native tools supply deeper
-semantics: dependency, reliability and integrity analysis, governed
-configuration changes, typed device control, recovery and audit. The client
-never needs a second connector or has to choose a provider.
+Home Assistant Cloud (Nabu Casa) path. Every tool behind it is
+Engineering's own: reads, dependency, reliability and integrity analysis,
+governed configuration changes, typed device control, recovery and audit. The
+client never needs a second connector or has to choose a provider. Until
+2.4.2-beta.25 some reads were delegated to the
+[ha-mcp](https://github.com/homeassistant-ai/ha-mcp) add-on; 2.4.2-beta.26
+removes that dependency.
 
 The aim is to make AI use with Home Assistant as capable and safe as
 practical. Reads are bounded and redacted. Changes are exact, approved by
@@ -16,23 +17,23 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current release is **2.4.2-beta.25**, the 2.20.0 build: Core 2026.12.3 in
-CI, oversized replies, recovery around Core restarts, audit records, plan and
-approval state, and fixes found by review. Release pull request #821 merged
-it to `main` as 5cbc80f9, and it was published on 2026-12-25 with tag
-`v2.4.2-beta.25`. Josh accepted it as installed with notes (D166b). Its
-source catalog is 118 tools (115 registered by Engineering and 3 delegated
-reads), the same as 2.4.2-beta.24. Read the
-[2.4.2-beta.25 release notes](docs/V2_4_2_BETA25_RELEASE_NOTES.md) and the
-[2.4.2-beta.25 acceptance contract](docs/V2_4_2_BETA25_ACCEPTANCE.md).
+The current source version is **2.4.2-beta.26**, the 2.21.0 build. It is
+in progress: its items land through reviewed pull requests into the
+`release/2.21.0` integration branch (removal of the ha-mcp dependency,
+native add-on list, stats and restart, recovery of damaged records and held
+locks, secret screening, and small fixes). Read the
+[2.4.2-beta.26 release notes](docs/V2_4_2_BETA26_RELEASE_NOTES.md) and the
+[2.4.2-beta.26 acceptance contract](docs/V2_4_2_BETA26_ACCEPTANCE.md).
 
-The previous release is 2.4.2-beta.24, the 2.19.0 build. Release pull
-request #793 merged it to `main` as 713e6c03, and it was published on
-2026-12-21 with tag `v2.4.2-beta.24`; read its
-[release notes](docs/V2_4_2_BETA24_RELEASE_NOTES.md) and
-[acceptance contract](docs/V2_4_2_BETA24_ACCEPTANCE.md). Rolling back from
-2.4.2-beta.25 returns to this release; first read the
-[2.4.2-beta.25 Rollback section](docs/V2_4_2_BETA25_RELEASE_NOTES.md#rollback).
+The most recent published release is 2.4.2-beta.25, the 2.20.0 build.
+Release pull request #821 merged it to `main` as 5cbc80f9, and it was
+published on 2026-12-25 with tag `v2.4.2-beta.25`. Josh accepted it as
+installed with notes (D166b). Its source catalog is 118 tools (115
+registered by Engineering and 3 delegated reads). Read its
+[release notes](docs/V2_4_2_BETA25_RELEASE_NOTES.md) and
+[acceptance contract](docs/V2_4_2_BETA25_ACCEPTANCE.md). The final
+2.4.2-beta.26 release pull request states this version's catalog and
+rollback.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on
@@ -115,18 +116,11 @@ hidden. See [typed power control](docs/TYPED_POWER_CONTROL.md).
 
 ## Capabilities and compatibility
 
-The source baseline of expected connector tools, native/static plus
-automatic delegated reads, is what `python scripts/codex-context.py --format json`
-counts; the current figures are under **Current release**. The YAML reader
-`ha_config_get_yaml` is native and counted; the optional delegated one is
-retired (HAMCP-652). Source counts are expectations, not installed proof.
-
-Delegated eligibility is decided per tool and per exact upstream contract;
-see `hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy.py`,
-the compiled `hass_mcp_engineering_beta/ha_mcp_engineering/upstream_release_registry.json`
-and `hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_yaml_reader.py`.
-Admission fails closed, so a running system can expose a smaller compatible
-subset; a fresh client catalog establishes what is actually available.
+The source baseline of expected connector tools is what
+`python scripts/codex-context.py --format json` counts. In this source every
+tool is native and none is delegated to ha-mcp (HAMCP-897). Source counts are
+expectations, not installed proof; a fresh client catalog establishes what is
+actually available.
 
 Home Assistant Core compatibility comes from a
 [signed Core release registry](docs/CORE_RELEASE_REGISTRY.md). Each signed
@@ -138,9 +132,8 @@ Core before its release is published on the `registry` branch; see the
 
 ## Safety model
 
-- **One endpoint, explicit providers.** Routing to a delegated provider is
-  explicit, attributed and admitted per tool. An upstream description or schema
-  never admits itself.
+- **One endpoint, explicit providers.** Each tool has one fixed provider, named
+  in its reply and in the audit record. No tool is delegated to ha-mcp.
 - **No fallback.** If a provider is unavailable, the tool is unavailable. There
   is no direct-HA fallback, generic service forwarding or provider switching.
 - **Bounded and redacted.** Output is bounded, secrets are redacted, and every

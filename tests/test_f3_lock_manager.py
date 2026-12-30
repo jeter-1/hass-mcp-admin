@@ -21,6 +21,7 @@ BETA_DIR = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(BETA_DIR))
 
+from tests.hamcp878_fixtures import DAMAGED  # noqa: E402
 from ha_mcp_engineering.f3.contracts import (  # noqa: E402
     LockMode,
     LockRequest,
@@ -662,6 +663,19 @@ class DurableLockStoreTests(unittest.TestCase):
         )
         with self.assertRaises(LockRecordCorrupt):
             self.store.records()
+
+    def test_each_kind_of_damage_is_a_corrupt_state(self):
+        """HAMCP-878: bad encoding and too deep nesting are damage as well."""
+
+        for number, damaged in enumerate(DAMAGED.values(), start=1):
+            with self.subTest(number=number):
+                self.store.state_path.write_bytes(damaged)
+                with self.assertRaises(LockRecordCorrupt):
+                    self.store.records()
+                self.assertEqual(
+                    number,
+                    self.store.metrics.snapshot()["corrupted_records"])
+                self.assertEqual(damaged, self.store.state_path.read_bytes())
 
     def test_cleanup_removes_only_old_orphan_temporary_files(self):
         old = self.store.root / f"{LOCK_TEMP_PREFIX}old"

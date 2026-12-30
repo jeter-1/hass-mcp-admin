@@ -1,5 +1,10 @@
 # Upstream compatibility operator guide
 
+> Until 2.4.2-beta.25. Since 2.21.0 this path is retired: see
+> [No tool is delegated to ha-mcp](SECURITY.md#no-tool-is-delegated-to-ha-mcp-hamcp-897).
+> The policy, the pinned releases, the registry and their options are deleted
+> (HAMCP-652); there is no ha-mcp release to admit.
+
 Use this guide to interpret a changed `homeassistant-ai/ha-mcp` release without
 turning a version string or catalog difference into new authority. The active
 runtime decision is

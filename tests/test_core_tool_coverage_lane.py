@@ -5,9 +5,10 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, Mock, call as mock_call, patch
+from unittest.mock import call as mock_call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
@@ -744,24 +745,77 @@ class FakeSupervised:
             self.running = False
 
 
+class LaneComposition(unittest.TestCase):
+    """The real composition; the other cases here replace ``governance_runtime``.
+
+    The lane itself runs in CI only, so a parameter that
+    ``GovernanceRuntime.configure`` loses must fail here first.
+    """
+
+    def test_the_lane_composes_the_real_governance_runtime(self):
+        from ha_mcp_engineering.configuration import Settings
+        from ha_mcp_engineering.governance.runtime import GOVERNANCE
+        from ha_mcp_engineering.tools import governance as governance_tools
+
+        core_runtime = object()
+        with tempfile.TemporaryDirectory() as directory:
+            configured = Settings(
+                ha_url="http://127.0.0.1:1",
+                ha_token="lane-token",
+                access_secret="lane-access-secret",
+                port=8100,
+                audit_path=str(Path(directory) / "elsewhere.jsonl"),
+                rate_limit_per_minute=120,
+                rate_limit_burst=20,
+                destructive_services=frozenset(),
+                governance_path=str(Path(directory) / "elsewhere"),
+            )
+            with lane.governance_runtime(
+                configured, core_runtime, Path(directory)
+            ) as service:
+                self.assertIs(governance_tools.GOVERNANCE.require(), service)
+                self.assertEqual(
+                    lane.LANE_RUNTIME_SNAPSHOT,
+                    service.lifecycle_gateway.runtime_snapshot(),
+                )
+                provider = service.dashboard_gateway.provider
+                self.assertEqual(
+                    "GovernedDashboardProvider", type(provider).__name__
+                )
+                self.assertIs(core_runtime, service.f3_runtime.core_runtime)
+                self.assertTrue((Path(directory) / "governance").is_dir())
+                self.assertFalse((Path(directory) / "elsewhere").exists())
+        self.assertIs(governance_tools.GOVERNANCE, GOVERNANCE)
+
+
 class RecoveryPass(unittest.IsolatedAsyncioTestCase):
     """The real pass; the other cases here replace it."""
 
     async def test_it_runs_all_three_steps_of_a_production_sweep_in_order(self):
         for trigger in ("startup", "periodic"):
             with self.subTest(trigger):
-                service = Mock()
-                service.f3_runtime.recover_once = AsyncMock()
-                service.reconcile_execution_tasks = AsyncMock()
-                service.reconcile_operational_plans = AsyncMock()
+                ran = []
+
+                def step(name):
+                    # Noted in the body: a call that nobody awaits does not run.
+                    async def run(*args, **kwargs):
+                        ran.append(getattr(mock_call, name)(*args, **kwargs))
+
+                    return run
+
+                service = SimpleNamespace(
+                    f3_runtime=SimpleNamespace(recover_once=step("recover_once")),
+                    reconcile_execution_tasks=step("reconcile_execution_tasks"),
+                    reconcile_operational_plans=step("reconcile_operational_plans"),
+                )
                 await lane.recovery_pass(service, trigger)
                 self.assertEqual(
                     [
-                        mock_call.f3_runtime.recover_once(trigger),
+                        mock_call.recover_once(trigger),
                         mock_call.reconcile_execution_tasks(trigger=trigger),
                         mock_call.reconcile_operational_plans(trigger=trigger),
                     ],
-                    service.mock_calls,
+                    ran,
                 )
 
 
@@ -904,8 +958,7 @@ class RestartPhase(unittest.TestCase):
                      "_run_governed_configuration_contract",
                      "_run_governed_helper_state_contract",
                      "_run_legacy_automation_compatibility_contract",
-                     "_run_f2_policy_acceptance_contract", "_run_direct_update_contract",
-                     "_remove_exact_upstream"):
+                     "_run_f2_policy_acceptance_contract", "_run_direct_update_contract"):
             replaced[name] = step(name)
 
         async def no_wait(_seconds):

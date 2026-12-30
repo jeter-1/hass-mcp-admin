@@ -42,7 +42,7 @@ guidance conflicts. Nonconflicting root instructions continue to apply.
   behavior. Resolve conflicts from current source, tests, executable validation,
   manifests, workflows, and current architecture or acceptance documents.
 - For Home Assistant behavior, browser frontend and dashboard behavior,
-  delegated `ha-mcp` contracts, MCP protocol or pinned-SDK behavior, webhook and
+  MCP protocol or pinned-SDK behavior, webhook and
   Home Assistant Cloud transport ownership, add-on lifecycle, Engineering
   container construction or provenance, or host-platform claims, follow
   [`ADR-021`](docs/architecture/ADR-021-HOME-ASSISTANT-SOURCE-AUTHORITY.md).
@@ -79,10 +79,9 @@ guidance conflicts. Nonconflicting root instructions continue to apply.
   Acceptance for implementation work must prove useful authorized success as
   well as refusal, failure preservation, verification, and recovery behavior.
 - Preserve the supported one-connector product topology: the Engineering MCP is
-  the client-facing MCP endpoint exposed through the Nabu Casa path. Reviewed
-  `ha-mcp` capabilities are internal delegated providers behind that endpoint;
-  Engineering-native capabilities supply semantics the upstream provider does
-  not. The client should not need a second public MCP connector or choose a
+  the client-facing MCP endpoint exposed through the Nabu Casa path. Since
+  2.21.0 Engineering provides every capability itself and delegates nothing to
+  `ha-mcp`. The client should not need a second public MCP connector or choose a
   provider. Provider selection, attribution, admission, and fallback remain
   explicit internal security boundaries.
 - Distinguish technical execution integrity from operational consequence. Fail

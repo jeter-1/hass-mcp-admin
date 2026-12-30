@@ -57,6 +57,13 @@ product_authority_snapshot:
   # 19, its held-read-top-level-not-found-taxonomy sentinel, the
   # held-read-remains-held sentinel and their held_read_canary_not_found
   # observation are removed. The authority snapshot above is unchanged.
+  # HAMCP-899 (D178b, 2.21) removed ha-mcp. No later release can observe its
+  # admission, its read gateway, its dashboard routes or a delegated read, so
+  # upstream-ha-mcp-exact-admission, upstream-read-gateway-zero-fallback,
+  # upstream-dashboard-zero-fallback, read-delegated-upstream and the
+  # delegated_overview_read observation are removed, and the map dashboard
+  # read no longer asks for the ha-mcp provider. The tool counts below
+  # describe the target build and change with the target.
   tracked_nonblocking: []
   confirmed_regression_passes:
     - automation-long-wait-template-readable
@@ -64,7 +71,6 @@ product_authority_snapshot:
     - historical-beta31-map-cleanup-succeeded
     - historical-beta31-map-update-succeeded
     - historical-long-template-execution-succeeded
-    - read-delegated-upstream
     - read-direct-home-assistant
     - read-engineering-native
     - stale-state-canary-held-pre-dispatch
@@ -185,21 +191,13 @@ observations:
       does not expose failed-blueprint identities or reason codes; do not invent
       or reconstruct them and never copy blueprint bodies.
 
-  - id: delegated_overview_read
-    tool: ha_get_overview
-    arguments: {}
-    effect_class: read_only
-    procedure: >-
-      Run the admitted upstream overview read and copy only success, provider,
-      classification, and fallback attribution.
-
   - id: dashboard_map_read
     tool: get_dashboard_config
     arguments: {url_path: map, force_reload: true}
     effect_class: read_only
     procedure: >-
-      Read the stock map dashboard and copy only identity, returned-status,
-      provider, dispatch, and fallback fields. Do not retain dashboard content.
+      Read the stock map dashboard and copy only identity and returned-status
+      fields. Do not retain dashboard content.
 
   - id: long_wait_template_automation_read
     tool: get_automation_config
@@ -396,40 +394,6 @@ sentinels:
         operator: equals_observation_path
         observation: server_identity
         reference_path: data.runtime.home_assistant_connection.ha_version
-
-  - id: upstream-ha-mcp-exact-admission
-    title: ha-mcp is admitted exactly
-    description: The upstream read gateway must retain exact reviewed admission and count.
-    register_section: minimum_permanent_sentinels
-    observation: server_health
-    expected_status: expected_pass
-    desired_checks:
-      - {path: data.upstream_read_gateway.compatibility_status, operator: equals, value: exact}
-      - {path: data.upstream_read_gateway.admission_status, operator: equals, value: admitted_exact}
-      - {path: data.upstream_read_gateway.dynamically_exposed_count, operator: equals, value: 25}
-
-  - id: upstream-read-gateway-zero-fallback
-    title: Read gateway has zero fallback and no writes
-    description: The admitted upstream read path must not add direct fallback or write reachability.
-    register_section: minimum_permanent_sentinels
-    observation: server_health
-    expected_status: expected_pass
-    desired_checks:
-      - {path: data.upstream_read_gateway.fallback_count, operator: equals, value: 0}
-      - {path: data.upstream_read_gateway.direct_ha_fallback_allowed, operator: equals, value: false}
-      - {path: data.upstream_read_gateway.writes_allowed, operator: equals, value: false}
-
-  - id: upstream-dashboard-zero-fallback
-    title: Dashboard routes declare zero fallback
-    description: Both dashboard routes keep explicit no-fallback and no direct-HA write fallback.
-    register_section: minimum_permanent_sentinels
-    observation: server_health
-    expected_status: expected_pass
-    desired_checks:
-      - {path: data.upstream_dashboard.ordinary_dashboard_read_route.fallback, operator: equals, value: none}
-      - {path: data.upstream_dashboard.governed_dashboard_write_route.fallback, operator: equals, value: none}
-      - {path: data.upstream_dashboard.governed_dashboard_write_route.direct_home_assistant_fallback, operator: equals, value: false}
-      - {path: data.upstream_dashboard.writes_allowed, operator: equals, value: false}
 
   - id: provider-routing-zero-fallback
     title: Process routing reports no fallback
@@ -651,19 +615,6 @@ sentinels:
       - {path: data.index.refreshed, operator: equals, value: true}
       - {path: data.index.cache_hit, operator: equals, value: false}
 
-  - id: read-delegated-upstream
-    title: Representative delegated read succeeds without fallback
-    description: The admitted automatic read remains attributed to the upstream gateway with no fallback.
-    register_section: confirmed_regression_passes
-    observation: delegated_overview_read
-    expected_status: expected_pass
-    desired_checks:
-      - {path: success, operator: equals, value: true}
-      - {path: metadata.provider, operator: equals, value: upstream_read_gateway}
-      - {path: metadata.classification, operator: equals, value: automatic_read}
-      - {path: metadata.fallback, operator: equals, value: none}
-      - {path: metadata.fallback_occurred, operator: equals, value: false}
-
   - id: dashboard-hyphenless-map-read
     title: Hyphenless map dashboard remains readable
     description: The map dashboard read returns exact identity without retaining its body.
@@ -674,8 +625,6 @@ sentinels:
       - {path: success, operator: equals, value: true}
       - {path: data.url_path, operator: equals, value: map}
       - {path: data.configuration_returned, operator: equals, value: true}
-      - {path: metadata.provider, operator: equals, value: upstream_dashboard}
-      - {path: metadata.upstream_dispatch_occurred, operator: equals, value: true}
 
   - id: automation-long-wait-template-readable
     title: Accepted long wait_template structure remains present

@@ -327,7 +327,6 @@ EXPECTED_AFFECTED_TOOLS = {
     ],
     "core.basic_websocket_read": [
         "capture_automation_baseline",
-        "create_addon_restart_plan",
         "create_backup_plan",
         "get_assistant_exposure",  # HAMCP-591
         "get_backup_inventory",

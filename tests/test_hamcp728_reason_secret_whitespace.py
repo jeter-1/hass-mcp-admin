@@ -9,7 +9,7 @@ could end inside a ``[REDACTED:...]`` marker. Every secret here is synthetic.
 from __future__ import annotations
 
 import contextlib
-import dataclasses
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -23,25 +23,22 @@ BETA_DIR = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(BETA_DIR))
 
-from ha_mcp_engineering import application  # noqa: E402
-from ha_mcp_engineering import secret_paths, secret_set  # noqa: E402
+from ha_mcp_engineering import secret_set  # noqa: E402
 from ha_mcp_engineering.clients import rest as rest_module  # noqa: E402
 from ha_mcp_engineering.clients.rest import bounded_provider_reason  # noqa: E402
 from ha_mcp_engineering.clients.websocket import CONDITION_REFUSAL_MESSAGE  # noqa: E402
-from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
-from ha_mcp_engineering.sanitization import REDACTION_MARKER, sanitize_untrusted_data  # noqa: E402
+from ha_mcp_engineering.sanitization import REDACTION_MARKER  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
 LIMIT = rest_module.PROVIDER_REASON_MAX_TEXT_CHARS
 SEGMENT_LIMIT = rest_module.PROVIDER_REASON_MAX_SEGMENT_CHARS
 # An access secret may hold inner whitespace (configuration.py strips only its
-# ends); the Core token is JWT-shaped; an endpoint credential segment decoded
-# from ``%0A`` holds a newline.
+# ends); the Core token is JWT-shaped; a third secret holds a newline.
 ACCESS = "e1-synthetic\tpassphrase\tvalue-qz"
 TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJlMS1zeW50aGV0aWMifQ.e1SyntheticSignatureQzQzQzQz"
-ENDPOINT = "e1-synthetic\nsegment-credential-qz"
+NEWLINE = "e1-synthetic\nsegment-credential-qz"
 PLAIN = "e1-synthetic-plain-secret-qz"
 SECRETS = (ACCESS, TOKEN, PLAIN)
 PIECE = 8
@@ -98,7 +95,7 @@ class ReasonWhitespaceTests(Leakage, unittest.TestCase):
         return bounded_provider_reason(json.dumps({"message": text}), secrets)["message"]
 
     def test_a_secret_holding_whitespace_is_removed(self):
-        for secret in (ACCESS, ENDPOINT):
+        for secret in (ACCESS, NEWLINE):
             with self.subTest(secret=repr(secret)):
                 text = self.message(f"Error rendering template: bad {secret} here", (secret, TOKEN))
                 self.assert_no_piece(text, secret)
@@ -108,11 +105,11 @@ class ReasonWhitespaceTests(Leakage, unittest.TestCase):
 
     def test_a_secret_wrapped_by_core_is_removed_whatever_the_whitespace(self):
         separators = ("\n", "\r\n", "\t", "  ", "\n    ", "\u2028", "\u0085", "\x0b", "\x1f")
-        for secret in (ACCESS, TOKEN, ENDPOINT, PLAIN):
+        for secret in (ACCESS, TOKEN, NEWLINE, PLAIN):
             for separator in separators:
                 with self.subTest(secret=repr(secret), separator=repr(separator)):
                     text = self.message(f"bad value {wrapped(secret, separator)} here",
-                                        (ACCESS, TOKEN, ENDPOINT, PLAIN))
+                                        (ACCESS, TOKEN, NEWLINE, PLAIN))
                     self.assert_no_piece(text, secret)
                     self.assertIn("[REDACTED:", text)
 
@@ -261,7 +258,7 @@ class ReasonCutTests(Leakage, unittest.TestCase):
 class TemplateRefusalTests(Leakage, unittest.TestCase):
     """The template and condition refusals reuse ``_reason_text`` (compatibility.py)."""
 
-    CLASSES = (("access_secret", (ACCESS,)), ("ha_token", (TOKEN,)), ("endpoint_secret", (ENDPOINT,)))
+    CLASSES = (("access_secret", (ACCESS,)), ("ha_token", (TOKEN,)), ("third_secret", (NEWLINE,)))
 
     def details(self, message: str) -> dict:
         return compatibility._template_rejection_details({}, self.CLASSES, message=message)
@@ -297,10 +294,51 @@ OUTER, INNER = "e1qzOuterHostnameInnerQz", "HostnameInner"
 LEFT, RIGHT = "e1qzAlphaBravoCharlie", "CharlieDeltaEcho9q"
 
 
+# What ``_reason_text`` of the base revision replied, made by running that code
+# (tests/generate_hamcp728_base_replies.py). HAMCP-779 changed the answers of
+# the shared sanitizer on purpose, so it no longer stands for that revision.
+BASE_COMMIT = "ee2cb6a2b09f303860471b98f5ebc95772eb7eb4"
+BASE_REPLIES = ROOT / "tests/fixtures/hamcp728_base_replies.json"
+BASE_REPLIES_SHA256 = "981d6e724f41f8ec8b30146c6f9d5a9368c938534b09fed66dee033d50d8715c"
+
+
+def base_replies() -> dict[tuple[str, tuple[str, ...]], str]:
+    raw = BASE_REPLIES.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != BASE_REPLIES_SHA256:
+        raise AssertionError("the recorded replies are not the generated ones")
+    data = json.loads(raw)
+    if data["commit"] != BASE_COMMIT:
+        raise AssertionError("the recorded replies are of another revision")
+    return {(item["message"], tuple(item["known_secrets"])): item["reply"] for item in data["replies"]}
+
+
 def base_reply(message: str, known: tuple[str, ...]) -> str:
-    """What the base revision (ee2cb6a2) replied: collapse, one screen with the secrets as passed, cut."""
-    safe = sanitize_untrusted_data(" ".join(message.split()), known_secrets=known).value
-    return safe if len(safe) <= LIMIT else safe[:LIMIT - len(CUT)] + CUT
+    """What the base revision (ee2cb6a2) replied, for exactly this message and order of secrets."""
+    replies = base_replies()
+    if (message, tuple(known)) not in replies:
+        raise AssertionError("no recorded reply for this message and order of secrets")
+    return replies[message, tuple(known)]
+
+
+class BaseReplyDataTests(unittest.TestCase):
+    def test_changed_data_fails(self):
+        raw = BASE_REPLIES.read_bytes()
+        self.assertEqual(len(base_replies()), 30)
+        with patch.object(Path, "read_bytes", return_value=raw.replace(b"bad", b"bed", 1)):
+            with self.assertRaisesRegex(AssertionError, "not the generated ones"):
+                base_replies()
+
+    def test_an_unknown_message_or_order_of_secrets_fails(self):
+        (message, known), reply = next(pair for pair in base_replies().items() if len(pair[0][1]) == 2)
+        self.assertEqual(base_reply(message, known), reply)
+        for asked in ((message + " ", known), (message, known[:1]), (message, ())):
+            with self.subTest(asked=asked), self.assertRaisesRegex(AssertionError, "no recorded reply"):
+                base_reply(*asked)
+        # Both orders are recorded, each on its own.
+        self.assertIn((message, known[::-1]), base_replies())
+        with patch.object(sys.modules[__name__], "base_replies", return_value={(message, known): reply}):
+            with self.assertRaisesRegex(AssertionError, "no recorded reply"):
+                base_reply(message, known[::-1])
 
 
 class ScreenNeighbourTests(Leakage, unittest.TestCase):
@@ -421,26 +459,7 @@ class OverlapTests(Leakage, unittest.TestCase):
 # leaves both portions; in the second case the trailing portion also sits in
 # a quoted password the rules screen on their own.
 SPLIT_CASES = (("q7kX9v", "b4dR3z", ""), ("q7kX9v", "b4dR3zVwYk", ' password="b4dR3zVwYk"'))
-SPLIT_ENDPOINT = f"https://{HOST}:8123/e1segQz7Kx9Lp2Vb/mcp"
 COLLISION = "[REDACTED:redaction_marker_collision]"
-
-
-def known_word_endpoint(word: str) -> str:
-    """An endpoint whose userinfo user name is ``word``: a known secret on the serialized paths.
-
-    HAMCP-726 (D68b): a query KEY name is no longer an endpoint secret, so the
-    serialized cases that made a marker word known through ``?word=...`` make
-    it known through the user name instead (the full endpoint list keeps it,
-    with no length floor; the process-wide set keeps 8+ characters only).
-    HAMCP-726 ruling: a credential key word (``token``, ``password``) is in
-    neither list from any field, so those cases use a piece of the marker
-    that is not a key word (``oken``, ``assword``); the key word is a control.
-    """
-    return f"https://{word}:e1segQz7Kx9Lp2Vb@synthetic-ha.invalid/mcp"
-
-
-def query_key_endpoint(word: str) -> str:
-    return f"https://synthetic-ha.invalid/mcp?{word}=e1segQz7Kx9Lp2Vb"
 # Overlaps itself: "e1kq7" both opens and closes it.
 SELF_OVERLAP = "e1kq7Rv2e1kq7"
 # Wrapped where a shared rule (password=, Bearer, api_key=) ends its match.
@@ -680,7 +699,7 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
     """R746-01/02/03 through the registered tool: the template and the condition refusal replies."""
 
     async def reply(self, message: str, *, condition: bool, access: str = COOKIE_SECRET,
-                    endpoint: str = "https://synthetic-ha.invalid/e1segQz7Kx9Lp2Vb/mcp") -> tuple[dict, str]:
+                    core_token: str = TOKEN) -> tuple[dict, str]:
         """The reply, and its ``details`` serialized: the rest of the envelope holds fixed words."""
         if condition:
             refusal = HomeAssistantApiError(details={
@@ -700,9 +719,7 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
             with patch.object(compatibility, "rest", new=AsyncMock(return_value="ok")), \
                     patch.object(compatibility, "WEBSOCKET_CLIENT", new=client), \
                     patch.object(compatibility, "ACCESS_SECRET", access), \
-                    patch.object(compatibility, "HA_TOKEN", TOKEN), \
-                    patch.object(compatibility, "SETTINGS", dataclasses.replace(
-                        compatibility.SETTINGS, upstream_dashboard_mcp_url=endpoint)):
+                    patch.object(compatibility, "HA_TOKEN", core_token):
                 text = await compatibility.render_template(**arguments)
         finally:
             end_request(token)
@@ -719,15 +736,14 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
                     self.assert_whole_markers(reply["details"]["provider_reason"]["message"])
                     self.assertIs(reply["details"]["redaction"]["applied"], True)
 
-    async def test_an_access_phrase_holding_the_hostname_leaves_no_piece(self):
-        endpoint = f"https://{HOST}:8123/e1segQz7Kx9Lp2Vb/mcp"
+    async def test_an_access_phrase_holding_another_known_secret_leaves_no_piece(self):
         for message in (f"bad {PHRASE} here", f"bad {wrapped(PHRASE, chr(10))} here",
                         "bad e1 kq7 home\n  assistant passkey vw2 here",
                         "bad e1 kq7 homeassistant passkey vw2 here"):
             for condition in (False, True):
                 with self.subTest(message=repr(message), condition=condition):
                     reply, text = await self.reply(message, condition=condition, access=PHRASE,
-                                                   endpoint=endpoint)
+                                                   core_token=HOST)
                     self.assert_no_piece(text, PHRASE)
                     self.assertNotIn(HOST, text)
                     self.assert_whole_markers(reply["details"]["provider_reason"]["message"])
@@ -766,25 +782,23 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(calls, [])
 
     async def test_both_split_cases_are_withheld_in_both_serialized_replies(self):
-        # R746-02: the endpoint's hostname is a known secret; the access phrase holds it.
+        # R746-02: the second known secret is a word the access phrase holds.
         for left, right, suffix in SPLIT_CASES:
             access, message = split_case(left, right, suffix)
             for condition in (False, True):
                 with self.subTest(right=right, condition=condition):
                     reply, text = await self.reply(message, condition=condition, access=access,
-                                                   endpoint=SPLIT_ENDPOINT)
+                                                   core_token=HOST)
                     self.assertEqual(reply["details"]["provider_reason"]["message"], MARKER)
                     self.assertNotIn(left[3:], text)
                     self.assertNotIn(right, text)
                     self.assertIs(reply["details"]["redaction"]["applied"], True)
 
     async def test_a_marker_word_as_a_known_secret_never_breaks_the_bound_or_a_marker(self):
-        # R746-05: the word ``token`` is a known secret, and the later screen
-        # replaces it inside any "[REDACTED:token]". A reply holding it is
-        # withheld as the collision marker; the control word changes nothing.
-        # HAMCP-726 (D68b and its ruling): ``oken``, a piece of the marker, is
-        # known through the endpoint user name; ``token`` is a key word, known
-        # from no field (user name or query key), so it is a control.
+        # R746-05: ``oken``, a piece of the marker, is a known secret, and the
+        # later screen replaces it inside any "[REDACTED:token]". A reply
+        # holding it is withheld as the collision marker; the control word
+        # changes nothing.
         cookie = wrapped(COOKIE_SECRET, "\n")
         before = f"a {cookie} b " + "y" * 300
         cases = {
@@ -793,15 +807,13 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
             "beyond": ("x" * 300 + " " + cookie, MARKER),
             "before and beyond": (before + " " + cookie, expected_cut(f"a {MARKER} b " + "y" * 300)),
         }
-        for via, key, known in (("user", "oken", True), ("user", "kqz", False),
-                                ("user", "token", False), ("query", "token", False)):
-            endpoint = (known_word_endpoint if via == "user" else query_key_endpoint)(key)
+        for word, collides in (("oken", True), ("kqz", False)):
             for name, (message, control) in cases.items():
                 for condition in (False, True):
-                    with self.subTest(via=via, key=key, case=name, condition=condition):
-                        reply, text = await self.reply(message, condition=condition, endpoint=endpoint)
+                    with self.subTest(word=word, case=name, condition=condition):
+                        reply, text = await self.reply(message, condition=condition, core_token=word)
                         reason = reply["details"]["provider_reason"]["message"]
-                        expected = COLLISION if known else control
+                        expected = COLLISION if collides else control
                         self.assertEqual(reason, expected)
                         self.assertLessEqual(len(reason), LIMIT)
                         self.assert_whole_markers(reason)
@@ -809,33 +821,23 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
                         redaction = reply["details"]["redaction"]
                         self.assertIs(redaction["applied"], True)
                         self.assertEqual(redaction["categories"],
-                                         ["redaction_marker_collision" if known else "token"])
+                                         ["redaction_marker_collision" if collides else "token"])
 
     async def test_both_markers_unusable_withholds_the_reason_on_both_paths(self):
         # R746-06: the known word ``REDACTED`` is in both markers. A reason that
         # needs a marker is withheld; the refusal keeps its class. Controls: a
         # word in one marker only, a word in neither, and a reason with no marker.
-        # HAMCP-726 (D68b): the word is known through the endpoint user name; as
-        # a query key it is no longer known (last control). Its ruling: ``oken``
-        # stands for ``token``, a key word known from no field (a control).
         cookie = f"bad {COOKIE_SECRET} here"
         messages = {"exact": cookie, "wrapped": f"bad {wrapped(COOKIE_SECRET, chr(10))} here",
                     "rule": SECRET_MESSAGES["rule"]}
         cases = [("REDACTED", name, message, None) for name, message in messages.items()]
         cases += [("REDACTED", "plain", "plain words only", "plain words only"),
                   ("oken", "exact", cookie, COLLISION),
-                  ("token", "exact", cookie, f"bad {MARKER} here"),
                   ("kqzwvbnm", "exact", cookie, f"bad {MARKER} here")]
-        cases = [(known_word_endpoint(key), key, name, message, expected)
-                 for key, name, message, expected in cases]
-        cases += [(query_key_endpoint("REDACTED"), "REDACTED as a query key", name, message,
-                   {"exact": f"bad {MARKER} here", "wrapped": f"bad {MARKER} here",
-                    "rule": "bad password=[REDACTED:password] here"}[name])
-                  for name, message in messages.items()]
-        for endpoint, key, name, message, expected in cases:
+        for word, name, message, expected in cases:
             for condition in (False, True):
-                with self.subTest(key=key, case=name, condition=condition):
-                    reply, text = await self.reply(message, condition=condition, endpoint=endpoint)
+                with self.subTest(word=word, case=name, condition=condition):
+                    reply, text = await self.reply(message, condition=condition, core_token=word)
                     self.assertEqual(reply["error_code"], "home_assistant_api_error")
                     self.assertEqual(reply["details"]["reason"],
                                      "condition_invalid" if condition else "template_error")
@@ -849,57 +851,23 @@ class SerializedRefusalTests(Leakage, unittest.IsolatedAsyncioTestCase):
                         self.assertIn("access_secret", reply["details"]["redaction"]["classes"])
 
     async def test_secret_marker_wins_when_both_are_usable(self):
+        # HAMCP-726: the known-secret set is process-wide; clear what an earlier module left.
+        secret_set.reset()
         # The known word ``password`` is in the rule's ``[REDACTED:password]``
         # but in neither fallback marker, so the reply is the first one.
-        # HAMCP-726 (D68b and its ruling): on the serialized paths a key word
-        # is known from no field, so ``assword`` (known through the user name;
-        # the message spells the field in capitals so the word is only in the
-        # rule's marker) is the case, and ``password`` from the user name or a
-        # query key is a control: the rule's marker is the reply.
-        # The controls are isolated endpoint-list behaviour: ``reply`` patches
-        # the endpoint setting only, and neither startup screen is configured.
-        # With both configured, the user-name control is the next test.
+        # On the serialized paths ``assword`` is the known word; the message
+        # spells the field in capitals so the word is only in the rule's marker.
         message = "login failed Password: e1synthPassQz7 here"
         with self.subTest(path="helper"):
             self.assertEqual(rest_module._reason_text(message, LIMIT, SECRETS + ("password",)), MARKER)
-        ruled = "login failed Password: [REDACTED:password] here"
-        for via, word, text, expected in (
-                ("user", "assword", "login failed PASSWORD: e1synthPassQz7 here", MARKER),
-                ("user", "password", message, ruled), ("query", "password", message, ruled)):
-            endpoint = (known_word_endpoint if via == "user" else query_key_endpoint)(word)
-            for condition in (False, True):
-                with self.subTest(via=via, word=word, condition=condition, screens="endpoint list only"):
-                    self.assertFalse(secret_paths.configured() or secret_set.configured())
-                    reply, serialized = await self.reply(text, condition=condition, endpoint=endpoint)
-                    self.assertEqual(reply["error_code"], "home_assistant_api_error")
-                    self.assertEqual(reply["details"]["provider_reason"]["message"], expected)
-                    self.assertNotIn("e1synthPassQz7", serialized)
-                    self.assertNotIn("e1segQz7Kx9Lp2Vb", serialized)
-
-    async def test_a_key_word_user_name_under_both_startup_screens_is_the_collision_marker(self):
-        # HAMCP-726 r2 ruling (R756-04): the user-name ``password`` control with
-        # both startup screens configured, in their startup order. The endpoint
-        # path screen's own collision marker is the reply (HAMCP-779 behaviour,
-        # unchanged here): the value stays withheld and the refusal class is kept.
-        endpoint = known_word_endpoint("password")
-        self.addCleanup(secret_set.reset)
-        self.addCleanup(secret_paths.reset)
-        secret_paths.configure(endpoint)
-        application.configure_secret_set(Settings(
-            ha_url="http://supervisor/core", ha_token=TOKEN, access_secret=COOKIE_SECRET, port=8100,
-            audit_path="unused-synthetic-audit.jsonl", rate_limit_per_minute=120, rate_limit_burst=20,
-            destructive_services=frozenset(), upstream_dashboard_mcp_url=endpoint))
-        self.assertTrue(secret_paths.configured() and secret_set.configured())
         for condition in (False, True):
-            with self.subTest(condition=condition):
+            with self.subTest(path="reply", condition=condition):
+                self.assertFalse(secret_set.configured())
                 reply, serialized = await self.reply(
-                    "login failed Password: e1synthPassQz7 here", condition=condition, endpoint=endpoint)
+                    "login failed PASSWORD: e1synthPassQz7 here", condition=condition, core_token="assword")
                 self.assertEqual(reply["error_code"], "home_assistant_api_error")
-                self.assertEqual(reply["details"]["reason"],
-                                 "condition_invalid" if condition else "template_error")
-                self.assertEqual(reply["details"]["provider_reason"]["message"], COLLISION)
+                self.assertEqual(reply["details"]["provider_reason"]["message"], MARKER)
                 self.assertNotIn("e1synthPassQz7", serialized)
-                self.assertNotIn("e1segQz7Kx9Lp2Vb", serialized)
 
 
 if __name__ == "__main__":

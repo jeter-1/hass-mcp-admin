@@ -2041,9 +2041,7 @@ class RealHomeAssistantReadCaptureTests(unittest.IsolatedAsyncioTestCase):
                 }],
             }),
         ])
-        capture = _ScriptDependencyReadCapture(
-            ha.rest, ha.websocket_without_batch, SimpleNamespace(execute_read=None),
-        )
+        capture = _ScriptDependencyReadCapture(ha.rest, ha.websocket_without_batch)
         scan = await DirectHaDependencyProvider(capture, capture, secret=SECRET).scan()
         self.assertEqual(capture.violations, [])
         commands = {call[1] for call in capture.calls if call[0] == "websocket"}
@@ -2067,9 +2065,7 @@ class RealHomeAssistantReadCaptureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_ScriptDependencyReadCapture.NATIVE_SCRIPT_READ_COMMANDS,
                          {"config/entity_registry/get_entries"})
         ha = SyntheticHomeAssistant([])
-        capture = _ScriptDependencyReadCapture(
-            ha.rest, ha.websocket_without_batch, SimpleNamespace(execute_read=None),
-        )
+        capture = _ScriptDependencyReadCapture(ha.rest, ha.websocket_without_batch)
         for payload in (
             {"type": "config/entity_registry/update"},
             {"type": "config/device_registry/update"},
@@ -3253,7 +3249,6 @@ class PreFixEffectRecordUpgradeTests(unittest.IsolatedAsyncioTestCase):
             backup_gateway=None,
             lifecycle_gateway=None,
             helper_state_gateway=helper,
-            provider_identity_reader=dashboard_suite._unrelated_lifecycle_provider_identity,
             retention_days=90,
         )
         service.f3_runtime = runtime

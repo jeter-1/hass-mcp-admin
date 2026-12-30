@@ -116,7 +116,14 @@ HELPER_OPERATIONS = frozenset({SET_INPUT_BOOLEAN_STATE, SET_INPUT_SELECT_OPTION}
 # HAMCP-809 (A2 c): native Supervisor start and stop of another add-on.
 ADDON_STATE_FIXTURE_ACTIONS = {START_ADDON: "start", STOP_ADDON: "stop"}
 SUPERVISOR_OPERATIONS = frozenset(
-    {RESTART_SELF_ADDON, START_ADDON, STOP_ADDON, UPDATE_ADDON, SET_ADDON_OPTIONS}
+    {
+        RESTART_ADDON,
+        RESTART_SELF_ADDON,
+        START_ADDON,
+        STOP_ADDON,
+        UPDATE_ADDON,
+        SET_ADDON_OPTIONS,
+    }
 )
 # HAMCP-809 (A2 g, h): one synthetic options read, classified by the shipped
 # classifier; the plan binds only digests and the O1 view.
@@ -126,7 +133,7 @@ OPTIONS_FIXTURE_SCHEMA = [
 ]
 OPTIONS_FIXTURE_VALUES = {"verbose": False, "log_level": "info"}
 ELEVATED_OPERATIONS = frozenset(
-    {RESTART_ADDON, RESTART_HOME_ASSISTANT, *SUPERVISOR_OPERATIONS}
+    {RESTART_HOME_ASSISTANT, *SUPERVISOR_OPERATIONS}
 )
 
 
@@ -150,93 +157,9 @@ def provider_evidence(operation: str, *, version: str = "8.0.0") -> dict[str, An
         return supervisor_addons.provider_evidence("update")
     if operation == SET_ADDON_OPTIONS:
         return supervisor_addons.provider_evidence("set_addon_options")
-    entry = (
-        "ha-mcp-v8.0.0-d65630f6"
-        if version == "8.0.0"
-        else "ha-mcp-v7.14.2-7917b2d3"
-    )
-    base = {
-        "provider": (
-            "upstream_operational_backup"
-            if operation == CREATE_FULL_BACKUP
-            else "upstream_operational_lifecycle"
-        ),
-        "server_name": "ha-mcp",
-        "server_version": version,
-        "protocol_version": "2025-03-26",
-        "compatibility_entry_id": entry,
-        "catalog_fingerprint": "e" * 64,
-        "normalized_catalog_fingerprint": "f" * 64,
-        "aggregate_fingerprint_model": "ha-mcp-reviewed-normalized-catalog-v1",
-        "runtime_contract_fingerprint_model": "ha-mcp-runtime-contract-v2",
-        "runtime_artifact_observed": False,
-        "fallback": "none",
-        "fallback_occurred": False,
-    }
-    if operation == CREATE_FULL_BACKUP:
-        base.update(
-            {
-                "tool_contract_fingerprint": "1" * 64,
-                "argument_constraints": {
-                    "scope": "snapshot",
-                    "action": "create",
-                    "name": "bounded_engineering_value",
-                    "restore_allowed": False,
-                    "delete_allowed": False,
-                    "arbitrary_arguments_allowed": False,
-                },
-            }
-        )
-    else:
-        base.update(
-            {
-                "lifecycle_addon_response_contract_model": (
-                    "ha-mcp-lifecycle-addon-structured-content-v1"
-                    if version == "8.0.0"
-                    else "ha-mcp-lifecycle-addon-text-json-v1"
-                ),
-                "lifecycle_addon_response_envelope_variant": (
-                    "mcp-direct-structured-content-v1"
-                    if version == "8.0.0"
-                    else "mcp-text-content-v1"
-                ),
-                "tool_contract_fingerprints": {
-                    "ha_reload_core": "2" * 64,
-                    "ha_manage_addon": "3" * 64,
-                    "ha_get_addon": "4" * 64,
-                    "ha_restart": "5" * 64,
-                },
-                "argument_constraints": (
-                    {
-                        "target_allowlist": [
-                            "automation",
-                            "input_boolean",
-                            "input_number",
-                            "script",
-                        ],
-                        "entry_id_allowed": False,
-                        "reload_all_allowed": False,
-                        "arbitrary_arguments_allowed": False,
-                    }
-                    if operation == CONTROLLED_RELOAD
-                    else {
-                        "action": "restart",
-                        "slug": "exact_planned_value",
-                        "other_actions_allowed": False,
-                        "configuration_mutation_allowed": False,
-                        "proxy_allowed": False,
-                        "arbitrary_arguments_allowed": False,
-                    }
-                    if operation == RESTART_ADDON
-                    else {
-                        "confirm": True,
-                        "variants_allowed": False,
-                        "arbitrary_arguments_allowed": False,
-                    }
-                ),
-            }
-        )
-    return base
+    if operation == RESTART_ADDON:
+        return supervisor_addons.provider_evidence("restart")
+    raise ValueError(f"unknown operation {operation}")
 
 
 def runtime_baseline(version: str = "8.0.0") -> dict[str, Any]:
@@ -409,18 +332,6 @@ def baseline_for(
             },
         }
     if operation == RESTART_ADDON:
-        upstream = {
-            "status": "bound",
-            "slug": PROVIDER_SLUG,
-            "name": "Synthetic ha-mcp",
-            "installed_version": version,
-            "repository": "local",
-            "endpoint_host": PROVIDER_SLUG.replace("_", "-"),
-            "identity_source": "configured_endpoint_supervisor_dns_and_reviewed_admission",
-            "inventory_arguments": {"source": "installed", "include_stats": False},
-            "admission_evidence": provider_evidence(operation, version=version),
-            "provider_contract": provider_evidence(operation, version=version),
-        }
         return {
             "addon": {
                 "slug": target_id,
@@ -435,12 +346,11 @@ def baseline_for(
                 "resolved_name": "Synthetic add-on",
                 "resolved_version": "1.2.3",
                 "resolved_repository": target_id.partition("_")[0],
-                "identity_source": "synthetic_exact_inventory",
+                "identity_source": "supervisor_addon_info",
                 "authoritative_self_match": target_class == "engineering_addon",
-                "authoritative_upstream_match": target_class == "upstream_ha_mcp_addon",
+                "authoritative_upstream_match": False,
                 "target_class": target_class,
             },
-            "upstream_addon_identity": upstream,
             "process_instance_id": "process-before",
             "runtime": runtime_baseline(version),
         }
@@ -1001,7 +911,7 @@ class FakeBackupGateway:
         if self.provider_dispatches > 1:
             raise AssertionError("backup dispatched more than once")
         if self.behavior == "confirmed_rejection":
-            raise OperationalGatewayError("backup_rejected", dispatched=True)
+            raise OperationalGatewayError("operation_rejected", dispatched=True)
         if self.behavior == "response_lost_before_effect":
             raise OperationalGatewayError("indeterminate_dispatch", dispatched=True)
         self.new_backup = True
@@ -1205,9 +1115,7 @@ class FakeLifecycleGateway:
             }
         target_class = baseline.get("target_class")
         proof = (
-            "upstream_readmission"
-            if target_class == "upstream_ha_mcp_addon" and self.simulated_effects
-            else "process_identity"
+            "process_identity"
             if target_class == "engineering_addon" and self.simulated_effects
             else "provider_acknowledgement"
             if provider_response_received and self.simulated_effects

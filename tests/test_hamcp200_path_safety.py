@@ -46,7 +46,6 @@ from tests.test_beta_observability import (  # noqa: E402
 )
 
 from ha_mcp_engineering.application import create_application  # noqa: E402
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.clients import paths  # noqa: E402
 from ha_mcp_engineering.clients.paths import (  # noqa: E402
     INVALID_IDENTIFIER_MESSAGE,
@@ -1360,7 +1359,6 @@ NON_HARNESS_SCRIPTS = frozenset({
     "scripts/github_retry.py",
     "scripts/publish_registry_tags_guarded.py",
     "scripts/verify_publication_source_image.py",
-    "scripts/verify_upstream_image_provenance.py",
 })
 HARNESS_MARKERS = (
     "ha_mcp_engineering", "harness_routes", "harness_send", "ws_connect",
@@ -2289,7 +2287,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

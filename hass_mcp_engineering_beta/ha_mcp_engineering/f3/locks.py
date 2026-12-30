@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
 import fcntl
@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any, TypeVar
+from typing import Any, ClassVar, TypeVar
 
 from .models import (
     LOCK_RECORD_SCHEMA_VERSION,
@@ -155,6 +155,79 @@ def normalize_lock_requests(
     return tuple(normalized)
 
 
+@dataclass(frozen=True)
+class LockReservation:
+    """A lock that a set-aside change needs, whether or not a row is stored."""
+
+    key: str
+    mode: str
+    task_id: str
+    plan_id: str
+    conflict_hold: ClassVar[bool] = False
+
+    def __post_init__(self) -> None:
+        validate_lock_key(self.key)
+        if self.mode not in {"shared", "exclusive"}:
+            raise ValueError("lock reservation mode is invalid")
+
+
+@dataclass(frozen=True)
+class SetAsideStep:
+    """One step of a set-aside change, as a refusal may name it."""
+
+    plan_id: str
+    ends_after_send: bool
+
+
+@dataclass(frozen=True)
+class SetAsideBlocker:
+    """A set-aside change that is in the way of a request."""
+
+    key: str
+    task_id: str
+    plan_id: str
+    conflict_hold: bool
+    ends_after_send: bool
+
+
+@dataclass(frozen=True)
+class SetAsideLocks:
+    """What one lock folder must respect for the changes set aside at start.
+
+    ``proven_owners`` are the exact owners (task, plan, operation, attempt) of
+    ordinary rows whose complete lock set was proven. Nobody renews those rows
+    any more, so for them alone the mode decides and not the lease.
+    """
+
+    reservations: tuple[LockReservation, ...] = ()
+    proven_owners: frozenset[tuple[str, str, str, str]] = frozenset()
+    steps: Mapping[str, SetAsideStep] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if any(item.task_id not in self.steps for item in self.reservations):
+            raise ValueError("a lock reservation names no set-aside step")
+
+
+_NOTHING_SET_ASIDE = SetAsideLocks()
+# In memory only, by resolved lock folder: every store on the same folder sees
+# the same value. It is replaced as a whole and never changed in place.
+_SET_ASIDE: dict[str, SetAsideLocks] = {}
+
+
+def _lock_folder(root: str | Path) -> str:
+    return str((Path(root) / LOCK_NAMESPACE).resolve())
+
+
+def publish_set_aside_locks(root: str | Path, value: SetAsideLocks | None) -> None:
+    """Replace what the lock folder under ``root`` knows of set-aside changes."""
+
+    folder = _lock_folder(root)
+    if value is None:
+        _SET_ASIDE.pop(folder, None)
+    else:
+        _SET_ASIDE[folder] = value
+
+
 T = TypeVar("T")
 StateMutator = Callable[[dict[str, Any]], tuple[T, bool]]
 FaultHook = Callable[[str], None]
@@ -179,6 +252,7 @@ class DurableLockStore:
         fault_hook: FaultHook | None = None,
     ):
         self.root = Path(root) / LOCK_NAMESPACE
+        self._set_aside_folder = _lock_folder(root)
         self.state_path = self.root / LOCK_STATE_FILE
         self.transaction_path = self.root / LOCK_TRANSACTION_FILE
         self.metrics = metrics or LockMetrics()
@@ -226,6 +300,9 @@ class DurableLockStore:
             return self._empty_state()
         except OSError as exc:
             raise LockStorageError("durable lock state read failed") from exc
+        except ValueError as exc:  # Text that is no UTF-8.
+            self.metrics.increment("corrupted_records")
+            raise LockRecordCorrupt("durable lock state is corrupt") from exc
         try:
             state = json.loads(raw)
             if not isinstance(state, dict):
@@ -255,7 +332,7 @@ class DurableLockStore:
                 "next_generation": next_generation,
                 "records": records,
             }
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        except (KeyError, TypeError, ValueError, RecursionError) as exc:
             self.metrics.increment("corrupted_records")
             raise LockRecordCorrupt("durable lock state is corrupt") from exc
 
@@ -308,6 +385,25 @@ class DurableLockStore:
                 self._write_state(state)
             return result
 
+    def confirm_written(
+        self, holds: Callable[[tuple[LockRecord, ...]], bool]
+    ) -> bool:
+        """Store the rows once more, unchanged, when ``holds`` accepts them.
+
+        A read can show the rows of a write that failed at the folder sync; a
+        power loss can still bring the older ones back. Rows are only proven
+        by a write that succeeded. A missing file is no answer, and none is
+        made here.
+        """
+
+        def mutate(state: dict[str, Any]) -> tuple[bool, bool]:
+            if not self.state_path.exists():
+                raise LockStorageError("durable lock state is missing")
+            accepted = holds(tuple(state["records"]))
+            return accepted, accepted
+
+        return self._transact(mutate)
+
     @staticmethod
     def _same_owner(record: LockRecord, owner: LockOwner) -> bool:
         return (
@@ -325,20 +421,75 @@ class DurableLockStore:
             > now
         )
 
-    @classmethod
-    def holder_blocks(cls, holder: LockRecord, request_mode: object, now: datetime) -> bool:
+    def _held_by_set_aside_step(self, holder: LockRecord) -> bool:
+        """The proof of this store's own folder; another folder's says nothing."""
+
+        return (
+            holder.task_id, holder.plan_id, holder.operation_id, holder.attempt_id
+        ) in self.set_aside_locks().proven_owners
+
+    def holder_blocks(
+        self,
+        holder: LockRecord | LockReservation,
+        request_mode: object,
+        now: datetime,
+    ) -> bool:
         """Whether ``holder`` refuses a new owner's request for its key.
 
         The one acquisition predicate; receipts that name blockers use it too.
         Expired leases remain conflicts until task-aware stale recovery
         explicitly releases, transfers, or holds them: expiry alone never
         frees a key, even between shared holders.
+
+        A set-aside change blocks by its mode alone: as a reservation, and by
+        an ordinary row whose complete lock set was proven at the start. Its
+        lease is never renewed, so an expired one says nothing.
         """
+        if isinstance(holder, LockReservation) or (
+            not holder.conflict_hold and self._held_by_set_aside_step(holder)
+        ):
+            return request_mode == "exclusive" or holder.mode == "exclusive"
         return (
             holder.conflict_hold
             or request_mode == "exclusive"
             or holder.mode == "exclusive"
-            or not cls._record_active(holder, now)
+            or not self._record_active(holder, now)
+        )
+
+    def set_aside_locks(self) -> SetAsideLocks:
+        return _SET_ASIDE.get(self._set_aside_folder, _NOTHING_SET_ASIDE)
+
+    def set_aside_blockers(
+        self, requests: Iterable[object], *, now: datetime
+    ) -> tuple[SetAsideBlocker, ...]:
+        """Name the set-aside changes that refuse ``requests``, one per step and key."""
+
+        aside = self.set_aside_locks()
+        if not aside.steps:
+            return ()
+        requested = {item.key: item.mode for item in normalize_lock_requests(requests)}
+        rows = {
+            (item.key, item.task_id): item
+            for item in self.records()
+            if item.task_id in aside.steps and item.key in requested
+        }
+        found = {
+            (item.key, item.task_id)
+            for item in (*aside.reservations, *rows.values())
+            if item.key in requested
+            and self.holder_blocks(item, requested[item.key], now)
+        }
+        return tuple(
+            SetAsideBlocker(
+                key=key,
+                task_id=task_id,
+                plan_id=aside.steps[task_id].plan_id,
+                conflict_hold=(
+                    (key, task_id) in rows and rows[key, task_id].conflict_hold
+                ),
+                ends_after_send=aside.steps[task_id].ends_after_send,
+            )
+            for key, task_id in sorted(found)
         )
 
     def acquire_once(
@@ -400,8 +551,13 @@ class DurableLockStore:
                 return handle, False
 
             conflicts: set[str] = set()
+            reservations = self.set_aside_locks().reservations
             for request in normalized:
-                holders = [record for record in records if record.key == request.key]
+                holders = [
+                    holder
+                    for holder in (*records, *reservations)
+                    if holder.key == request.key
+                ]
                 for holder in holders:
                     if self.holder_blocks(holder, request.mode, instant):
                         conflicts.add(request.key)
@@ -525,10 +681,10 @@ class DurableLockStore:
             if (selected != expected or any(self._same_owner(item, owner) for item in records)
                     or any(item.conflict_hold for item in selected)):
                 raise LockOwnershipError("complete transfer observation changed")
+            holders = (*records, *self.set_aside_locks().reservations)
             if any(other.key == item.key and other not in selected
-                   and (other.conflict_hold or other.mode == "exclusive" or item.mode == "exclusive"
-                        or not self._record_active(other, instant))
-                   for item in selected for other in records):
+                   and self.holder_blocks(other, item.mode, instant)
+                   for item in selected for other in holders):
                 raise LockOwnershipError("transfer set has conflicting ownership")
             if any(not self._record_active(item, instant) for item in selected):
                 raise LockLeaseExpired("sequence transfer requires live predecessor leases")
@@ -720,6 +876,7 @@ class DurableLockStore:
         owner: LockOwner,
         expected_records: tuple[LockRecord, ...],
         complete_request_hash: str,
+        plan_contract_version: int,
         execution_created_at: str,
         execution_updated_at: str,
         persist_tokens: Callable[[LockHandle], None],
@@ -766,6 +923,13 @@ class DurableLockStore:
             payload = [{"key": item.key, "scopes": list(item.scopes),
                         "mode": item.mode, "reason_codes": list(item.evidence_references)}
                        for item in selected]
+            if plan_contract_version == 3:
+                # HAMCP-880: contract 3 declares its set by key and mode only.
+                payload = [
+                    {"key": item["key"], "mode": item["mode"]} for item in payload
+                ]
+            elif plan_contract_version not in {1, 2}:
+                raise LockOwnershipError("unrecorded contract is not known")
             digest = hashlib.sha256(json.dumps(payload, sort_keys=True,
                                     separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
             if digest != complete_request_hash:

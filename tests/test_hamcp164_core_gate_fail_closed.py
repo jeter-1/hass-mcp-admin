@@ -22,15 +22,11 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
-from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
-from ha_mcp_engineering.capabilities import (  # noqa: E402
-    replace_dynamic_upstream_capabilities,
-)
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.profiles import (  # noqa: E402
     CORE_RUNTIME_CAPABILITY_PROFILES,
 )
-from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import (
     CONDITIONAL_CORE_STATIC_TOOLS,
     CORE_INDEPENDENT_DOWNSTREAM_AUTHORITY,
     CORE_INDEPENDENT_LOCAL_STATE,
@@ -42,7 +38,6 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     CORE_ROUTE_MAPPED,
     CORE_ROUTE_UNMAPPED,
     DELEGATED_CORE_REQUIREMENTS,
-    INTERNAL_ONLY_DELEGATED_READS,
     STATIC_TOOL_CORE_REQUIREMENTS,
     f3_requirements,
     static_tool_core_route,
@@ -65,6 +60,7 @@ from tests.test_ha_core_capability_auto_readmission import (  # noqa: E402
     _snapshot,
 )
 from tests.test_readonly_upstream_gateway import settings  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import INTERNAL_ONLY_DELEGATED_READS
 
 
 MAPPED = "mapped"
@@ -94,7 +90,7 @@ STATIC_CORE_TABLE = {
     "control_power": DOWNSTREAM,
     "control_helper": DOWNSTREAM,
     "control_device_configuration": DOWNSTREAM,
-    "create_addon_restart_plan": MAPPED,
+    "create_addon_restart_plan": SUPERVISOR,  # HAMCP-860 A2: native, Supervisor alone
     "create_backup_plan": MAPPED,
     "create_change_plan": MAPPED,
     "create_configuration_delete_plan": MAPPED,
@@ -132,6 +128,7 @@ STATIC_CORE_TABLE = {
     "ha_get_skill_guide": LOCAL,  # HAMCP-640 (D28): the digest-pinned skill library shipped inside Engineering
     "get_change_plan": LOCAL,
     "get_core_log_history": SUPERVISOR,
+    "ha_get_app": SUPERVISOR,  # HAMCP-860: native, reads Supervisor's add-on list
     "get_dashboard_config": MAPPED,
     "get_entity": MAPPED,
     "get_error_log": MAPPED,
@@ -294,7 +291,7 @@ class StaticCoreTableTests(unittest.TestCase):
     """The complete reviewed inventory is pinned."""
 
     def test_every_static_tool_is_classified_exactly(self):
-        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 115)  # HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
+        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 116)  # HAMCP-860: + native ha_get_app; HAMCP-690: - run_held_read_canary; HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         self.assertEqual(set(STATIC_CORE_TABLE), set(ENGINEERING_STATIC_TOOL_NAMES))
         for name, expected in sorted(STATIC_CORE_TABLE.items()):
             route = static_tool_core_route(name, {})
@@ -319,7 +316,7 @@ class StaticCoreTableTests(unittest.TestCase):
 
     def test_allowlist_is_the_reviewed_closed_set(self):
         self.assertEqual(set(CORE_INDEPENDENT_STATIC_TOOLS), ALLOWLISTED)
-        self.assertEqual(len(ALLOWLISTED), 25)  # HAMCP-690: - run_held_read_canary; + HAMCP-640 ha_get_skill_guide, + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
+        self.assertEqual(len(ALLOWLISTED), 27)  # HAMCP-860: + create_addon_restart_plan, + ha_get_app (Supervisor only); HAMCP-690: - run_held_read_canary; + HAMCP-640 ha_get_skill_guide, + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
         self.assertIsInstance(CORE_INDEPENDENT_STATIC_TOOLS, MappingProxyType)
         with self.assertRaises(TypeError):
             CORE_INDEPENDENT_STATIC_TOOLS["synthetic"] = CORE_INDEPENDENT_STATIC_TOOLS[
@@ -397,38 +394,20 @@ class StaticCoreTableTests(unittest.TestCase):
             routes.CORE_INDEPENDENT_STATIC_TOOLS = original_allowlist
         routes._validate_static_core_routes()
 
-    def test_every_delegated_route_maps_a_non_empty_requirement_set(self):
-        # HAMCP-162 maps ha_config_get_yaml (30 -> 31); HAMCP-290 retired
-        # the delegated ha_get_hacs_info from the mapping (31 -> 30).
-        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 5)  # HAMCP-730: the 11 gap-row reads, ha_eval_template, ha_get_overview and ha_get_integration retired in 2.17 (D10) drop their rows; HAMCP-690: - ha_get_operation_status Core row; HAMCP-652: retired delegated reads (D74)
-        self.assertNotIn("ha_get_hacs_info", DELEGATED_CORE_REQUIREMENTS)
-        # HAMCP-501 W6 (G1/G2, as relayed by the architect): the only name both
-        # static and delegated is an internal-only route a native tool replaces;
-        # each keeps its own requirement set.
-        overlap = set(DELEGATED_CORE_REQUIREMENTS) & set(ENGINEERING_STATIC_TOOL_NAMES)
-        # HAMCP-642: ha_config_get_yaml is a Core-independent native static
-        # tool (the mount reader); HAMCP-640 (D28): so is ha_get_skill_guide.
-        # HAMCP-652 retired both delegated routes, so neither name overlaps the
-        # delegated table any more and the overlap is only the internal-only
-        # routes a native tool replaces.
-        native_and_retired = {"ha_config_get_yaml", "ha_get_skill_guide"}
-        self.assertEqual(overlap, set(INTERNAL_ONLY_DELEGATED_READS))
-        for name in native_and_retired:
-            self.assertIn(name, CORE_INDEPENDENT_STATIC_TOOLS)
-            self.assertNotIn(name, STATIC_TOOL_CORE_REQUIREMENTS)
-            self.assertNotIn(name, DELEGATED_CORE_REQUIREMENTS)
-        for name in overlap:
-            self.assertNotEqual(DELEGATED_CORE_REQUIREMENTS[name], STATIC_TOOL_CORE_REQUIREMENTS[name])
-        for name, values in DELEGATED_CORE_REQUIREMENTS.items():
+    def test_no_delegated_route_is_left(self):
+        # HAMCP-652: 2.21 retired the last delegated reads, so no name has a
+        # delegated Core requirement and none is internal only. The former
+        # delegated names that kept a native reader are Core-independent.
+        self.assertEqual(DELEGATED_CORE_REQUIREMENTS, {})
+        self.assertEqual(INTERNAL_ONLY_DELEGATED_READS, frozenset())
+        for name in ("ha_config_get_yaml", "ha_get_skill_guide", "ha_get_app"):
             with self.subTest(tool=name):
-                self.assertTrue(values)
+                self.assertIn(name, CORE_INDEPENDENT_STATIC_TOOLS)
+                self.assertNotIn(name, STATIC_TOOL_CORE_REQUIREMENTS)
 
 
 class GatewayFailClosedTests(unittest.IsolatedAsyncioTestCase):
     """F6 at runtime: an unmapped tool is refused before Core and the app."""
-
-    async def asyncTearDown(self):
-        replace_dynamic_upstream_capabilities((), {})
 
     def assertUnmappedRefusal(
         self, body: bytes, app, core, *, error="CoreRequirementUnmapped",
@@ -614,40 +593,6 @@ class GatewayFailClosedTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(core.acquired, [])
                 self.assertEqual(app.calls, [])
 
-    async def test_published_delegated_reads_pass_to_the_read_gateway(self):
-        replace_dynamic_upstream_capabilities(
-            (
-                {
-                    "tool": "ha_get_state",
-                    "upstream_tool": "ha_get_state",
-                    "status": "delegated",
-                    "category": "upstream_read_gateway",
-                    "risk": "read",
-                },
-                {
-                    "tool": "ha_not_delegated",
-                    "upstream_tool": "ha_not_delegated",
-                    "status": "withheld",
-                    "category": "upstream_read_gateway",
-                    "risk": "read",
-                },
-            ),
-            {},
-        )
-        core = RecordingCore()
-        gateway, app = gateway_for(core)
-        body = await call(gateway, "ha_get_state", {"entity_id": "light.porch"})
-        self.assertNotIn(b"CoreRequirementUnmapped", body)
-        # The gateway acquires nothing for a delegated read; the read gateway
-        # acquires the exact delegated requirements before its dispatch.
-        self.assertEqual(core.acquired, [])
-        self.assertEqual(len(app.calls), 1)
-        refused_core = RecordingCore()
-        gateway, app = gateway_for(refused_core)
-        self.assertUnmappedRefusal(
-            await call(gateway, "ha_not_delegated"), app, refused_core
-        )
-
     async def test_non_string_tool_names_remain_with_sdk_validation(self):
         # The SDK rejects a non-string name before any tool resolves; the
         # gateway behaviour for that malformed request is unchanged.
@@ -718,9 +663,6 @@ class F3UnmappedIdentityTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertTrue(set(values) <= profiled)
 
-    async def asyncTearDown(self):
-        replace_dynamic_upstream_capabilities((), {})
-
     async def test_unknown_identity_is_refused_while_a_mapped_route_is_admitted(self):
         runtime, _source = await core9.Core20269RuntimeTests()._runtime(
             _snapshot("2026.8.1", evidence=_evidence())
@@ -790,7 +732,6 @@ def tearDownModule():
     # HAMCP-288: create_application installs the process-wide secret-path
     # redaction; reset it so this module's synthetic upstream URL does not
     # redact another module's data in the same test process.
-    _hamcp288_secret_paths.reset()
     # HAMCP-726: and the process-wide known-secret set it installs.
     from ha_mcp_engineering import secret_set as _hamcp726_secret_set
 

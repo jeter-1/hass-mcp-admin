@@ -1,5 +1,9 @@
 # ADR-002: Engineering MCP as a facilitator
 
+> **Note, 2.21.0** (2026-12-28, HAMCP-652). Engineering no longer delegates to
+> ha-mcp; what this record says about ha-mcp as a provider describes versions until
+> 2.4.2-beta.25. The one-connector topology is unchanged.
+
 ## Product-direction amendment from ADR-022
 
 [`ADR-022`](ADR-022-OWNER-AUTHORITATIVE-PRODUCT-DIRECTION.md) changes the
