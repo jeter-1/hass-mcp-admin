@@ -554,7 +554,7 @@ class RealStartTests(plans.RealStartTests):
         error, health, read, listed, control = answers
         self.assertEqual("execution_task_storage_error", error)
         self.assertEqual("unavailable", health["governance"]["status"])
-        # The file is not named (known, HAMCP-953).
+        # The file is not named (known, HAMCP-956).
         self.assertEqual({
             "error_code": "execution_task_storage_error",
             "records": [], "records_truncated": False,

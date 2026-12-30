@@ -506,7 +506,7 @@ tested this version with it.
   back is the whole add-on backup from before the damage, by the rule under
   [Before you upgrade](#before-you-upgrade).
 - **A list of steps (manifest) that holds the list of another change counts as damaged**
-  (HAMCP-953). After the next start governed changes and new direct control writes are
+  (HAMCP-956). After the next start governed changes and new direct control writes are
   all off, also when the change ended long ago. Stored plans, tasks and records cannot
   be shown, and their pages give an error. Health, the audit log and reads of Home
   Assistant still work. A further restart does not help. Health says that governed
