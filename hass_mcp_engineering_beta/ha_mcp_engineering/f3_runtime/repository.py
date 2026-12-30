@@ -1036,6 +1036,23 @@ class ChildExecutionRepository(DurableExecutionRepository):
             digest = base.pop("manifest_hash", None)
             if digest != canonical_hash(base):
                 raise ExecutionRecordCorrupt("F3 manifest hash is invalid")
+            # HAMCP-953: the hash does not say whose steps these are. They
+            # must be the steps of this task, and of the plan of this task.
+            try:
+                task, declarations = value["public_task"], value["declarations"]
+                same = (
+                    isinstance(declarations, list)
+                    and task["task_id"] == public_task_id
+                    and all(
+                        item["public_task_id"] == public_task_id
+                        and item["plan_id"] == task["plan_id"]
+                        for item in declarations
+                    )
+                )
+            except (KeyError, TypeError):
+                same = False
+            if not same:
+                raise ExecutionRecordCorrupt("F3 manifest identity changed")
             return value
         if locked:
             return read()
