@@ -3,13 +3,13 @@
 ## Current architecture entry point
 
 Use [README.md](README.md) and `python scripts/codex-context.py --format json`
-to resolve the current source version, exact acceptance document, static tool
-inventory and conditional delegated-read counts. Source state is distinct from
+to resolve the current source version, exact acceptance document and static tool
+inventory. Source state is distinct from
 the published image, installed runtime and completed acceptance evidence.
 
 The supported product has one assistant-facing Engineering MCP connector.
-Engineering owns admission, routing, attribution and operation-specific authority;
-reviewed `ha-mcp` capabilities are internal providers. A client does not choose
+Engineering owns admission, routing, attribution and operation-specific authority.
+Since 2.21.0 no tool is delegated to `ha-mcp`. A client does not choose
 between two public connectors. Current implementation lives under
 [`hass_mcp_engineering_beta/ha_mcp_engineering/`](hass_mcp_engineering_beta/ha_mcp_engineering/),
 with application assembly in `application.py`, the inbound gateway in `routing.py`,

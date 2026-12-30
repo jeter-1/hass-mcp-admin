@@ -27,7 +27,8 @@ Sections below that describe `upstream_dashboard`, `upstream_read_gateway`,
   names one. Such a plan is never sent and never read back:
   - approve and apply fail with `operational_provider_unavailable` and the reason
     `operational_plan_predates_native_provider`, or
-    `dashboard_plan_predates_native_save` for a dashboard save;
+    `dashboard_plan_predates_native_save` for a dashboard save. The failure says
+    `retryable: false`, because the same call can never succeed later;
   - a child that was not sent ends with `provider_not_admitted` or `plan_expired`
     and gives its locks back;
   - a child that was sent goes to manual review with the reason
@@ -1298,12 +1299,15 @@ error; it does not raise into a read-only tool call.
 
 ## Redaction rules
 
-Redaction is centralized, recursive, deterministic, idempotent, and fail-closed.
+Redaction is centralized, recursive, deterministic, and fail-closed.
 Key-aware rules cover verified authentication, webhook, Matter commissioning, auth
 flow, cookie, and password fields without treating every field named `code` as secret.
 Every string leaf is then scanned for credential-bearing URLs, query/fragment
 parameters, login-flow and webhook paths, bearer/JWT-like credentials, Matter `MT:`
-payloads, and quoted Python/JSON assignments. Stable category markers are emitted.
+payloads, and quoted Python/JSON assignments. It is also scanned for GitHub and known
+`sk-` tokens without a label, for the generated private path of ha-mcp, and for
+configured secrets of at least 8 characters with whitespace inside. Every rule reads the
+original text. Stable category markers are emitted.
 Redaction always precedes string and payload bounding.
 
 Never log or audit:
@@ -1316,9 +1320,10 @@ Never log or audit:
 - unbounded request/response payloads.
 
 If sanitation of one field raises, that field becomes
-`[REDACTED:sanitization_failure]`; the raw value is never returned or logged. Existing
-markers are not reprocessed. System Log redaction telemetry contains only the applied
-flag, field count, bounded unique categories, and fail-closed state.
+`[REDACTED:sanitization_failure]`; the raw value is never returned or logged. Text
+that itself looks like a marker is never trusted: it becomes
+`[REDACTED:redaction_marker_collision]`. System Log redaction telemetry contains only
+the applied flag, field count, bounded unique categories, and fail-closed state.
 
 `redaction_enabled` must remain true; startup validation rejects false.
 
@@ -1703,6 +1708,10 @@ zero. Proposal tool audit records use `access=proposal`; provider and
 governance events retain the same request and plan correlation without logging
 raw results or credentials.
 
+> For a restart carried out as a task, the evidence named below is checked inside
+> Engineering and is in no public reply. The result is in `get_execution_task`: `state`,
+> `verification_summary` and `f3_children`.
+
 For Home Assistant restart, the persisted evidence includes bounded outage
 state, the original dispatch timestamp, immutable outage-observation deadline,
 window status, earliest/latest unavailable timestamps, observation count,
@@ -2027,7 +2036,9 @@ quarantine copy. The full list is in `docs/GOVERNED_EXECUTION_RECOVERY.md`,
 **Before a downgrade to 2.4.2-beta.25.** 2.4.2-beta.25 is the only version that
 2.4.2-beta.26 supports going back to, and only when all three conditions of step
 4 are met. In every other case the way back is the whole add-on backup made
-before the update. If you need 2.4.2-beta.24, go to 2.4.2-beta.25 first and then
+before the update. Restore an add-on backup only when more than 24 hours have
+passed since that backup finished. If not, stop the add-on and wait before you
+restore. The add-on starts by itself after a restore. If you need 2.4.2-beta.24, go to 2.4.2-beta.25 first and then
 follow the rollback section of its release notes. 2.4.2-beta.25 cannot check or
 release a native add-on operation, so wait until recovery has finished:
 

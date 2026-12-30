@@ -16,10 +16,10 @@ at start describe versions until 2.4.2-beta.25.
   before anything is sent. When a native read fails, nothing asks ha-mcp instead.
 - **There is no address.** The option `upstream_dashboard_mcp_url` is removed,
   with the four ha-mcp registry options (HAMCP-899). A value that is still saved
-  is not read, so it cannot stop the start, and nothing hides it any more: an
-  ha-mcp address with a custom path is not hidden after the update. The path
-  ha-mcp makes by default still is (HAMCP-859, below). The ha-mcp health blocks,
-  `lifecycle_provider` included, say `retired`.
+  is not read, so it cannot stop the start. Under that option name it is still
+  hidden. Anywhere else, an ha-mcp address with a custom path is not hidden after
+  the update. The path ha-mcp makes by default still is (HAMCP-859, below). The
+  ha-mcp health blocks, `lifecycle_provider` included, say `retired`.
 - **Plans stored with ha-mcp (HAMCP-898).** The add-on holds no ha-mcp client and
   no ha-mcp provider any more. A plan or task that an older version stored with
   ha-mcp as its provider still loads and can be read. It is never sent, never
@@ -494,8 +494,15 @@ Complete authenticated paths must be redacted before diagnostics are shared.
 All System Log-derived mappings, lists, tuples, string leaves, exception text,
 tracebacks, Python representations, JSON-like text, URLs, multiline messages, and
 unknown future fields use the same recursive sanitizer used by beta logging and audit
-contexts. Key-aware rules run before free-text scanning. Redaction occurs before any
-truncation, ensuring a truncated response cannot reveal a prefix or suffix.
+contexts. Key-aware rules run before free-text scanning. Every free-text rule reads
+the original text, and the found parts are replaced together, so one rule cannot hide
+a secret from the next (HAMCP-779). Redaction occurs before any truncation, ensuring a
+truncated response cannot reveal a prefix or suffix.
+
+A configured secret of at least 8 characters, whitespace not counted, is also found
+with whitespace between its characters (HAMCP-761). A token that is not configured
+here is found only in one piece. GitHub tokens and the known `sk-` forms are found without a
+label, and so is the generated ha-mcp path of the next section (HAMCP-859).
 
 Stable markers identify only the category:
 
@@ -507,17 +514,21 @@ Stable markers identify only the category:
   keys (`network_key`, `pskc`, `pskd`, `active_dataset_tlvs`, `pending_dataset_tlvs`,
   `dataset_tlvs`, `tlv`), a second line of defense behind the `ha_get_device`
   radio-field allowlist (HAMCP-319 section 6.5);
-- `[REDACTED:url_credentials]`; and
+- `[REDACTED:url_credentials]`;
+- `[REDACTED:redaction_marker_collision]` when the original text itself reads like a
+  marker; and
 - `[REDACTED:sanitization_failure]` when a field cannot be processed safely.
 
 Markers disclose no original length, fragment, hash, prefix, suffix, character set, or
-reversible encoding. Existing markers are preserved unchanged. Sanitization is
-deterministic and idempotent. If one field raises during sanitation, that field is
+reversible encoding. No rule trusts text because it is shaped like a marker
+(HAMCP-191): such text is replaced as a whole by the collision marker. Only output that
+the sanitizer itself produced in the same request is kept, by object identity and never
+by its text. Sanitization is deterministic. If one field raises during sanitation, that field is
 replaced and a safe warning is reported; raw content is never used as a fallback.
 
 When overlapping key-aware and free-text detection identifies the same Matter setup
 payload, adjacent identical markers collapse to one stable marker. This does not skip
-either detection pass and remains idempotent.
+either detection pass.
 
 Useful diagnostics such as entity IDs, integration/logger names, filenames and line
 numbers, timestamps, occurrence counts, ordinary error codes, device names, private IP
@@ -528,6 +539,32 @@ or `authorization_code` are sensitive.
 Output telemetry is limited to `redaction_applied`, a redacted-field count, unique
 bounded category names, and fail-closed state. It contains no original value or
 one-to-one identifier.
+
+**New plans and stored records.** The complete record of a new plan is checked before
+it is stored and before it replaces an older plan. If it would hold a secret, it is
+refused with `plan_contains_prohibited_sensitive_data`; if it holds text shaped like a
+marker, with `plan_contains_text_like_a_redaction_marker`. The answer names the reason
+and the resource, never the text. A record that is already stored is judged by the
+earlier rules, so a finding of the newer rules does not make it unreadable. It can be
+read, approved, applied and undone, and its text is hidden on the way out. Nothing on
+disk is rewritten.
+
+Limits of the sanitizer:
+
+- Still visible: a configured secret of fewer than 8 characters that arrives with
+  whitespace inside; an `sk-` value of no known form, or directly after `-` or `_`,
+  without a label; a token whose own characters run into the text after it; and
+  encodings that the rules do not decode.
+- Still visible, all or in part: a token that is not configured here, when it arrives
+  with whitespace inside. This gap is also in 2.4.2-beta.25. New since then: in a
+  shortened text the end of such a token can show where 2.4.2-beta.25 cut it off, while
+  its front is now hidden. The owner accepted this limit for 2.21.0 (D214b); a fix is
+  considered for 2.22.0 (HAMCP-933).
+- Hidden without need: a harmless `sk-` followed by 32 or more letters and digits.
+- A stored text that is shortened twice within one shared pass is treated as screened,
+  and a token could stay in it. No caller in the product does this (HAMCP-931).
+- Files on disk keep their text. The audit file can hold a lower-case copy of a secret
+  in a target ID; the audit tool hides it in its reply.
 
 ## Generated ha-mcp path in outgoing text (HAMCP-859)
 
@@ -562,7 +599,8 @@ least twice (`1a2b`).
 
 Limits:
 
-- A custom path is not recognized: since 2.21.0 no option holds it.
+- A custom path is not recognized: since 2.21.0 no option holds it. Only a value
+  under the old option name `upstream_dashboard_mcp_url` is still hidden.
 - Not recognized: a piece without the beginning of the path, a cut piece of
   fewer than 12 characters or without its slash, a token changed to lowercase,
   and a token directly followed by `-` or `_`. In an HTTP response's last
@@ -571,7 +609,10 @@ Limits:
 - A reply can hold the marker while its `redaction_applied` is false. That
   field reports the shared sanitizer, not this screen.
 - Two generated paths used as keys of one mapping become one key.
-- `config_hash` is withheld (`redacted`) for a body whose reply masks a path.
+- `config_hash` of an automation, script or scene is withheld whenever the reply hides
+  text in the body: it is `null`, and `config_hash_unavailable_reason` is `redacted`.
+  The hash of a dashboard still covers the whole
+  dashboard.
 - A masked configuration sent back in a write is refused, because it holds the
   marker. A new plan that holds a generated path itself is refused as well. One
   that 2.4.2-beta.25 or earlier stored stays, and the approver sees it masked.
@@ -2949,9 +2990,9 @@ behind that name is retired and there is no fallback to it.
   is refused as `invalid_request` before any request, like any other unknown
   argument. The options reader stays in source without a caller, and refuses
   Engineering itself and the withheld add-ons on its own. An ha-mcp add-on whose
-  name does not contain ha_mcp is no longer recognized. Its log and its settings
-  can then be read, and a change of its settings can be planned, like for any
-  other add-on. A custom ha-mcp path in them is not hidden.
+  name does not contain ha_mcp is no longer recognized. Its log can then be read,
+  like that of any other add-on, and a custom ha-mcp path in it is not hidden.
+  Engineering does not show or change add-on settings in this release.
 - **Untrusted text.** Every field Supervisor returns is dropped unless it is on
   the allowlist, and what is left passes the sanitizer with Engineering's known
   secrets and the request's registry names. A redaction makes the read partial.

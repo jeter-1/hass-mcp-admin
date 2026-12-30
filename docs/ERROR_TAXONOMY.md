@@ -38,6 +38,10 @@ terminal for that approval. Public details contain only the safe failure stage,
 dispatch/action booleans, fallback status, bounded category, and required
 operator action.
 
+An operation that is carried out as a task does not answer with these last three codes.
+Its result is the `state` of the task in `get_execution_task`: `observing`,
+`failed_post_dispatch`, or `manual_review_required` with `manual_review_reason`.
+
 HAMCP-400 adds the bounded category `provider_held`. A reviewed ha-mcp release
 whose lifecycle or backup provider disposition is held is refused before
 dispatch with this category, not as an unknown version. The public codes are
@@ -45,7 +49,9 @@ unchanged: lifecycle refusals stay `operational_contract_mismatch` and backup
 refusals stay `backup_provider_unavailable`. Provider health and diagnostics
 carry the held release's compatibility entry ID
 (`selected_compatibility_entry_id`). `upstream_version_mismatch` is reserved
-for a version with no reviewed registry row.
+for a version with no reviewed registry row. Since 2.21.0 no provider uses ha-mcp
+(HAMCP-652), so these two categories can only appear in records that
+2.4.2-beta.25 or an earlier version stored.
 
 For the exact reviewed `ha_get_entity` single-entity-ID registry lookup, its
 reviewed missing-registry `SERVICE_CALL_FAILED` combination maps to
@@ -190,7 +196,7 @@ provider failures. Global recent error counts may retain the returned error code
 for operational visibility, while domain, validation, authorization, cursor,
 provider-operational, and terminal-analysis counters remain independent.
 
-An exact reviewed ha-mcp missing-dashboard envelope maps to
+Until 2.4.2-beta.25, an exact reviewed ha-mcp missing-dashboard envelope mapped to
 `dashboard_not_found` and leaves reachability, contract status, and session state
 healthy. Similar free-text errors do not receive this classification. Real
 authentication, connection, timeout, protocol, invalid-response, and internal
