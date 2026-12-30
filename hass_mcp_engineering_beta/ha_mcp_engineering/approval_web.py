@@ -1111,14 +1111,28 @@ class IngressApprovalApplication:
         prefix, principal = context
         kind = request.path_params["kind"]
         record_id = request.path_params["record_id"]
+        # HAMCP-900: with governed changes off this raises, and the page answers
+        # like the other governed pages.
+        governance = self.governance.require()
         view = None
         if kind in _RECORD_KINDS and _TYPED_TASK_ID.fullmatch(record_id):
             try:
-                view = self.governance.require().inspect_governance_record(
+                view = governance.inspect_governance_record(
                     record_kind=kind, record_id=record_id
                 )
-            except Exception:
-                view = None
+            except Exception as exc:
+                if getattr(exc, "code", None) not in (
+                    "change_plan_not_found",
+                    "execution_task_not_found",
+                ):
+                    return self._response(
+                        _page("Record could not be read",
+                              "<p>The server could not look up this record, so it "
+                              "is not known whether it exists. Nothing was changed. "
+                              "Try again.</p>",
+                              prefix=prefix),
+                        503,
+                    )
         if view is None:
             return self._response(
                 _page("Record unavailable",

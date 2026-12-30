@@ -383,7 +383,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
             value = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             raise ExecutionRecordCorrupt("child record is corrupt") from exc
         try:
             if set(value) != {"declaration", "execution", "runtime"}:
@@ -1030,7 +1030,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 )
             except FileNotFoundError:
                 return None
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError, RecursionError) as exc:
                 raise ExecutionRecordCorrupt("F3 manifest is corrupt") from exc
             base = dict(value)
             digest = base.pop("manifest_hash", None)
