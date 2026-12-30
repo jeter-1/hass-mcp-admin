@@ -1,10 +1,11 @@
 # Engineering 2.4.2-beta.26 acceptance
 
-**Status: in progress.** This contract covers the 2.21.0 build, released as
-2.4.2-beta.26. It follows 2.4.2-beta.25 (the 2.20.0 build, HAMCP-866,
-#821). Its content lands through item pull requests into the
-`release/2.21.0` integration branch. The final release pull request
-completes every section marked **pending** before it is offered for review.
+This contract covers the 2.21.0 build, released as 2.4.2-beta.26. It follows
+2.4.2-beta.25 (the 2.20.0 build, HAMCP-866, #821). Its content landed through
+item pull requests into the `release/2.21.0` integration branch. The release
+pull request's description states the Evidence result, release CI, tool
+catalog, start-up times, rollback target and publication; a documentation pull
+request after the release records the outcome.
 
 See also the release notes:
 [`V2_4_2_BETA26_RELEASE_NOTES.md`](V2_4_2_BETA26_RELEASE_NOTES.md).
@@ -63,7 +64,7 @@ purpose needs, after its file list has been checked (D171b).
 | T1 | HAMCP-872, HAMCP-876, HAMCP-885, HAMCP-558, HAMCP-893, HAMCP-894 | Small read fixes | landed (#826) |
 | T2 | HAMCP-873, HAMCP-884 (with HAMCP-870's open part), HAMCP-891 | Small checks | landed (#828) |
 | - | HAMCP-910 | Automations that reach an entity by label, area or template | landed (#831) |
-| N1 | HAMCP-901 | Release documentation | in preparation; not landed |
+| N1 | HAMCP-901 | Release documentation | lands with this document |
 
 **Moved to 2.22.0 (owner decision D231b):** the administrator's release of a lock whose
 plan is already gone, and the administrator page for a set-aside change. This contract
@@ -72,7 +73,7 @@ in 2.4.2-beta.25. Never delete a stored record to get rid of a lock.
 
 ## 1. Source and offline acceptance
 
-**Pending.** The final release pull request binds each landed item's
+The release pull request's description binds each landed item's
 owner decision and scope, its pull request, reviewed head and review record,
 its offline evidence (success and refusal paths and negative reachability),
 and its security section. It also binds `2.4.2-beta.26` materialized with
@@ -83,12 +84,13 @@ head.
 ## 2. Release CI
 
 The exact materialized final head's `validate` check passes, including the
-release transition. **Pending.**
+release transition. The release pull request's description states the run.
 
 ## 3. Publication
 
 Publication happens only through Josh's Ready action and the repository's
-head-bound workflow. **Pending.**
+head-bound workflow. A documentation pull request after the release records
+the outcome.
 
 ## 4. Installed acceptance (separately authorized, after deploy)
 
@@ -301,8 +303,8 @@ record it. The way back is in the release notes, "Uninstalling ha-mcp".
 ## Rollback
 
 The rollback target is 2.4.2-beta.25; its tag, commit and image digest are in the
-release notes. **Pending.** The final release pull request states whether rolling
-back is safe.
+release notes. The release pull request's description states whether rolling back is
+safe.
 
 The supported way back is 2.4.2-beta.25 only (owner decision D190b). Before it,
 `governance.f3.downgrade_inventory` must show `status: drained` and

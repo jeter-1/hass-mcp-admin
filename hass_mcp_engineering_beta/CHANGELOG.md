@@ -2,14 +2,15 @@
 
 ## 2.4.2-beta.26 - 2.21.0 build: remove ha-mcp, native add-on list, stats and restart, recovery, secret screening (HAMCP-896)
 
-Builds on 2.4.2-beta.25 (2.20.0 build, HAMCP-866, #821). In progress: its
-items land in `release/2.21.0`; the final release pull request completes
-this entry with its Evidence, release CI, catalog and rollback.
+Builds on 2.4.2-beta.25 (2.20.0 build, HAMCP-866, #821). Its items landed in
+`release/2.21.0`; the release pull request's description states its Evidence,
+release CI, catalog and rollback. Known limitations, and what changes on
+upgrade, are in the `V2_4_2_BETA26` release notes.
 
 - Version materialized on `release/2.21.0`, created from `main` at
   a1ccce95, so item pull requests carry no version change. The release
   transition is from 2.4.2-beta.25 to 2.4.2-beta.26 (owner decision D171b).
-- New in-progress `V2_4_2_BETA26` release notes and acceptance contract.
+- New `V2_4_2_BETA26` release notes and acceptance contract.
 - Native add-on list and statistics: `ha_get_app` reads Supervisor itself and
   no longer goes through ha-mcp, so it also works while Home Assistant Core is
   down. The name, `slug` and `include_stats` are kept. The list is now paged:

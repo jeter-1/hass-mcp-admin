@@ -1,9 +1,11 @@
 # Engineering 2.4.2-beta.26 release notes
 
-**Status: in progress.** Engineering 2.4.2-beta.26 is the 2.21.0 build. It
-builds on 2.4.2-beta.25 (the 2.20.0 build, HAMCP-866, #821). Its content
-lands through item pull requests into the `release/2.21.0` integration
-branch, and the final release pull request completes these notes.
+Engineering 2.4.2-beta.26 is the 2.21.0 build. It builds on 2.4.2-beta.25
+(the 2.20.0 build, HAMCP-866, #821). Its items have landed in the
+`release/2.21.0` integration branch. The release pull request's description
+states the Evidence result, release CI, tool catalog, start-up times, rollback
+target and publication; a documentation pull request after the release records
+the outcome. These notes claim no publication or deployment.
 
 The owner approved the 2.21.0 plan (D171b). It covers the removal of every
 use of the ha-mcp add-on, native add-on list, stats and restart, recovery
@@ -21,12 +23,9 @@ Per-release records: [release index](RELEASES.md).
 ## Current state
 
 The version is materialized on `release/2.21.0`, created from `main` at
-a1ccce95 (unit D0, HAMCP-896). The items listed below are on the branch.
-Nothing is published or deployed. The code that could connect to ha-mcp is
+a1ccce95 (unit D0, HAMCP-896). The items listed below landed there; the last
+one with product code is #840 (9640eaf7). The code that could connect to ha-mcp is
 deleted (unit H3), and so are the ha-mcp settings, checks and CI lanes (unit H4).
-
-**Open** marks a part that is not finished, for example a value that is not
-measured yet. An open part makes no claim about this release.
 
 ## Before you upgrade
 
@@ -73,13 +72,40 @@ After the update:
   longer accepted.
 - **Counters can jump.** The counts of sent changes were too low. They can go from 0
   to a real number.
-- **Open: how long a start takes.** The times of this version against 2.4.2-beta.25,
-  measured on a made-up house, are not in yet. A real house was not measured.
+- **How long a start takes.** The release pull request's description states the
+  start-up times of this version against 2.4.2-beta.25, measured on a made-up house.
+  A real house was not measured.
 
 ## Items
 
-Each item is listed under its unit. The acceptance contract has the pull request
-of each one.
+Each item is described under its unit, below this table. "Review on record" is the
+verdict of the independent review as it stands. Where it is not a ready verdict, the
+note says what was open. An architect's check is made by a model of the author's
+family and is not an independent review. Every CI run named here ended in success.
+GitHub runs it on its own test merge, which had the same files as the pull request's
+last head, except for #828, whose head was older than the branch it was merged into.
+
+| Unit | Item | Pull request (merge) | Review on record | CI run on its last head |
+| --- | --- | --- | --- | --- |
+| D0 | HAMCP-896: version declaration | #823 (de2e50fa) | agy round 1, READY_PENDING_EVIDENCE; the open checks were CI and the owner's decision on the version (D171b) | 51890854200 |
+| A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460: native add-on list and stats | #824 (89c7d07e) | agy round 2, READY_PENDING_EVIDENCE; the open checks were CI, Policy locks and the protected-file check, which ran at the author only | 51903165806 |
+| F4 | HAMCP-881, HAMCP-886, HAMCP-888 (case 1), HAMCP-889: leftover steps | #827 (2e0b9877) | agy round 2, READY_PENDING_EVIDENCE; the open check was CI. A later merge of the release branch was checked by the architect only | 51944294691 |
+| S1a | HAMCP-859 (part): generated ha-mcp path | #825 (8093d70a) | Codex round 2, READY_PENDING_EVIDENCE, on the same product code; then two agy mutation checks (D177b): CHANGES_REQUIRED for missing tests, and READY on the final head | 51951777069 |
+| T1 | HAMCP-872, HAMCP-876, HAMCP-885, HAMCP-558, HAMCP-893, HAMCP-894: small read fixes | #826 (29cc31e3) | agy round 3 (the third approved in D177b), READY_PENDING_EVIDENCE; the open check was CI | 51970107296 |
+| T2 | HAMCP-873, HAMCP-884, HAMCP-870 (part), HAMCP-891: small checks | #828 (f721aee8) | agy round 2, READY_PENDING_EVIDENCE. It was merged by mistake after round 1 (CHANGES_REQUIRED) and its corrections; the owner kept it (D197b), and round 2 read the merged commit. CI on that merged code came with #829 | 51919711861 |
+| A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part), HAMCP-900 (part): native add-on restart | #829 (a4afad18) | Codex round 2, READY_PENDING_EVIDENCE; then one agy test run (D191b), READY. A later merge of the release branch and one test correction were checked by the architect only | 51992071061 |
+| F1a | HAMCP-879: a start with a damaged record | #830 (e4d66ee1) | agy round 2, READY_PENDING_EVIDENCE; the open checks were CI and one test module, which ran in CI | 52007866141 |
+| - | HAMCP-910: automations that reach an entity by label, area or template | #831 (521b9e16) | agy round 2, READY_PENDING_EVIDENCE; the open check was CI. One later test row and a merge of the release branch were checked by the architect only | 52025100965 |
+| H1 | HAMCP-731, HAMCP-675, HAMCP-897 (part): stop contacting ha-mcp | #832 (73e43388) | agy round 2, READY_PENDING_EVIDENCE; the open checks were CI, Policy locks and Core evidence | 52039176745 |
+| F2a | HAMCP-878 (part), HAMCP-880, HAMCP-892: plans stay while a lock needs them | #833 (faa16345) | Codex round 3, READY_PENDING_EVIDENCE; then one agy test run (D191b), READY, on the final head, which adds one test file | 52079572246 |
+| H2 | HAMCP-652 (part), HAMCP-877: delete the read gateway | #835 (95afa44d) | agy round 1, READY_PENDING_EVIDENCE; the open checks were CI, Policy locks, Core evidence and the protected-file check. A later merge of the release branch was checked by the architect only (D209b) | 52103431995 (attempt 2) |
+| S1 | HAMCP-779, HAMCP-761, HAMCP-859: shared sanitizer | #834 (d0eca0ae) | Codex round 2, READY_PENDING_EVIDENCE; then agy rounds 1 and 2, CHANGES_REQUIRED, and round 3, READY_WITH_FOLLOW_UP (D191b, D208b, D212b). agy, not Codex, reviewed the last product change | 52184650062 |
+| F3 | HAMCP-882, HAMCP-883, HAMCP-911, HAMCP-912: outcomes after a crash | #836 (359746cb) | agy round 3 (approved in D215b), READY | 52230931558 |
+| H3 | HAMCP-652 (part), HAMCP-898, HAMCP-897 (rest), HAMCP-826, HAMCP-559, HAMCP-470: delete the transport and its providers | #837 (ab9ecc8a) | agy round 2, READY_PENDING_EVIDENCE; the open check was CI. A later merge of the release branch was checked by the architect only (D219b) | 52290308808 |
+| H4 | HAMCP-652 (rest), HAMCP-465, HAMCP-467, HAMCP-468, HAMCP-899: delete policy, registry, options and CI lanes | #838 (583f531b) | agy round 2, READY_PENDING_EVIDENCE; the open checks were CI with its container lanes, and the author's Fast run | 52347411270 |
+| F1b | HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833, HAMCP-913: other changes go on beside a damaged one | #839 (97594ae7) | Codex round 3, READY_PENDING_EVIDENCE, on the final product code; then agy mutation runs (D191b, D227b), three times CHANGES_REQUIRED for missing tests and last READY_PENDING_EVIDENCE. Two missing tests came with #840 | 52478033849 |
+| F2b | HAMCP-878 (part), HAMCP-900 (part): damaged files at the start, the page of one record | #840 (9640eaf7) | agy round 1, READY_WITH_FOLLOW_UP, on the final, smaller version. Three Codex rounds on an earlier, larger version ended CHANGES_REQUIRED; the owner then moved the larger part to 2.22.0 (D231b) | 52630473625 |
+| N1 | HAMCP-901: these documents | the pull request that adds this table | stated in the release pull request's description | stated there |
 
 ### Native add-on list and statistics (unit A1: HAMCP-860 part, HAMCP-858, HAMCP-460)
 
@@ -649,15 +675,21 @@ back. The acceptance contract has the checks.
 
 ## Evidence
 
-**Pending.** The Evidence tier runs once, on the final release head.
+The Evidence tier runs once, on the final release head; the release pull request's
+description states that head, its CI run and the Evidence result. Unit pull requests
+ran the Fast checks and CI. #838 changed `.github/workflows/ci.yml` and this build
+changes `ci/unit-test-shards.json`, so Evidence cannot reuse the unit test results of
+the release pull request's own CI run. It runs without `-ReuseCiRun`.
 
 ## Tool catalog
 
-**Pending.** The final release pull request states the CI-observed catalog.
+The release pull request's description states the CI-observed catalog.
 
 ## Deploy
 
-**Pending.** See the acceptance contract.
+The release pull request's description states publication. A documentation pull
+request after the release records the outcome. A deployment is the owner's separate
+decision; the acceptance contract has its steps.
 
 ## Rollback
 
@@ -665,7 +697,7 @@ The rollback target is 2.4.2-beta.25 (tag `v2.4.2-beta.25` on 5cbc80f9, image
 digest
 `sha256:db4a2b9ed1e64fe44ba81e477fd189c8ec083e306d01f8b9aae228958b10ae3f`).
 
-**Pending.** The final release pull request states whether rolling back is safe.
+The release pull request's description states whether rolling back is safe.
 
 **The supported way back is 2.4.2-beta.25 only** (owner decision D190b), and only
 when all three are true:
