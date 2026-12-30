@@ -552,7 +552,7 @@ tested this version with it.
   set aside at the start. When its locks cannot be proven, all governed changes stay
   off, and health may not name that plan, because its file can be read.
 
-### Add-on restart
+### Add-on, Home Assistant and Engineering restarts and reloads
 
 - **Some add-ons cannot be restarted here:** a name of 200 characters or more, or a
   version that is missing or longer than 64 characters.
@@ -561,6 +561,12 @@ tested this version with it.
 - **The hold of a confirmed restart whose plan was gone first stays,** and an
   administrator cannot release it in this version. Then that one add-on cannot be
   restarted here, and `native_addon_holds` is not 0.
+- **The replies do not show how a restart was proven.** After a restart or reload that
+  Engineering has confirmed, `get_change_plan` still shows `operational.verification.status`
+  as `not_run` and `restart_dispatch_confirmed` as false. The result is in
+  `get_execution_task`: `state`, `verification_summary` and `f3_children`.
+  `authoritative_verification_field` in `get_change_plan` names the right place too. A
+  restart or reload that was not confirmed does not say which check was missing.
 
 ### Secrets
 
