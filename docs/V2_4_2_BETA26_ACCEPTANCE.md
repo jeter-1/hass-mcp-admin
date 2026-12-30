@@ -359,12 +359,14 @@ Only after 4.2 and 4.3 have passed. Each step needs Josh's own approval.
 1. Stop the ha-mcp add-on. Repeat the reads of 4.2. Expected: every answer is as before,
    and the remote connection works. The connection is the proof that the separate add-on
    "Webhook Proxy for HA MCP" does not need ha-mcp.
-2. Uninstall the ha-mcp add-on, then the integration `ha_mcp_tools`. The integration needs
-   a Home Assistant restart; this is not the restart of step 4 in 4.3.
+2. First remove dashboard cards that show entities of the ha-mcp add-on. Then uninstall the
+   ha-mcp add-on, then the integration `ha_mcp_tools`. The integration needs a Home Assistant
+   restart; this is not the restart of step 4 in 4.3.
 3. Remove the ha-mcp connector from the AI client. Repeat the reads.
 
 Do not remove the "Webhook Proxy for HA MCP" add-on, and do not copy its option
-`mcp_server_url` anywhere. Stop if a read changes after step 1: start ha-mcp again and
+`mcp_server_url` anywhere. The add-on repository of ha-mcp also carries this add-on, so do
+not remove the repository either. Stop if a read changes after step 1: start ha-mcp again and
 record it. The way back is in the release notes, "Uninstalling ha-mcp".
 
 ## Rollback
