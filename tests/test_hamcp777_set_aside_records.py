@@ -425,9 +425,11 @@ class OtherIdentityTests(StoreCase):
         self.task_file(other).unlink()
         before = self.files()
         looks = {
-            "plan": lambda: plans.read_for_inspection(plan_id),
+            "plan": lambda: plans.read_for_inspection(
+                plan_id, allow_identity_mismatch=True),
             "all plans": plans.read_all_for_inspection,
-            "task": lambda: tasks.read_for_inspection(named.task_id),
+            "task": lambda: tasks.read_for_inspection(
+                named.task_id, allow_identity_mismatch=True),
             "reviews": tasks.manual_review_task_ids,
             "task index": tasks.rebuild_navigation_index,
         }

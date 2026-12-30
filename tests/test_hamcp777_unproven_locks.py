@@ -382,5 +382,10 @@ _own_tests_only(LostRecordTests, OtherManifestTests, RefusalDetailTests,
                 StepsNameDifferentLocksTests, UnprovenLocksTests)
 
 
+def tearDownModule():
+    # The real starts of this module set process-wide state (HAMCP-953).
+    served.starts.tearDownModule()
+
+
 if __name__ == "__main__":
     unittest.main()

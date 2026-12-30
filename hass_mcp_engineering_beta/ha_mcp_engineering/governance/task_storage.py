@@ -1098,7 +1098,9 @@ class ExecutionTaskRepository:
                 self._mark_navigation_current()
             return task
 
-    def read_for_inspection(self, task_id: str) -> ExecutionTask | None:
+    def read_for_inspection(
+        self, task_id: str, *, allow_identity_mismatch: bool = False
+    ) -> ExecutionTask | None:
         """HAMCP-253: read one task record as stored, with no side effects.
 
         Unlike ``get`` this never quarantines a corrupt record and never
@@ -1107,16 +1109,25 @@ class ExecutionTaskRepository:
         quarantine enabled (R1-M1). Two files for one identifier are
         ambiguous, and an identifier whose file is already quarantined is
         reported as a storage error, not as missing.
+
+        HAMCP-953: a file whose name is not that of the record inside is
+        refused. ``allow_identity_mismatch`` is only for a caller that shows
+        the record.
         """
         if not TASK_ID.fullmatch(task_id):
             return None
         self._refuse_set_aside(task_id=task_id)
         with self._lock:
-            task = self._load(
-                self._path(task_id),
-                quarantine_corrupt=False,
-                inspect=True,
-            )
+            path = self._path(task_id)
+            task = self._load(path, quarantine_corrupt=False, inspect=True)
+            if (
+                task is not None
+                and path.name != self._record_name(task)
+                and not allow_identity_mismatch
+            ):
+                raise ExecutionTaskStorageError(
+                    "Execution-task record identity is not its file name"
+                )
             if task is None and any(
                 self.quarantine.glob(f"*.{task_id}.*.corrupt")
             ):

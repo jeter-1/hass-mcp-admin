@@ -250,13 +250,6 @@ class StopUntilTheRestartTests(_RunningServer):
     # The pass ends before it reads the second change. That waits, and goes on
     # after the restart.
     WAITS = ([(None, 1), None, None], [DONE] * 3, "succeeded_verified")
-    # The second change is read. Its first step is confirmed, and its next
-    # step is refused before its send, so it ends.
-    ENDS = (
-        [DONE, ("lock_conflict", 0), None],
-        [DONE, ("lock_conflict", 0), None],
-        "manual_review_required",
-    )
 
     async def test_the_file_holds_no_record_at_all(self):
         await self.under_way()
@@ -266,14 +259,14 @@ class StopUntilTheRestartTests(_RunningServer):
         await self.under_way()
         _own, other_id = steps._other_id(self.file(self.first["plan_id"]))
         await self.assert_no_change_until_the_restart(
-            steps._foreign, self.ENDS, other_id=other_id)
+            steps._foreign, self.WAITS, other_id=other_id)
 
     async def test_the_file_holds_a_finished_plan_of_the_store(self):
         other_id, record = await self.finished()
         await self.under_way()
         self.assertEqual(record, self.file(other_id).read_bytes())
         await self.assert_no_change_until_the_restart(
-            lambda path, _root: path.write_bytes(record), self.ENDS,
+            lambda path, _root: path.write_bytes(record), self.WAITS,
             other_id=other_id, other_file=record)
 
     async def test_the_file_holds_a_plan_that_is_not_in_the_store(self):
@@ -283,7 +276,7 @@ class StopUntilTheRestartTests(_RunningServer):
         await self.under_way()
         self.assertFalse(self.file(other_id).exists())
         await self.assert_no_change_until_the_restart(
-            lambda path, _root: path.write_bytes(record), self.ENDS,
+            lambda path, _root: path.write_bytes(record), self.WAITS,
             other_id=other_id)
 
 

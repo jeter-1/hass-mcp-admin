@@ -14386,6 +14386,11 @@ class F3RuntimeIntegration:
             return True
         with self.children.public_projection_transaction():
             intents, plan = self._intents_to_publish(public_task_id)
+            # HAMCP-953: never save the plan of another task from here.
+            if plan is not None and plan.plan_id != task.plan_id:
+                raise ChangePlanStorageError(
+                    "Governance record identity is not its file name"
+                )
             for declaration, record in intents:
                 self._project_dispatch(
                     self.service._load_task(public_task_id), record, declaration
