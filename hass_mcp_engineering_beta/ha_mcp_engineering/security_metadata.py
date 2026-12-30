@@ -216,9 +216,9 @@ PERMISSION_LIMITS = MappingProxyType({
         "When default_legacy_port is active, Core does not return that slot; active is unknown."),
 })
 RELATED_TOOLS = MappingProxyType({
-    "ha_get_system_health": "Nabu Casa cloud remote state",
-    "ha_get_entity_exposure": "per-entity assistant exposure",
-    "ha_get_integration": "companion app (mobile_app) installations",
+    "get_system_health": "Nabu Casa cloud remote state",
+    "get_assistant_exposure": "per-entity assistant exposure",
+    "list_config_entries": "companion app (mobile_app) installations",
 })
 
 # Lowest priority first: whole items are removed from the end of these lists.

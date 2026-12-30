@@ -58,6 +58,7 @@ from ha_mcp_engineering.providers.models import ProviderCapability  # noqa: E402
 from ha_mcp_engineering.providers.routing import ANALYTICAL_PROVIDER_POLICIES  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import security_metadata as public  # noqa: E402
+from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
 
 PROFILE = "core.security_metadata_read"
 TOOL = "get_security_metadata"
@@ -442,8 +443,14 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(set(sm.PERMISSION_LIMITS), {
             "mfa.connection_user_only", "panels.listing_not_enforcement",
             "http.default_legacy_port_not_returned"})
-        self.assertEqual(set(sm.RELATED_TOOLS), {"ha_get_system_health", "ha_get_entity_exposure",
-                                                 "ha_get_integration"})
+        self.assertEqual(set(sm.RELATED_TOOLS), {"get_system_health", "get_assistant_exposure",
+                                                 "list_config_entries"})
+
+    def test_every_related_tool_is_registered(self):
+        # HAMCP-953: three names of tools that no longer exist were given.
+        registered = {tool.name for tool in asyncio.run(get_registered_server().list_tools())}
+        self.assertIn(TOOL, registered)
+        self.assertEqual(set(), set(sm.RELATED_TOOLS) - registered)
 
 
 class ArgumentTests(unittest.TestCase):

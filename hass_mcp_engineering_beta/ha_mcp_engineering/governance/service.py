@@ -19275,7 +19275,9 @@ class ChangeGovernanceService:
             raise GovernanceError(ErrorCode.INVALID_REQUEST)
         if record_kind == "change_plan":
             try:
-                plan = self.repository.read_for_inspection(record_id)
+                plan = self.repository.read_for_inspection(
+                    record_id, allow_identity_mismatch=True
+                )
             except ChangePlanStorageError:
                 return record_inspection.unreadable_view(
                     record_kind, record_id, ErrorCode.CHANGE_PLAN_STORAGE_ERROR
@@ -19287,7 +19289,9 @@ class ChangeGovernanceService:
                 )
             return record_inspection.plan_view(self, plan, record_id)
         try:
-            task = self.task_repository.read_for_inspection(record_id)
+            task = self.task_repository.read_for_inspection(
+                record_id, allow_identity_mismatch=True
+            )
         except ExecutionTaskStorageError:
             return record_inspection.unreadable_view(
                 record_kind, record_id, ErrorCode.EXECUTION_TASK_STORAGE_ERROR
@@ -19313,7 +19317,9 @@ class ChangeGovernanceService:
         if record_kind != "change_plan":
             return None
         try:
-            plan = self.repository.read_for_inspection(record_id)
+            plan = self.repository.read_for_inspection(
+                record_id, allow_identity_mismatch=True
+            )
         except ChangePlanStorageError:
             return None
         if plan is None:

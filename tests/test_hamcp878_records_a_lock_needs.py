@@ -681,5 +681,10 @@ class CleanUpAtTheStartTests(damaged._Served):
             ["restore_quarantined_records", "recover_incomplete", "cleanup"], order)
 
 
+def tearDownModule():
+    # The real starts of this module set process-wide state (HAMCP-953).
+    damaged.tearDownModule()
+
+
 if __name__ == "__main__":
     unittest.main()

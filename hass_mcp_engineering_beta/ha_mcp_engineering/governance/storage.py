@@ -1535,13 +1535,20 @@ class ChangePlanRepository:
                         self._mark_navigation_current()
             return plan
 
-    def read_for_inspection(self, plan_id: str) -> ChangePlan | None:
+    def read_for_inspection(
+        self, plan_id: str, *, allow_identity_mismatch: bool = False
+    ) -> ChangePlan | None:
         """HAMCP-253: read one plan record as stored, with no side effects.
 
         Unlike ``get`` this never quarantines a corrupt record and never
         updates the navigation index, so a corrupt record stays in place and
         reads as unreadable on every inspection. An identifier whose file is
         already quarantined is reported as a storage error, not as missing.
+
+        HAMCP-953: a file that holds the record of another plan is refused,
+        because the caller would decide about the wrong plan or save it.
+        ``allow_identity_mismatch`` is only for a caller that shows the
+        record.
         """
         paths = self._read_paths(plan_id)
         if paths is None:
@@ -1564,9 +1571,20 @@ class ChangePlanRepository:
                         "Governance record identifier is quarantined"
                     )
                 return None
-            return self._load(
+            plan = self._load(
                 existing[0], quarantine_corrupt=False, inspect=True
             )
+            if (
+                plan is not None
+                and plan.plan_id != plan_id
+                and not allow_identity_mismatch
+            ):
+                refusal = ChangePlanStorageError(
+                    "Governance record identity is not its file name"
+                )
+                refusal.file_refused = True
+                raise refusal
+            return plan
 
     def read_all_for_inspection(self) -> list[ChangePlan]:
         """HAMCP-253: every readable plan as stored, with no side effects.
