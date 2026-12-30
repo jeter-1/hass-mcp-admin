@@ -66,6 +66,18 @@ def set_status(path, status):
     path.write_text(json.dumps(value), encoding="utf-8")
 
 
+def in_memory(tasks):
+    """The notes, the lost records and the index of a store, as they are."""
+
+    return {name: copy.deepcopy(getattr(tasks, name)) for name in (
+        "_unusable", "_lost", "_unmoved", "_counted", "corruption_count",
+        "_entries", "_ordered_keys", "_nonterminal_ids", "_nonterminal_keys",
+        "_task_by_plan", "_task_by_idempotency", "_indexed_names",
+        "_passed_over", "generation", "quarantine_generation",
+        "_observed_directory_token",
+    )}
+
+
 class StoreReadTests(stores.StoreCase):
     def assert_refused(self, read, error):
         before = everything(self.root)
@@ -105,6 +117,9 @@ class StoreReadTests(stores.StoreCase):
                 for allowed in (False, True):
                     self.assertEqual(named.task_id, tasks.read_for_inspection(
                         named.task_id, allow_identity_mismatch=allowed).task_id)
+                self.assertLessEqual({named.task_id, other.task_id}, {
+                    task.task_id for task in tasks.list_nonterminal()})
+                # The damage comes while this store runs.
                 asked, held = named.task_id, named
                 if differs == "both":
                     self.task_file(named).write_bytes(
@@ -118,10 +133,7 @@ class StoreReadTests(stores.StoreCase):
                     self.task_file(named).rename(
                         self.tasks_root
                         / f"{stores.uuid.uuid4().hex}.{asked}.json")
-                # A new store, so no index of this process knows the old name.
-                tasks = ExecutionTaskRepository(self.root)
-                before = everything(self.root)
-                noted = tasks.unusable_records()
+                before, known = everything(self.root), in_memory(tasks)
                 self.assert_refused(
                     lambda: tasks.read_for_inspection(asked),
                     ExecutionTaskStorageError)
@@ -129,7 +141,7 @@ class StoreReadTests(stores.StoreCase):
                     asked, allow_identity_mismatch=True)
                 self.assertEqual(
                     (held.plan_id, held.task_id), (shown.plan_id, shown.task_id))
-                self.assertEqual(noted, tasks.unusable_records())
+                self.assertEqual(known, in_memory(tasks))
                 self.assertEqual(before, everything(self.root))
 
 
