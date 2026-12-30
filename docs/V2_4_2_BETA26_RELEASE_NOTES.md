@@ -25,8 +25,8 @@ a1ccce95 (unit D0, HAMCP-896). The items listed below are on the branch.
 Nothing is published or deployed. The code that could connect to ha-mcp is
 deleted (unit H3), and so are the ha-mcp settings, checks and CI lanes (unit H4).
 
-**Open** marks a part whose unit has not landed. An open part makes no claim
-about this release.
+**Open** marks a part that is not finished, for example a value that is not
+measured yet. An open part makes no claim about this release.
 
 ## Before you upgrade
 
@@ -328,9 +328,6 @@ of each one.
 
 ### Damaged files at the start, and the page of one record (unit F2b: HAMCP-878 and HAMCP-900, each in part)
 
-**Open: waits for F2b (#840).** The text of this item is prepared; it holds only when
-that unit has landed.
-
 - **Two more kinds of damage no longer stop the start.** When a step record, a list of
   steps (manifest) or the lock file has a bad encoding (it is not valid UTF-8) or is
   nested too deep, the server now opens with governed changes off, as for other damage
@@ -478,7 +475,7 @@ accepts.
   too deep, and a list of steps (manifest) that is valid JSON but not an object. The way
   back is the whole add-on backup from before the damage, by the rule under
   [Before you upgrade](#before-you-upgrade).
-- **Open: waits for F2b (#840).** These limits come with that unit:
+- **Damaged files can still give an unhelpful answer (unit F2b):**
   - **The page of one stored record** can still say that no such record exists when the
     folder of the records cannot be listed (HAMCP-920).
   - **A press on the page of a held change (`/f3/<step>`)** whose step record or lock file

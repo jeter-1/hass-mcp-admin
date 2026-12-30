@@ -55,7 +55,7 @@ purpose needs, after its file list has been checked (D171b).
 | F1a | HAMCP-879 | A start with a damaged stored record | landed (#830) |
 | F1b | HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833, HAMCP-913 | Other changes go on beside a damaged one | landed (#839) |
 | F2a | HAMCP-878 (part), HAMCP-880, HAMCP-892 | A plan and its task stay while a lock needs them; locks of operations that were never sent | landed (#833) |
-| F2b | HAMCP-878 (part), HAMCP-900 (part) | Two more kinds of file damage at the start; the page of one stored record says when a lookup failed | in review (#840); not landed |
+| F2b | HAMCP-878 (part), HAMCP-900 (part) | Two more kinds of file damage at the start; the page of one stored record says when a lookup failed | landed (#840) |
 | F3 | HAMCP-882, HAMCP-883, HAMCP-911, HAMCP-912 | Crash and missing-record outcomes; a change with several steps after a restart | landed (#836) |
 | F4 | HAMCP-881, HAMCP-886, HAMCP-888 (case 1), HAMCP-889 | Older reconciler and leftover steps | landed (#827) |
 | S1a | HAMCP-859 (part) | Generated ha-mcp path hidden without a setting | landed (#825) |
@@ -190,7 +190,13 @@ One damaged record (unit F1b):
 - Nothing is damaged on purpose on the live system. The proof for a damaged record is
   offline (#839).
 
-**Open:** the reads for F2b (#840) follow when that unit lands.
+Damaged files at the start, and the page of one record (unit F2b):
+
+- On the administrator's pages, open **Stuck records**. The page answers. If it lists a
+  record, open it: its own page shows the record, not "Record could not be read". No
+  record in the list is normal.
+- Nothing is damaged on purpose on the live system. The proof for a damaged file at the
+  start and for a lookup that fails is offline (#840).
 
 ### 4.3 Live steps, with ha-mcp still installed
 

@@ -119,10 +119,9 @@ this entry with its Evidence, release CI, catalog and rollback.
   next start, with the audit event `f3_plan_result_corrected` (HAMCP-883). The locks of
   a step whose record disappears during a send stay (HAMCP-882). A step that is refused
   because its approval or plan has ended says so (HAMCP-912).
-- Open until its unit lands (F2b, #840): a step record, a list of steps or a lock file
-  with a bad encoding or nested too deep opens the server with governed changes off
-  instead of stopping the start (HAMCP-878 in part); the page of one stored record says
-  when a lookup failed (HAMCP-900 in part).
+- A step record, a list of steps or a lock file with a bad encoding or nested too deep
+  opens the server with governed changes off instead of stopping the start (HAMCP-878 in
+  part); the page of one stored record says when a lookup failed (HAMCP-900 in part).
 
 ## 2.4.2-beta.25 - 2.20.0 build: Core 2026.12.3, oversized replies, recovery, audit records, state truth (HAMCP-866)
 
