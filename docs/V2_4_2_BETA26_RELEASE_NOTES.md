@@ -505,6 +505,15 @@ tested this version with it.
   too deep, and a list of steps (manifest) that is valid JSON but not an object. The way
   back is the whole add-on backup from before the damage, by the rule under
   [Before you upgrade](#before-you-upgrade).
+- **A list of steps (manifest) that holds the list of another change counts as damaged**
+  (HAMCP-953). After the next start governed changes and new direct control writes are
+  all off, also when the change ended long ago. Stored plans, tasks and records cannot
+  be shown, and their pages give an error. Health, the audit log and reads of Home
+  Assistant still work. A further restart does not help. Health says that governed
+  changes are off, but its list of damaged records does not name this file. The same is
+  true for a list of steps whose checksum is wrong. The way back is the whole add-on
+  backup from before the damage, by the rule under
+  [Before you upgrade](#before-you-upgrade).
 - **Damaged files can still give an unhelpful answer (unit F2b):**
   - **The page of one stored record** can still say that no such record exists when the
     folder of the records cannot be listed (HAMCP-920).
