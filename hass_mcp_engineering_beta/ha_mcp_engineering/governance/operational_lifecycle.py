@@ -2019,13 +2019,8 @@ class OperationalLifecycleGateway:
             mismatch.append("governance_storage")
         if runtime_checks["audit_storage_status"] != "healthy":
             mismatch.append("audit_storage")
-        planned_runtime = baseline.get("runtime", {})
-        if (
-            not isinstance(runtime_checks["governance_plan_count"], int)
-            or runtime_checks["governance_plan_count"]
-            < int(planned_runtime.get("governance_plan_count") or 0)
-        ):
-            mismatch.append("governance_persistence")
+        # The plan count is reported, not compared: ended plans are removed by
+        # age, so a healthy store can hold fewer (HAMCP-960).
         if runtime_checks["audit_write_failures"] != 0:
             mismatch.append("audit_continuity")
         if (
@@ -2376,13 +2371,10 @@ def _engineering_runtime_ready(
         for field in identity_fields
     ):
         return False
-    planned_count = planned.get("governance_plan_count")
-    current_count = current.get("governance_plan_count")
+    # HAMCP-960: the start removes ended plans by age, so the plan count is no
+    # part of this proof.
     return (
-        isinstance(planned_count, int)
-        and isinstance(current_count, int)
-        and current_count >= planned_count
-        and current.get("governance_storage_status") == "healthy"
+        current.get("governance_storage_status") == "healthy"
         and current.get("audit_storage_status") == "healthy"
         and current.get("audit_write_failures") == 0
         and current.get("fallback_count") == 0
