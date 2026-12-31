@@ -28,9 +28,9 @@ It authorizes none of the later stages.
 | --- | --- | --- |
 | HAMCP-959 | As long as nothing else has changed the plan folders and no listing of them has failed, making a restart plan, sending the restart and checking it do not read the whole plan history, and sending and checking read the same number of records with a small and with a larger store. After a change from outside, and after a listing that failed, the next look reads the whole store once. The health of the plan store is not part of the proof of another add-on's restart, as in 2.4.2-beta.26: only a store that is in error, or gives no usable status, holds that proof, and the restart is never sent again. | `test_hamcp732_restart_apply`, `test_hamcp809_addon_restart_service`, `test_hamcp809_addon_lifecycle`, `test_hamcp738_load_counts`, `test_hamcp738_loop_block_probe`, `test_hamcp920_plan_folder_listing` |
 | HAMCP-960 | Fewer stored plans than before do not stop the proof of a restart. | `test_hamcp732_restart_apply`, `test_hamcp809_addon_restart_service` |
-| HAMCP-920, for the plan store | A listing of a plan folder that failed is a storage error, not an empty and healthy store, whichever read of the plan store met it. The error stays until a listing works again. The list in memory stays as it was meanwhile, and then the store reads its plans once, without a restart of Engineering. | `test_hamcp920_plan_folder_listing` |
+| HAMCP-920, for the plan store | A listing of a plan folder that failed is a storage error, not an empty and healthy store, whichever read of the plan store met it. The error stays until a listing works again. One exception is accepted for this release: a `get_server_health` request that is already running when a listing begins to fail (HAMCP-979, see Limits). The list in memory stays as it was meanwhile, and then the store reads its plans once, without a restart of Engineering. | `test_hamcp920_plan_folder_listing` |
 | HAMCP-961 | A dropped or unfinished dependency index does not stop the proof of a Home Assistant restart. | `test_hamcp732_restart_apply`, `scripts/core_operational_local.py` on a disposable Core |
-| HAMCP-962 | After every governed send that changes a source of the index, the index is dropped. A read that starts then accepts only an index build that began after the drop. | `test_f3_runtime_integration`, `test_hamcp327_fail_to_ask`, `test_dependency_build_authority`, `test_hamcp804_refresh_publish_guard` and the tests of the changes themselves |
+| HAMCP-962 | After every governed send that changes a source of the index, the index is dropped. A read that starts then accepts only an index build that began after the drop. If the drop itself fails, the result of the send stays as it is and the old index stays in use up to its age limits. | `test_f3_runtime_integration`, `test_hamcp327_fail_to_ask`, `test_dependency_build_authority`, `test_hamcp804_refresh_publish_guard` and the tests of the changes themselves |
 | HAMCP-902 | The version and these documents. | `test_docs_index`, `test_deployment_metadata`, `test_repository` |
 
 **What must still not count as proven,** and is tested offline:
@@ -76,6 +76,12 @@ notice two things that the new checks do not. A precise check of the plan store 
   read has met is not seen by a restart check (HAMCP-971).
 - When the plan store is in error from the send on, the reply to the apply does not say that
   the restart was sent (HAMCP-978). The task holds it.
+- A `get_server_health` request that has already listed the plan folders when a listing of one
+  of them begins to fail can still answer `governance.storage_status: healthy` (HAMCP-979). In
+  the full answer `governance.record_acknowledgement.ledger_status` is then `unavailable`; the
+  compact answer does not have that field. While the folder still cannot be listed, the next
+  health request is refused with a storage error. The checks of a restart ask the plan store
+  itself, which is in `error` at the same moment, so this limit cannot prove a restart.
 - Making a restart plan still reads the open plans (HAMCP-887).
 - A change made in Home Assistant itself is seen late (HAMCP-963). The safety question of
   `control_helper` uses no index older than 600 seconds. An analysis can use one that is up

@@ -25,7 +25,10 @@ release notes.
   works again, whichever read of the store met it. Before, the folder looked
   like an empty one in a healthy store. The list in memory stays as it was, but
   does not count as current (HAMCP-920 for the plan store; the row stays open
-  for the others).
+  for the others). One limit is accepted for this release: a `get_server_health`
+  request that is already running when a listing begins to fail can still answer
+  `governance.storage_status: healthy`. The next one is refused while the folder
+  cannot be listed, and the checks of a restart are not affected (HAMCP-979).
 - The proof of a restart no longer compares the number of stored plans with the
   number at planning time. A start removes old finished plans, so a restart
   that worked could end in manual review. The proofs of a Home Assistant restart
@@ -36,7 +39,8 @@ release notes.
   the proof depended on someone asking for an analysis in time (HAMCP-961).
 - Every governed send that changes a source of the dependency index now drops
   the index, whatever the answer to the send was. A read that starts while the
-  index is dropped accepts only a build that began after the drop. Before, the
+  index is dropped accepts only a build that began after the drop. If the drop
+  itself fails, the old index stays in use up to its age limits. Before, the
   next analysis and the next safety question could use an index read before the
   change (HAMCP-962).
 - Two losses are accepted for this release: a plan file damaged from outside
