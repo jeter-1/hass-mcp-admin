@@ -279,10 +279,12 @@ class _SupervisorWithAnEffect(FakeSupervisor):
 
 
 class F3NativeAddonRestartStoreTests(_ServiceHarness):
-    """HAMCP-959: an acknowledged restart waits for a healthy plan store.
+    """HAMCP-959: an acknowledged restart while the plan store is not healthy.
 
-    The send is acknowledged and the add-on runs unchanged in every test; only
-    the plan store, read through the product's own snapshot, is not healthy.
+    The send is acknowledged and the add-on runs unchanged in every test. A
+    store with a damaged record does not hold the proof. One that cannot be
+    read, or gives no status, holds it. The status comes from the product's own
+    snapshot.
     """
 
     async def asyncSetUp(self):
@@ -301,6 +303,13 @@ class F3NativeAddonRestartStoreTests(_ServiceHarness):
             Path(self.temp.name), service=self.current
         )
         lifecycle.runtime_snapshot = lambda: self.seen()
+        self.checks, verify = [], lifecycle.verify_addon_restart
+
+        async def verified(*args, **kwargs):
+            self.checks.append(await verify(*args, **kwargs))
+            return self.checks[-1]
+
+        lifecycle.verify_addon_restart = verified
         await self.current.f3_runtime.recover_once("startup")
 
     def store_status(self):
@@ -309,14 +318,14 @@ class F3NativeAddonRestartStoreTests(_ServiceHarness):
     async def planned(self):
         return await self.current.create_addon_restart_plan(addon_slug="core_vlc")
 
-    async def sent(self, at_send=lambda: None):
-        """One acknowledged restart that waits; ``at_send`` ran meanwhile."""
+    async def sent(self, at_send=lambda: None, *, state="observing"):
+        """One acknowledged restart; ``at_send`` ran meanwhile."""
 
         plan = await self.grant(self.current, await self.planned())
         self.supervisor.at_send = at_send
         self.result = await self.current.apply(plan["plan_id"], plan["plan_hash"])
         self.assertIs(self.result["provider_dispatch_occurred"], True)
-        self.assertEqual("observing", self.result["task_state"], self.result)
+        self.assertEqual(state, self.result["task_state"], self.result)
         self.assert_one_send()
 
     def assert_one_send(self):
@@ -343,8 +352,8 @@ class F3NativeAddonRestartStoreTests(_ServiceHarness):
         self.assert_one_send()
         return self.current.get_execution_task(self.result["task_id"])["state"]
 
-    async def sent_while_a_record_is_damaged(self):
-        """Another plan's file is replaced by a damaged one: ``degraded``."""
+    async def damaging(self):
+        """What replaces another plan's file by a damaged one: ``degraded``."""
 
         (path,) = self.repository.root.rglob(
             f"{(await self.planned())['plan']['plan_id']}.json"
@@ -362,21 +371,52 @@ class F3NativeAddonRestartStoreTests(_ServiceHarness):
             )
 
         self.assertEqual("healthy", self.store_status())
-        await self.sent(damage)
-        self.assertEqual("degraded", self.store_status())
+        return damage
 
-    async def test_a_degraded_store_waits_until_a_start_finds_it_healthy(self):
-        await self.sent_while_a_record_is_damaged()
-        self.assertEqual("observing", await self.checked())
-        self.assertEqual("degraded", self.store_status())
-        await self.start_engineering()
-        self.assertEqual("healthy", self.store_status())
-        self.assertEqual("succeeded_verified", await self.checked())
+    def assert_proven_with(self, status):
+        """The gateway's last check verified and names the store's status."""
 
-    async def test_a_store_that_stays_degraded_ends_in_manual_review(self):
+        self.assertEqual("verified", self.checks[-1]["status"])
+        evidence = self.checks[-1]["evidence"]
+        self.assertEqual("provider_acknowledgement", evidence["restart_proof"])
+        self.assertEqual(status, evidence["governance_storage_status"])
+
+    def without_the_directory(self):
+        """The store itself raises: one of its directories is not there."""
+
+        operational = self.repository.operational_root
+        away = operational.with_name("away")
+        operational.rename(away)
+        try:
+            with self.assertRaises(ChangePlanStorageError):
+                self.repository.health()
+            values = self.snapshot()
+        finally:
+            away.rename(operational)
+        self.assertEqual("error", values["governance_storage_status"])
+        return values
+
+    async def test_a_record_damaged_during_the_send_does_not_hold_the_proof(self):
+        await self.sent(await self.damaging(), state="succeeded_verified")
+        self.assert_proven_with("degraded")
+        self.assertEqual("degraded", self.store_status())
+        self.assertEqual("succeeded_verified", await self.checked(reads=0))
+
+    async def test_a_store_damaged_before_the_send_does_not_hold_the_proof(self):
+        (await self.damaging())()
+        self.assertEqual("degraded", self.store_status())
+        await self.sent(state="succeeded_verified")
+        self.assert_proven_with("degraded")
+
+    async def test_a_healthy_store_is_named_too(self):
+        await self.sent(state="succeeded_verified")
+        self.assert_proven_with("healthy")
+
+    async def test_a_store_that_stays_unreadable_ends_in_manual_review(self):
         """The wait has the operation's own end, and that end is final."""
 
-        await self.sent_while_a_record_is_damaged()
+        self.seen = self.without_the_directory
+        await self.sent()
         end = self.clock() + timedelta(minutes=30)
         state = "observing"
         while state == "observing" and self.clock() < end + timedelta(minutes=5):
@@ -388,32 +428,22 @@ class F3NativeAddonRestartStoreTests(_ServiceHarness):
         self.assert_one_send()
         (lock,) = self.current.f3_runtime.locks.records()
         self.assertEqual(("addon:core_vlc", True), (lock.key, lock.conflict_hold))
+        self.seen = lambda: self.snapshot()
         await self.start_engineering()
         self.assertEqual("healthy", self.store_status())
         self.assertEqual("manual_review_required", await self.checked(reads=0))
 
     async def test_a_store_error_waits_until_the_store_answers_again(self):
-        """The store itself raises: one of its directories is not there."""
-
-        operational = self.repository.operational_root
-        away = operational.with_name("away")
-
-        def without_the_directory():
-            operational.rename(away)
-            try:
-                with self.assertRaises(ChangePlanStorageError):
-                    self.repository.health()
-                values = self.snapshot()
-            finally:
-                away.rename(operational)
-            self.assertEqual("error", values["governance_storage_status"])
-            return values
-
-        self.seen = without_the_directory
+        self.seen = self.without_the_directory
         await self.sent()
         self.assertEqual("observing", await self.checked())
+        self.assertEqual(
+            ("pending", ["governance_storage"]),
+            (self.checks[-1]["status"], self.checks[-1]["mismatch_fields"]),
+        )
         self.seen = lambda: self.snapshot()
         self.assertEqual("succeeded_verified", await self.checked())
+        self.assert_proven_with("healthy")
 
     async def test_a_missing_status_waits(self):
         def without_a_status():
@@ -427,6 +457,9 @@ class F3NativeAddonRestartStoreTests(_ServiceHarness):
             ("no status", without_a_status),
             ("an empty snapshot", dict),
             ("no snapshot", lambda: None),
+            ("an unknown status", lambda: {
+                **self.snapshot(), "governance_storage_status": "rebuilding",
+            }),
         ):
             with self.subTest(name):
                 self.seen = seen

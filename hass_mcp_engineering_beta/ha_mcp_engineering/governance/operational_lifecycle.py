@@ -1833,12 +1833,13 @@ class OperationalLifecycleGateway:
                     "redispatch_performed": False,
                 },
             }
-        if (
-            target_class == "other_addon"
-            and runtime.get("governance_storage_status") != "healthy"
+        storage_status = runtime.get("governance_storage_status")
+        if target_class == "other_addon" and storage_status not in (
+            "healthy", "degraded",
         ):
-            # HAMCP-959: the send is acknowledged, but a plan store that is
-            # not healthy confirms nothing. It is read again, never sent again.
+            # HAMCP-959: the health of the plan store is no part of this
+            # proof, so a damaged record does not hold it; the evidence names
+            # the status. A store that gives no usable status is read again.
             return {
                 "status": "pending",
                 "mismatch_fields": ["governance_storage"],
@@ -1862,6 +1863,11 @@ class OperationalLifecycleGateway:
                 "version_unchanged": current.get("version")
                 == expected.get("version"),
                 "running": True,
+                **(
+                    {"governance_storage_status": storage_status}
+                    if target_class == "other_addon"
+                    else {}
+                ),
                 "redispatch_performed": False,
             },
         }

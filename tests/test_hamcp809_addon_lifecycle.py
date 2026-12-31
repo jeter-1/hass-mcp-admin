@@ -417,16 +417,38 @@ class NativeRestartVerificationTests(unittest.TestCase):
         self.assertIs(result["evidence"]["redispatch_performed"], False)
         self.assertEqual(supervisor.posts, [])
 
-    def test_only_a_healthy_plan_store_verifies_an_acknowledged_restart(self):
-        """HAMCP-959: every other status, and none at all, waits."""
+    def test_a_damaged_plan_store_is_named_and_does_not_hold_the_proof(self):
+        """HAMCP-959: the store's health is no part of this proof."""
+
+        supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
+        baseline = self.baseline(supervisor)
+        for status in ("healthy", "degraded"):
+            with self.subTest(status=status):
+                result = self.verify(
+                    supervisor,
+                    baseline,
+                    runtime={**RUNTIME, "governance_storage_status": status},
+                )
+                self.assertEqual("verified", result["status"])
+                self.assertEqual([], result["mismatch_fields"])
+                evidence = result["evidence"]
+                self.assertEqual(status, evidence["governance_storage_status"])
+                self.assertEqual(
+                    "provider_acknowledgement", evidence["restart_proof"]
+                )
+                self.assertIs(evidence["redispatch_performed"], False)
+        self.assertEqual([], supervisor.posts)
+
+    def test_a_plan_store_without_a_usable_status_holds_the_proof(self):
+        """HAMCP-959: an error, no status and an unknown one all wait."""
 
         supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
         baseline = self.baseline(supervisor)
         missing = dict(RUNTIME)
         del missing["governance_storage_status"]
         for runtime in (
-            {**RUNTIME, "governance_storage_status": "degraded"},
             {**RUNTIME, "governance_storage_status": "error"},
+            {**RUNTIME, "governance_storage_status": "rebuilding"},
             {**RUNTIME, "governance_storage_status": None},
             missing,
             {},
