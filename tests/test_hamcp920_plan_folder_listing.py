@@ -105,6 +105,20 @@ def cases(*ways):
     ]
 
 
+async def full_listing(repository):
+    repository.list()
+
+
+async def health_collection(repository):
+    """What the public ``get_server_health`` reads of the store."""
+
+    await repository.collect_health(checkpoint=lambda: None, watch=lambda path: None)
+
+
+# The readers that always list both folders, also with a filled index.
+READERS = (full_listing, health_collection)
+
+
 class RefusedFolderTests(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0, "root lists a folder without read mode; "
                      "the made-up errors still run")
@@ -210,6 +224,32 @@ class PlanFolderTests(addon_restarts._ServiceHarness):
         for _question in range(3):
             self.assertEqual("healthy", repository.health()["status"])
             self.assertEqual(0, repository.health()["total_plans"])
+
+    async def test_a_healthy_store_with_unmoved_stamps_answers_from_its_index(self):
+        """No listing and no record is read for it, whatever listed before."""
+
+        async def nobody(_repository):
+            pass
+
+        for before in (nobody, *READERS):
+            with self.subTest(before=before.__name__):
+                repository, status = self.watched()
+                self.assertEqual(("healthy", 2), status())
+                await before(repository)
+
+                def reads():
+                    return (repository.index_rebuild_count,
+                            repository.full_history_scan_count,
+                            repository.records_deserialized)
+
+                stamps, seen = repository._directory_token(), reads()
+                with patch.object(os, "scandir", wraps=os.scandir) as listed:
+                    for _question in range(5):
+                        self.assertEqual(("healthy", 2), status())
+                self.assertEqual(stamps, repository._directory_token())
+                self.assertEqual(seen, reads())
+                self.assertFalse({os.fspath(self.root / name) for name in FOLDERS} & {
+                    os.fspath(call.args[0]) for call in listed.call_args_list})
 
     async def test_a_plan_in_both_folders_leaves_the_index_too(self):
         """The same function refuses it, so it too now keeps the index."""
