@@ -72,16 +72,19 @@ them too:
 
 - **(a) The start of Engineering** (HAMCP-793, HAMCP-388). Before it accepts connections,
   Engineering loads its store, connects to Home Assistant and runs the first recovery
-  pass. The check of Engineering's own restart runs in that pass. Measured on the made-up
-  house:
-  - Loading the store and the first recovery pass together took about 20 seconds with ten
-    changes that had been interrupted while they were sent, the same as 2.4.2-beta.26, and
-    17 to 18 seconds with none. Connecting to Home Assistant and opening the listeners come
-    on top; they were not measured there.
-  - The event loop was held three times in it: about 14 seconds while the store was loaded,
-    then 1.7 to 2.4 seconds and 1.5 to 2.7 seconds in the recovery pass.
-  - Each interrupted change adds about 0.25 seconds to the second of these; with ten it was
-    4.2 to 4.6 seconds. One start settles up to 16. More than ten was not measured.
+  pass. The check of Engineering's own restart runs in that pass.
+  - On the made-up house, loading the store and the first recovery pass together took about
+    20 seconds, the same as 2.4.2-beta.26; connecting to Home Assistant and opening the
+    listeners come on top and were not measured there. That store had ten changes that had
+    been interrupted while they were sent. With none it took 17 to 18 seconds.
+  - The event loop was held about 14 seconds while the store was loaded: the whole load is
+    one hold. Two holds follow in the recovery pass, the first of 1.7 to 2.4 seconds and the
+    second of 1.5 to 2.7 seconds.
+  - Each interrupted change adds about 0.25 seconds to the first hold in the recovery pass;
+    with ten it was 4.2 to 4.6 seconds. One start settles up to 16. More than ten was not
+    measured.
+  - An installation reads its own figures from its log ([4.2](#42-reads)). The load reads
+    every stored plan and task, so it takes longer the more of them there are.
 - **(b) Making the plan while many plans are open** (HAMCP-887). On the made-up house with
   100 open plans the longest pause was 5,700 to 7,632 ms.
 

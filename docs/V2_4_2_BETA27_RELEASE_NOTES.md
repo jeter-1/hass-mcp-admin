@@ -155,11 +155,12 @@ limits matter for restarts:
 - The start of Engineering is still slow (HAMCP-793, HAMCP-388). It accepts connections
   only after it has loaded its store, connected to Home Assistant and run the first
   recovery pass, which also checks its own restart. On a made-up house, loading the store
-  and that pass took about 20 seconds together with ten interrupted changes, and 17 to 18
-  seconds with none; the rest of the start was not measured. The longest single hold was
-  about 14 seconds, while the store was loaded. In the recovery pass the longest was 1.7
-  to 2.4 seconds, and 4.2 to 4.6 seconds with ten interrupted changes. Engineering's own
-  log has the length of each phase in the `startup_phase_timing` records.
+  and that pass together took about 20 seconds with ten interrupted changes, and 17 to 18
+  seconds with none; the rest of the start was not measured there. The whole load, about
+  14 seconds, holds the event loop once without a break. In the recovery pass the longest
+  hold was 1.7 to 2.4 seconds, and 4.2 to 4.6 seconds with ten interrupted changes. The
+  more plans and tasks are stored, the longer the load takes. Each installation finds its
+  own figures in Engineering's log, in the four `startup_phase_timing` records.
 - A lock whose plan is already gone cannot be released by an administrator
   (HAMCP-878).
 - The replies do not show how a restart was proven. The result is in
