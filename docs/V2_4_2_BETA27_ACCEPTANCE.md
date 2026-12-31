@@ -46,8 +46,10 @@ It authorizes none of the later stages.
   storage that is not healthy, or a failed write to the audit log.
 
 With a damaged plan store another add-on's restart counts as proven, as in 2.4.2-beta.26.
-The restart's result does not name the damage; server health shows it: `get_server_health`
-reads `governance.storage_status: degraded`, in the compact and in the full answer. A note
+The restart's result does not name the damage; server health shows it: after a health
+collection that succeeded, `get_server_health` reads `governance.storage_status: degraded`,
+in the compact and in the full answer. While the check of the stored records after a start
+still runs, `governance.status` can be `pending` and `storage_status` is then `null`. A note
 in the result is planned (HAMCP-972).
 
 **Two losses, accepted for this release.** The full read and the count that are gone could
@@ -80,7 +82,7 @@ notice two things that the new checks do not. A precise check of the plan store 
   the start's recovery pass, that start ends with an error before a port is opened, as it
   already did when the folder could not be inspected (with no stored plan a passing error is
   enough, with stored plans only if the folder's time stamps changed too), and the next start
-  opens in restricted mode if the folder still refuses.
+  opens in restricted mode if the folder still refuses (HAMCP-973).
 - The release notes name the others, under "Known limitations".
 
 ## 1. Source and offline acceptance

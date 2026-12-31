@@ -96,7 +96,9 @@ Supervisor acknowledged the restart (`provider_acknowledgement`); Engineering
 must show a new process (`process_identity`). Neither needs an ha-mcp catalog.
 The health of the plan store is not part of another add-on's proof: with a damaged
 store the restart counts as proven, its result does not name the damage, and
-`get_server_health` shows it in `governance.storage_status` (`degraded`). Only a
+`get_server_health` shows it in `governance.storage_status` (`degraded`) after a
+health collection that succeeded. While the check of the stored records after a
+start still runs, `governance.status` can be `pending` and that field is `null`. Only a
 store that cannot be read, or that gives no usable status, keeps the restart
 pending with `governance_storage` mismatched, and it is never sent again
 (HAMCP-959). The audit log is no condition for another add-on;
@@ -435,8 +437,14 @@ the repository prefix. A historical plan is never reclassified; if its stored
 target class conflicts with the current authoritative binding, apply fails
 before dispatch and a fresh plan is required.
 
-Verified add-on restarts expose one additive
-`operational.verification.evidence.restart_proof` grade:
+An older add-on restart plan that holds its verification itself, and not in an
+execution task, exposes one additive
+`operational.verification.evidence.restart_proof` grade. A restart that is sent
+now runs as an execution task, and its replies do not show the grade: the result
+is in `get_execution_task`, and `operational.verification.status` in
+`get_change_plan` stays `not_run`. The check itself still uses the first and the
+last of these grades. Since 2.21.0 no check gives the second one, so only stored
+records have it:
 
 - `process_identity` requires a changed Engineering process instance plus the
   complete self-restart readback contract;

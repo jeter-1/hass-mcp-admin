@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.4.2-beta.27 - 2.21.1 build: restarts without a freeze and with a good end, no old index after a change (HAMCP-902)
+## 2.4.2-beta.27 - 2.21.1 build: restarts without the full history read, two wrong restart checks removed, a new index after a governed change (HAMCP-902)
 
 Builds on 2.4.2-beta.26 (2.21.0 build, HAMCP-896, #842). The release pull
 request's description states its Evidence, release CI, catalog and rollback.
@@ -8,14 +8,17 @@ Known limitations, and what changes on upgrade, are in the `V2_4_2_BETA27`
 release notes.
 
 - New `V2_4_2_BETA27` release notes and acceptance contract.
-- Restarting an add-on, Engineering itself or Home Assistant no longer reads
-  the whole plan history, unless something else has changed the plan folders.
-  Planning, sending and checking use the small storage read that compact health
-  already uses. Making a restart plan still reads the open plans (HAMCP-959;
-  HAMCP-887 stays open).
+- While Engineering serves, planning, sending and checking a restart of an
+  add-on, of Engineering itself or of Home Assistant no longer read the whole
+  plan history. They take the storage status and the plan count from the plan
+  store's own list in memory. If something else has changed the plan folders,
+  the store reads its plans again once. `get_server_health` does not use this
+  short way: it collects the full health, also for the compact answer. Making a
+  restart plan still reads the open plans (HAMCP-959; HAMCP-887 stays open).
 - The health of the plan store is not part of the proof of another add-on's
   restart, as in 2.4.2-beta.26. The restart's result does not name a damaged
-  store; `get_server_health` shows it in `governance.storage_status`. A store
+  store; `get_server_health` shows it in `governance.storage_status` once it
+  has collected the health. A store
   that cannot be read holds the proof, and nothing is sent again (HAMCP-959;
   a note in the result is planned, HAMCP-972).
 - A plan folder that cannot be listed is a storage error. Before, it looked like
