@@ -13,7 +13,8 @@ gives one name first.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -33,10 +34,12 @@ from tests.test_hamcp809_addon_lifecycle import gateway
 
 from ha_mcp_engineering import application
 from ha_mcp_engineering.governance.runtime import storage_refusal_code
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError
 from ha_mcp_engineering.governance.storage import (
     ChangePlanRepository,
     ChangePlanStorageError,
 )
+from ha_mcp_engineering.tools import governance as governance_tools
 
 REFUSED = "read mode gone"
 WAYS = (REFUSED, OPENING, MIDDLE)
@@ -315,6 +318,159 @@ class OwnRestartTests(_OwnRestart):
                 self.assertEqual("succeeded_verified", self.task_state(service, result))
                 self.assertEqual([addon_restarts.SELF_POST], self.supervisor.posts)
                 self.assertEqual(1, self.dispatch_count(service, result))
+
+
+class _AddonRestart(addon_restarts.F3NativeAddonRestartStoreTests):
+    """The fixture of another add-on's restart, without its tests."""
+
+
+for _name in dir(_AddonRestart):
+    if _name.startswith("test_"):
+        setattr(_AddonRestart, _name, None)
+
+
+class SentRestartTests(_AddonRestart):
+    """The folder fails from the send on, also while the result is saved.
+
+    The Supervisor acknowledges the restart and the add-on runs unchanged. The
+    failure begins inside that send, so the check after it, the saving of the
+    task and the plan and every later pass meet it.
+    """
+
+    async def applied(self, failure):
+        """The tool's own reply to an apply; ``failure`` begins at the send."""
+
+        self.plan = await self.grant(self.current, await self.planned())
+        (self.plan_file,) = self.repository.root.rglob(
+            f"{self.plan['plan_id']}.json")
+        self.supervisor.at_send = failure
+        reply = await self.reapplied()
+        self.supervisor.at_send = lambda: None
+        # The task is in a folder of its own, which can be listed.
+        (task,) = (self.repository.root / "execution-tasks-v1").glob("*.json")
+        self.task_file = task
+        self.result = {"task_id": json.loads(task.read_bytes())["task_id"]}
+        return reply
+
+    async def reapplied(self):
+        with patch.object(
+            governance_tools, "GOVERNANCE", self.snapshot.governance):
+            return json.loads(await governance_tools.apply_change_plan(
+                self.plan["plan_id"], self.plan["plan_hash"]))
+
+    def on_disk(self):
+        """The states that the task's and the plan's own files hold."""
+
+        (_only,) = self.task_file.parent.glob("*.json")
+        return (json.loads(self.task_file.read_bytes())["state"],
+                json.loads(self.plan_file.read_bytes())["status"])
+
+    async def later(self, *, passes=1):
+        for _ in range(passes):
+            self.clock.advance(seconds=121)
+            await self.current.f3_runtime.recover_once("periodic")
+
+    async def assert_kept_while_it_lasts(self, *, passes):
+        """No pass gets on, nothing is sent again and the task stays."""
+
+        for _ in range(passes):
+            with self.assertRaises(GovernanceError) as raised:
+                await self.later()
+            self.assertEqual(
+                ErrorCode.CHANGE_PLAN_STORAGE_ERROR, raised.exception.code)
+        self.assertIs(False, (await self.reapplied())["success"])
+        with self.assertRaises(GovernanceError):
+            await self.planned()
+        self.assertEqual(("observing", "applying"), self.on_disk())
+        self.assertEqual("observing", self.current.get_execution_task(
+            self.result["task_id"])["state"])
+        self.assert_one_send()
+
+    async def assert_sent_and_not_saved(self, stack, folder, how):
+        """The apply ends in the store's error, after the one send.
+
+        The reply does not say that the restart was sent. The task does.
+        """
+
+        reply = await self.applied(
+            lambda: stack.enter_context(unlisted(folder, how)))
+        self.assertEqual(
+            (False, "change_plan_storage_error", {}),
+            (reply["success"], reply["error_code"], reply["details"]))
+        self.assertEqual(
+            [("pending", ["governance_storage"])],
+            [(item["status"], item["mismatch_fields"]) for item in self.checks])
+        self.assertEqual(("observing", "applying"), self.on_disk())
+        self.assert_one_send()
+
+    async def folder(self, name):
+        """``name`` in a store where nothing was sent yet."""
+
+        if self.supervisor.posts:
+            await self.asyncTearDown()
+            await self.asyncSetUp()
+        return self.repository.root / name
+
+    async def test_a_folder_that_comes_back_in_time_ends_verified(self):
+        for name, how in cases():
+            with self.subTest(folder=name or "plans", how=how):
+                folder = await self.folder(name)
+                with ExitStack() as stack:
+                    await self.assert_sent_and_not_saved(stack, folder, how)
+                    await self.assert_kept_while_it_lasts(passes=3)
+                await self.later()
+                self.assertEqual(("succeeded_verified", "applied"), self.on_disk())
+                self.assert_proven_with("healthy")
+                self.assertEqual("succeeded_verified", (
+                    await self.reapplied())["data"]["task_state"])
+                self.assert_one_send()
+
+    async def test_a_folder_that_stays_away_holds_back_the_review_too(self):
+        """The window ends after 30 minutes; the review comes with the folder."""
+
+        for name, how in cases():
+            with self.subTest(folder=name or "plans", how=how):
+                folder = await self.folder(name)
+                with ExitStack() as stack:
+                    await self.assert_sent_and_not_saved(stack, folder, how)
+                    end = self.clock() + timedelta(minutes=30)
+                    await self.assert_kept_while_it_lasts(passes=17)
+                    self.assertGreater(self.clock(), end)
+                await self.later()
+                self.assertEqual("manual_review_required", self.on_disk()[0])
+                (lock,) = self.current.f3_runtime.locks.records()
+                self.assertEqual(
+                    ("addon:core_vlc", True), (lock.key, lock.conflict_hold))
+                self.assertIs(False, (await self.reapplied())["success"])
+                await self.later(passes=3)
+                self.assertEqual("manual_review_required", self.on_disk()[0])
+                self.assert_one_send()
+
+    async def test_unmoved_stamps_the_result_of_today(self):
+        """With unmoved time stamps no step of a restart lists the folder.
+
+        The filled index answers, the save works and the restart is verified.
+        This result belongs to the store as it is now: it can change when the
+        store treats a listing that failed for another reader differently.
+        One send and one kept task must hold in any case.
+        """
+
+        for name, how in cases(OPENING, MIDDLE):
+            with self.subTest(folder=name or "plans", how=how):
+                folder = await self.folder(name)
+                failed = FailedListing(folder, how)
+                with ExitStack() as stack:
+                    reply = await self.applied(lambda: stack.enter_context(
+                        patch.object(os, "scandir", failed)))
+                    await self.later(passes=3)
+                    self.assert_one_send()
+                    self.assertEqual(
+                        ("succeeded_verified", "applied"), self.on_disk())
+                self.assertEqual(0, failed.failed)
+                self.assertIs(True, reply["success"], reply)
+                self.assertIs(True, reply["data"]["provider_dispatch_occurred"])
+                self.assertEqual("succeeded_verified", reply["data"]["task_state"])
+                self.assert_proven_with("healthy")
 
 
 class StartTests(starts.DamagedRecordStartTests):
