@@ -63,8 +63,31 @@ single Evidence tier log. The Evidence tier runs once, on the final release head
 
 **Pending, stated in the release pull request's description:** the final head SHA; its
 `validate` run; the review record; the Evidence result; the start-up times against
-2.4.2-beta.26; the longest pause of each restart on a made-up house of full size, which
-must be under 1,000 ms.
+2.4.2-beta.26; the longest pause of each restart on a made-up house of full size. While
+Engineering is serving, that pause must be under 1,000 ms: in the apply and in every check
+pass.
+
+Two things are outside that limit. This release does not cure them, and 2.4.2-beta.26 has
+them too:
+
+- **(a) The start of Engineering** (HAMCP-793, HAMCP-388). Before it accepts connections,
+  Engineering loads its store, connects to Home Assistant and runs the first recovery
+  pass. The check of Engineering's own restart runs in that pass.
+  - On the made-up house, loading the store and the first recovery pass together took about
+    20 seconds, the same as 2.4.2-beta.26; connecting to Home Assistant and opening the
+    listeners come on top and were not measured there. That store had ten changes that had
+    been interrupted while they were sent. With none it took 17 to 18 seconds.
+  - The event loop was held about 14 seconds while the store was loaded: the whole load is
+    one hold. Two holds follow in the recovery pass, the first of 1.7 to 2.4 seconds and the
+    second of 1.5 to 2.3 seconds. Many short holds come on top: in twelve starts with no
+    interrupted change, the pass held the loop for 3.8 to 5.2 seconds in all.
+  - Each interrupted change adds about 0.25 seconds to the first hold in the recovery pass;
+    with ten it was 4.2 to 4.6 seconds. One start settles up to 16. More than ten was not
+    measured.
+  - An installation reads its own figures from its log ([4.2](#42-reads)). The load reads
+    every stored plan and task, so it takes longer the more of them there are.
+- **(b) Making the plan while many plans are open** (HAMCP-887). On the made-up house with
+  100 open plans the longest pause was 5,700 to 7,632 ms.
 
 ## 2. Release CI
 
@@ -135,6 +158,11 @@ Home Assistant.
   entity used in an automation answers.
 - The number of tools in the client's list is the number in the release pull request's
   description.
+- Engineering's own log, read in Home Assistant, after the first start of this version:
+  write down `outcome` and `duration_ms` of the four `startup_phase_timing` records, with
+  `phase` `store_load`, `core_boot`, `f3_recovery` and `listener_start`. Each figure is the
+  length of that phase. No field gives the longest hold of the event loop or the total of
+  the start. The figures are a record, not a limit.
 
 ### 4.3 Live steps
 

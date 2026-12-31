@@ -132,8 +132,9 @@ accepts.
 - **A finished plan that disappears does not stop a restart proof any more.** The old
   check compared only the number of plans, so it never said which one was missing.
 - **Making a restart plan still reads the plans that are open** (HAMCP-887). With many
-  open plans, making one can still take some seconds. Finished plans and their tasks
-  are not read any more.
+  open plans, Engineering can still stand still for some seconds while it makes one:
+  5.7 to 7.6 seconds on a made-up house with 100 open plans. Finished plans and their
+  tasks are not read any more.
 - **A change made in Home Assistant itself is still seen late,** by up to ten minutes
   (HAMCP-963). Only changes made through Engineering renew the index at once. Where a
   tool offers `refresh_index`, `refresh_index: true` reads again at once.
@@ -148,9 +149,18 @@ accepts.
 ### Unchanged since 2.4.2-beta.26
 
 The [2.4.2-beta.26 notes](V2_4_2_BETA26_RELEASE_NOTES.md#known-limitations) describe
-the limits of the parts that this release does not touch. They all still apply. Two
-of them matter for restarts:
+the limits of the parts that this release does not touch. They all still apply. Three
+limits matter for restarts:
 
+- The start of Engineering is still slow (HAMCP-793, HAMCP-388). It accepts connections
+  only after it has loaded its store, connected to Home Assistant and run the first
+  recovery pass, which also checks its own restart. On a made-up house, loading the store
+  and that pass together took about 20 seconds with ten interrupted changes, and 17 to 18
+  seconds with none; the rest of the start was not measured there. The whole load, about
+  14 seconds, holds the event loop once without a break. In the recovery pass the longest
+  hold was 1.7 to 2.4 seconds, and 4.2 to 4.6 seconds with ten interrupted changes. The
+  more plans and tasks are stored, the longer the load takes. Each installation finds its
+  own figures in Engineering's log, in the four `startup_phase_timing` records.
 - A lock whose plan is already gone cannot be released by an administrator
   (HAMCP-878).
 - The replies do not show how a restart was proven. The result is in
