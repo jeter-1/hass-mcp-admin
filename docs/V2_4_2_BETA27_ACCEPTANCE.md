@@ -26,22 +26,22 @@ It authorizes none of the later stages.
 
 | Item | What must hold | Offline proof |
 | --- | --- | --- |
-| HAMCP-959 | As long as nothing else has changed the plan folders, making a restart plan, sending the restart and checking it do not read the whole plan history, and sending and checking read the same number of records with a small and with a larger store. After a change from outside the store reads its plans again once. The health of the plan store is not part of the proof of another add-on's restart, as in 2.4.2-beta.26: only a store that cannot be read holds that proof, and the restart is never sent again. | `test_hamcp732_restart_apply`, `test_hamcp809_addon_restart_service`, `test_hamcp809_addon_lifecycle`, `test_hamcp738_load_counts`, `test_hamcp738_loop_block_probe` |
+| HAMCP-959 | As long as nothing else has changed the plan folders and no listing of them has failed, making a restart plan, sending the restart and checking it do not read the whole plan history, and sending and checking read the same number of records with a small and with a larger store. After a change from outside, and after a listing that failed, the next look reads the whole store once. The health of the plan store is not part of the proof of another add-on's restart, as in 2.4.2-beta.26: only a store that is in error, or gives no usable status, holds that proof, and the restart is never sent again. | `test_hamcp732_restart_apply`, `test_hamcp809_addon_restart_service`, `test_hamcp809_addon_lifecycle`, `test_hamcp738_load_counts`, `test_hamcp738_loop_block_probe`, `test_hamcp920_plan_folder_listing` |
 | HAMCP-960 | Fewer stored plans than before do not stop the proof of a restart. | `test_hamcp732_restart_apply`, `test_hamcp809_addon_restart_service` |
-| HAMCP-920, for the plan store | A plan folder that cannot be listed is a storage error, not an empty and healthy store. The list in memory stays as it was, and the store looks again. | `test_hamcp920_plan_folder_listing` |
+| HAMCP-920, for the plan store | A listing of a plan folder that failed is a storage error, not an empty and healthy store, whichever read of the plan store met it. The error stays until a listing works again. The list in memory stays as it was meanwhile, and then the store reads its plans once, without a restart of Engineering. | `test_hamcp920_plan_folder_listing` |
 | HAMCP-961 | A dropped or unfinished dependency index does not stop the proof of a Home Assistant restart. | `test_hamcp732_restart_apply`, `scripts/core_operational_local.py` on a disposable Core |
 | HAMCP-962 | After every governed send that changes a source of the index, the index is dropped. A read that starts then accepts only an index build that began after the drop. | `test_f3_runtime_integration`, `test_hamcp327_fail_to_ask`, `test_dependency_build_authority`, `test_hamcp804_refresh_publish_guard` and the tests of the changes themselves |
 | HAMCP-902 | The version and these documents. | `test_docs_index`, `test_deployment_metadata`, `test_repository` |
 
 **What must still not count as proven,** and is tested offline:
 
-- for Engineering itself: a plan store that is damaged or cannot be read, the same process
+- for Engineering itself: a plan store that is `degraded` or in `error`, the same process
   answers, another build, audit storage that is not healthy, or a failed write to the audit
   log;
-- for another add-on: a plan store that cannot be read, no confirmation by the Supervisor,
-  another version, or an add-on that is not running. A damaged plan store and the audit log
-  are no condition there, and nothing measures that the add-on's process was replaced;
-- for Home Assistant: a plan store that is damaged or cannot be read, no outage seen, no
+- for another add-on: a plan store in `error`, no confirmation by the Supervisor,
+  another version, or an add-on that is not running. A `degraded` plan store and the audit
+  log are no condition there, and nothing measures that the add-on's process was replaced;
+- for Home Assistant: a plan store that is `degraded` or in `error`, no outage seen, no
   start entry, another Home Assistant, an invalid configuration, another build, audit
   storage that is not healthy, or a failed write to the audit log.
 
@@ -67,11 +67,15 @@ notice two things that the new checks do not. A precise check of the plan store 
   was missing. Now a missing plan stops no proof. That holds for any plan, also an open or an
   approved one; only the restart's own plan is still needed. The count had to go because
   Engineering removes old finished plans itself when it starts, and good restarts failed.
-  What still holds: a plan folder that cannot be listed is an error, and a plan that is gone
-  cannot be applied.
+  What still holds: a listing of a plan folder that failed is an error, and a plan that is
+  gone cannot be applied.
 
 **Limits.**
 
+- With a filled list in memory and unmoved time stamps of the plan folders, a fault that no
+  read has met is not seen by a restart check (HAMCP-971).
+- When the plan store is in error from the send on, the reply to the apply does not say that
+  the restart was sent (HAMCP-978). The task holds it.
 - Making a restart plan still reads the open plans (HAMCP-887).
 - A change made in Home Assistant itself is seen late (HAMCP-963). The safety question of
   `control_helper` uses no index older than 600 seconds. An analysis can use one that is up
@@ -97,10 +101,11 @@ single Evidence tier log. The Evidence tier runs once, on the final release head
 `validate` run; the review record; the Evidence result; the start-up times against
 2.4.2-beta.26; the longest pause of each restart on a made-up house of full size. While
 Engineering is serving, that pause must be under 1,000 ms: in the apply and in every check
-pass.
+pass. That does not hold for the next look after a plan folder was changed from outside or a
+listing of one failed: it reads the whole store once.
 
-Two things are outside that limit. This release does not cure them, and 2.4.2-beta.26 has
-them too:
+Two more things are outside that limit. This release does not cure them, and 2.4.2-beta.26
+has them too:
 
 - **(a) The start of Engineering** (HAMCP-793, HAMCP-388). Before it accepts connections,
   Engineering loads its store, connects to Home Assistant and runs the first recovery

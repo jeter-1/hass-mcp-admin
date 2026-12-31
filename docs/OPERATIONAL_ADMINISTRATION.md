@@ -99,9 +99,10 @@ store the restart counts as proven, its result does not name the damage, and
 `get_server_health` shows it in `governance.storage_status` (`degraded`) after a
 health collection that succeeded. While the check of the stored records after a
 start still runs, `governance.status` can be `pending` and that field is `null`. Only a
-store that cannot be read, or that gives no usable status, keeps the restart
+store that is in error, or that gives no usable status, keeps the restart
 pending with `governance_storage` mismatched, and it is never sent again
-(HAMCP-959). The audit log is no condition for another add-on;
+(HAMCP-959). A listing of a plan folder that failed puts the store in error until
+a listing works again (HAMCP-920). The audit log is no condition for another add-on;
 Engineering's own restart needs a healthy plan store, healthy audit storage and no
 failed audit write.
 

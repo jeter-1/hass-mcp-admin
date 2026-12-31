@@ -1,4 +1,4 @@
-"""HAMCP-920: a plan folder that cannot be listed is an error, not an empty one.
+"""HAMCP-920: a listing of a plan folder that failed is an error, not "no plans".
 
 ``Path.glob`` hides a listing that fails. The plan store then looked empty and
 healthy, and a restart was proven beside plans nobody could read. ``stat`` of
