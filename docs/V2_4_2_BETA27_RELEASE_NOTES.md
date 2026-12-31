@@ -2,7 +2,7 @@
 
 Engineering 2.4.2-beta.27 is the 2.21.1 build, a small correction release. It
 builds on 2.4.2-beta.26 (the 2.21.0 build, HAMCP-896, #842). It corrects five
-faults: three around restarts, one about a plan folder that cannot be listed,
+faults: three around restarts, one about a failed listing of a plan folder,
 and one about how soon Engineering sees a change that it made itself. It adds no
 tool and removes none, and it changes no reply and no stored format.
 
@@ -15,22 +15,25 @@ Per-release records: [release index](RELEASES.md).
 
 ## In short
 
-- **A restart no longer freezes Engineering (HAMCP-959).** Restarting an add-on,
-  Engineering itself or Home Assistant made the server stand still while it read
-  every stored change. With a long history that took many seconds, and a client
-  could lose its connection in that time. Sending and checking a restart now use a
-  list in memory. Making the plan still reads the open plans
+- **Sending and checking a restart no longer read every stored change
+  (HAMCP-959).** Restarting an add-on, Engineering itself or Home Assistant made the
+  server stand still while it read them all. With a long history that took many
+  seconds, and a client could lose its connection in that time. A running Engineering
+  now uses a list in memory for this, as long as nothing else has changed the plan
+  folders; after such a change it reads every plan once again. Making the plan still
+  reads the open plans, and the start of Engineering still reads everything
   ([Known limitations](#known-limitations)).
-- **A restart that worked is no longer reported as unproven (HAMCP-960,
-  HAMCP-961).** Two of the checks after a restart could fail although everything
-  was in order.
-- **After a change, the next answer reads Home Assistant again (HAMCP-962).** After
-  a change made through Engineering, the next analysis and the next safety question
-  about a helper use a picture that was read after the change was sent. Before, the
+- **Two wrong reasons for an unproven restart are gone (HAMCP-960, HAMCP-961).** Two of
+  the checks after a restart could fail although everything was in order. The other
+  checks stay, and a restart that does not pass them still needs a manual check.
+- **After a governed change, the next answer reads Home Assistant again
+  (HAMCP-962).** After a governed change of what the dependency index is made from, the
+  next analysis and the next safety question about a helper use a picture that was read
+  after the change was sent. Before, the
   safety question could use one that was up to ten minutes old, and an analysis one
   that was up to an hour old.
-- **A plan folder that cannot be listed is an error (HAMCP-920).** Before, it looked
-  like an empty folder, and the store counted as healthy.
+- **A listing of a plan folder that failed is an error (HAMCP-920).** Before, the folder
+  looked like an empty one, and the store counted as healthy.
 
 ## Before you upgrade
 
@@ -64,8 +67,9 @@ the update must be made again, because it belongs to the version that made it.
 - **What it does now.** It takes both values from the list that the store keeps in
   memory anyway. As long as nothing else has changed the plan folders, sending and
   checking a restart read no more stored changes with a long history than with a
-  short one. If something else has changed them, the store reads every plan again
-  once, and that takes as long as before.
+  short one. After something else has changed them, and after a listing of one of
+  them has failed, the next look reads every plan again once, and that takes as long
+  as before.
 - **What stays.** `get_server_health` still does its full read, and it still reports a
   store that is damaged or cannot be read. The restart of Home Assistant or of
   Engineering itself is then not counted as proven. For another add-on the health of
@@ -84,15 +88,19 @@ the update must be made again, because it belongs to the version that made it.
   Assistant and for Engineering itself still need a healthy store. The restart's own
   plan and its task are still needed for every restart.
 
-### A plan folder that cannot be listed is an error (HAMCP-920)
+### A listing of a plan folder that failed is an error (HAMCP-920)
 
 - **What went wrong.** When the folder of the stored plans was there but its content
   could not be listed, Engineering took it for an empty folder. The store then counted
   as healthy without the plans in that folder.
-- **What it does now.** That is a storage error, like a folder that cannot be inspected.
-  Engineering keeps the list it had and looks again. A restart that was sent stays open
-  until the folder can be listed; nothing is sent a second time. At the start of
-  Engineering such a folder still leads to restricted mode, and no plan is removed. HAMCP-920
+- **What it does now.** A listing that failed is a storage error, like a folder that cannot
+  be inspected, whichever read of the plan store met it. The error stays until a listing
+  works again. Engineering keeps the list it had, but does not take it as current; when
+  a listing works again, it reads every plan once, without a restart of its own. A restart
+  that was sent waits, and nothing is sent a second time; see
+  [What proves a restart](#what-proves-a-restart). When a listing fails while Engineering
+  starts, it opens in restricted mode, and no plan is removed; with approval notifications
+  there is one exception (HAMCP-973, see [Known limitations](#known-limitations)). HAMCP-920
   stays open for the other stores.
 
 ### An index that the restart itself dropped is no fault (HAMCP-961)
@@ -112,19 +120,25 @@ Each kind of restart has its own proof:
 | Restart of | What must hold | What is not checked |
 | --- | --- | --- |
 | Engineering itself | Another process answers than the one that sent the restart. The add-on runs with the same name and version. Engineering has the same version, build and number of tools. The plan store and the audit log are healthy, no write to the audit log has failed in the new process, and no fallback was used. | The configuration of Home Assistant. |
-| another add-on | The Supervisor confirmed the restart. The add-on runs with the same name and version. The plan store can be read. | Whether its process was really replaced: nothing measures that. The health of the plan store is not part of the proof, and neither is the state of the audit log, as in 2.4.2-beta.26. Nor is the configuration of Home Assistant. |
+| another add-on | The Supervisor confirmed the restart. The add-on runs with the same name and version. The plan store is not in error. | Whether its process was really replaced: nothing measures that. The health of the plan store is not part of the proof, and neither is the state of the audit log, as in 2.4.2-beta.26. Nor is the configuration of Home Assistant. |
 | Home Assistant | It was seen to be away after the send, and its own start entry is in the logbook. It has the same name and version and a valid configuration. Engineering has the same version, build and number of its own tools. The plan store and the audit log are healthy, no write to the audit log has failed since Engineering started, and no fallback was used. | The state of the dependency index and the number of stored plans; both are recorded. |
 
 With a damaged plan store another add-on's restart counts as proven, as in
-2.4.2-beta.26. The restart's result does not name the damage; server health shows it:
-`get_server_health` reads `governance.storage_status: degraded`, in the compact and in
-the full answer. A note in the result is planned (HAMCP-972).
+2.4.2-beta.26. The restart's result does not name the damage; server health shows it.
+Once `get_server_health` has read the store, `governance.storage_status` is `degraded`, in
+the compact and in the full answer. While Engineering still checks its records after a
+start, `governance.status` can be `pending` and this field is then empty; ask again later.
+A note in the result is planned (HAMCP-972).
 
-When the store cannot be read after another add-on's restart, the task stays `observing`
-and Engineering looks again. Once the store can be read, the task ends well. Shortly after
-30 minutes the task ends in `manual_review_required`. That end is final. Engineering
-then sends no other restart to this add-on until 24 hours after the send, or until an
-administrator releases the lock. Nothing is sent a second time in either case.
+If, from the send on, the plan store is in error because a listing of a plan folder fails,
+the apply answers `change_plan_storage_error` and does not say that the restart was sent; the
+task holds it as `observing` (`get_execution_task`). Nothing is sent a second time. While that
+lasts, no recovery pass gets past its first plan save, so other open tasks wait too, and the
+manual review after 30 minutes comes only once the folder can be listed again.
+
+If the folder can be listed again within the 30 minutes, the task ends well. The manual
+review is final: after it, Engineering sends no other restart to that add-on until 24 hours
+after the send, or until an administrator releases the lock.
 
 ### After a change, the next answer reads Home Assistant again (HAMCP-962)
 
@@ -137,7 +151,9 @@ administrator releases the lock. Nothing is sent a second time in either case.
 - **What it does now.** After every governed change to a configuration, a helper's
   settings, an entity, a label, a scene or a dashboard, after its undo and after a
   governed reload, the index is dropped. That happens after the send and whatever
-  the answer was, also after an error or an unclear answer.
+  the answer was, also after an error or an unclear answer. If the drop itself should
+  fail, the result of the change stays as it is, and the old index stays in use until it
+  is too old.
 - **A build that was already running** when the change was made does not count any
   more. A reader that comes after the change waits for a new one. The same holds
   after a lost connection to Home Assistant.
@@ -150,17 +166,18 @@ administrator releases the lock. Nothing is sent a second time in either case.
   The first `control_helper` after a change waits too. If that takes longer than 30
   seconds, or the index cannot be built, it changes nothing and asks, with
   `reason: evidence_unavailable`. A call that already carries
-  `acknowledge_safety_critical: true` does not ask: it makes the change and says in its
-  answer that the evidence was missing. A build that has begun goes on after the 30
-  seconds. A later call uses it if it began after the last change; if not, that call
-  needs another build and can wait again. Without a change before it, `control_helper`
-  is as fast as before. An answer with more than one page from
-  `change_impact_analysis`, `configuration_integrity_analysis`,
-  `entity_dependency_analysis`, or from `incident_correlation` or
-  `handoff_generation` with the index included, can be refused when a change comes in
-  between: with `stale_cursor` when the next page is asked for after the change, or,
-  except for `entity_dependency_analysis`, with `analysis_unavailable` when the
-  analysis was still running; ask again from the first page.
+  `acknowledge_safety_critical: true` does not stop at this question: it goes on without
+  the evidence and says so in its answer. That is no promise that the change is made.
+  The other checks still apply, and a helper that already has the value is not changed.
+  A build that has begun goes on after the 30 seconds. A later call uses it if it began
+  after the last change; if not, that call needs another build and can wait again.
+  Without a change before it, `control_helper` is as fast as before. An answer with more
+  than one page from `change_impact_analysis`, `configuration_integrity_analysis`,
+  `entity_dependency_analysis`, or from `incident_correlation` or `handoff_generation`
+  with the index included, can be refused when a change comes in between: with
+  `stale_cursor` when the next page is asked for after the change, or, except for
+  `entity_dependency_analysis`, with `analysis_unavailable` when the analysis was still
+  running; ask again from the first page.
 
 ### CI support window
 
@@ -185,12 +202,22 @@ store is planned (HAMCP-971).
   any plan, also an open or an approved one; only the restart's own plan is still needed.
   The old check compared the number of plans and never said which one was missing. It
   had to go because Engineering removes old finished plans itself when it starts, and
-  good restarts failed. A plan folder that cannot be listed is still an error, and a
+  good restarts failed. A listing of a plan folder that failed is still an error, and a
   plan that is gone cannot be applied.
+- **A fault that no read has met is not seen by a restart check** (HAMCP-971). When the list
+  in memory is filled and the time stamps of the plan folders have not moved, the check
+  answers from that list. A plan folder that cannot be listed at that time then does not
+  stop the proof, unless a listing has already failed and none has worked since.
+- **The reply to a restart may not say that the restart was sent** (HAMCP-978). When the plan
+  store is in error from the send on, `apply_change_plan` answers `change_plan_storage_error`,
+  marked as retryable and without details. A second apply answers
+  `execution_task_storage_error` and sends nothing. Until the store can be read again, the
+  recovery passes stop for every open task. Look at the task with `get_execution_task`.
 - **Making a restart plan still reads the plans that are open** (HAMCP-887). With many
   open plans, Engineering can still stand still for some seconds while it makes one:
   5.7 to 7.6 seconds on a made-up house with 100 open plans. Finished plans and their
-  tasks are not read any more.
+  tasks are not read for this any more, as long as nothing else has changed the plan
+  folders and no listing of them has failed; after either, every plan is read once again.
 - **A change made in Home Assistant itself is still seen late** (HAMCP-963). Only
   changes made through Engineering drop the index at once.
   - The safety question of `control_helper` can miss such a change for up to ten minutes.
@@ -202,11 +229,18 @@ store is planned (HAMCP-971).
   - Where a tool offers `refresh_index`, `refresh_index: true` reads again at once.
 - **A change with an unclear answer can be seen late too.** If Home Assistant carries it
   out only after the index was built again, it is missing for the same times.
-- **Another add-on's restart waits while the plan store cannot be read.** It can end in a
+- **Another add-on's restart waits while the plan store is in error.** It can end in a
   manual check although the add-on did restart. See
   [What proves a restart](#what-proves-a-restart).
 - **A helper change made at the same moment as another change** may not see it, when its
   evidence was read while the other one was still being sent.
+- **With approval notifications, a start can end with an error** (HAMCP-973). This happens
+  when a plan folder can no longer be listed just after the first check pass of the start.
+  Engineering then ends before it accepts connections, as it already did when the folder
+  could not be inspected. With no stored plan a passing error is enough; with stored plans
+  only if the time stamps of the folder changed too. The next start opens in restricted mode
+  if the folder still cannot be listed. This is accepted for this release; that such a start
+  opens in restricted mode instead of ending is planned.
 - **One failed write to the audit log** still refuses every Home Assistant restart until
   Engineering itself is restarted, or ends one that was already sent in a manual check
   (HAMCP-964).
@@ -214,8 +248,8 @@ store is planned (HAMCP-971).
 ### Unchanged since 2.4.2-beta.26
 
 The [2.4.2-beta.26 notes](V2_4_2_BETA26_RELEASE_NOTES.md#known-limitations) describe
-the limits of the parts that this release does not touch. They all still apply. Three
-limits matter for restarts:
+the limits of the parts that this release does not touch. They all still apply. The first
+three limits here matter for restarts:
 
 - The start of Engineering is still slow (HAMCP-793, HAMCP-388). It accepts connections
   only after it has loaded its store, connected to Home Assistant and run the first
@@ -231,6 +265,9 @@ limits matter for restarts:
 - The replies do not show how a restart was proven. The result is in
   `get_execution_task`; `get_change_plan` still shows `operational.verification.status`
   as `not_run`, also after a good end.
+- A read that comes in pages can stop with `invalid_cursor` and must then be started again
+  (HAMCP-974). This is rare: about 1 in 245,000 pages on made-up data. It was found while
+  this version was built, and 2.4.2-beta.26 has it too.
 
 ## Evidence
 
