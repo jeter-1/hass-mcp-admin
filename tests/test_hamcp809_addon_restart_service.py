@@ -8,7 +8,8 @@ fake; nothing reaches a network or a live system.
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
+import json
 import os
 from pathlib import Path
 import sys
@@ -36,6 +37,7 @@ from ha_mcp_engineering.governance.storage import (  # noqa: E402
 )
 from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
+from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
 from tests.f3_operational_fixtures import (  # noqa: E402
     ProductRuntimeSnapshot,
@@ -143,7 +145,7 @@ class _ServiceHarness(unittest.IsolatedAsyncioTestCase):
 
 class GovernedNativeAddonRestartTests(_ServiceHarness):
     async def test_native_plan_applies_with_one_supervisor_post(self):
-        service = await self.started(gateway(self.supervisor))
+        service = await self.started(gateway(self.supervisor, runtime=RUNTIME))
         created = await service.create_addon_restart_plan(addon_slug="core_vlc")
         persisted = self.repository.get(created["plan"]["plan_id"])
         self.assertEqual(persisted.operational.provider, sa.PROVIDER_ID)
@@ -187,7 +189,7 @@ class F3NativeAddonRestartTests(GovernedNativeAddonRestartTests):
         return _with_f3(self, super().service(lifecycle), lifecycle)
 
     async def test_native_plan_applies_with_one_supervisor_post(self):
-        service = await self.started(gateway(self.supervisor))
+        service = await self.started(gateway(self.supervisor, runtime=RUNTIME))
         created = await service.create_addon_restart_plan(addon_slug="core_vlc")
         plan = await self.grant(service, created)
 
@@ -266,6 +268,242 @@ class F3NativeAddonRestartReadsTests(_RestartReads, _ServiceHarness):
         self.assert_bounded(await self.steps(1), await self.steps(8))
 
 
+class _SupervisorWithAnEffect(FakeSupervisor):
+    """It acknowledges the restart; ``at_send`` is what happens meanwhile."""
+
+    at_send = staticmethod(lambda: None)
+
+    async def __call__(self, request):
+        answer = await super().__call__(request)
+        if request.method == "POST":
+            self.at_send()
+        return answer
+
+
+class F3NativeAddonRestartStoreTests(_ServiceHarness):
+    """HAMCP-959: an acknowledged restart while the plan store is not healthy.
+
+    The send is acknowledged and the add-on runs unchanged in every test. A
+    store with a damaged record does not hold the proof. One that cannot be
+    read, or gives no status, holds it. The status comes from the product's own
+    snapshot.
+    """
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.supervisor = _SupervisorWithAnEffect(self.supervisor.addons)
+        self.seen = lambda: self.snapshot()
+        await self.start_engineering()
+
+    async def start_engineering(self):
+        """A start of Engineering: a new process opens the store from disk."""
+
+        self.repository = ChangePlanRepository(self.repository.root)
+        lifecycle = gateway(self.supervisor)
+        self.current = _with_f3(self, self.service(lifecycle), lifecycle)
+        self.snapshot = ProductRuntimeSnapshot(
+            Path(self.temp.name), service=self.current
+        )
+        lifecycle.runtime_snapshot = lambda: self.seen()
+        self.checks, verify = [], lifecycle.verify_addon_restart
+
+        async def verified(*args, **kwargs):
+            self.checks.append(await verify(*args, **kwargs))
+            return self.checks[-1]
+
+        lifecycle.verify_addon_restart = verified
+        await self.current.f3_runtime.recover_once("startup")
+
+    def store_status(self):
+        return self.snapshot()["governance_storage_status"]
+
+    async def planned(self):
+        return await self.current.create_addon_restart_plan(addon_slug="core_vlc")
+
+    async def sent(self, at_send=lambda: None, *, state="observing"):
+        """One acknowledged restart; ``at_send`` ran meanwhile."""
+
+        plan = await self.grant(self.current, await self.planned())
+        self.supervisor.at_send = at_send
+        self.result = await self.current.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertIs(self.result["provider_dispatch_occurred"], True)
+        self.assertEqual(state, self.result["task_state"], self.result)
+        self.assert_one_send()
+
+    def assert_one_send(self):
+        self.assertEqual(
+            [("/addons/{}/restart", ("core_vlc",))], self.supervisor.posts
+        )
+        (declaration,) = self.current.f3_runtime.children.declarations_for_task(
+            self.result["task_id"]
+        )
+        self.assertEqual(
+            1,
+            self.current.f3_runtime.children.get(
+                declaration["child_id"]
+            ).dispatch_count,
+        )
+
+    async def checked(self, *, reads=1):
+        """The task's state after the next check, once that is due."""
+
+        self.clock.advance(seconds=121)
+        before = len(self.supervisor.events)
+        await self.current.f3_runtime.recover_once("periodic")
+        self.assertEqual(reads, len(self.supervisor.events) - before)
+        self.assert_one_send()
+        return self.current.get_execution_task(self.result["task_id"])["state"]
+
+    async def damaging(self):
+        """What replaces another plan's file by a damaged one: ``degraded``."""
+
+        (path,) = self.repository.root.rglob(
+            f"{(await self.planned())['plan']['plan_id']}.json"
+        )
+
+        def damage():
+            damaged = path.with_suffix(".new")
+            damaged.write_text("{broken", encoding="utf-8")
+            os.replace(damaged, path)
+            # A change a coarse file clock cannot hide.
+            directory = path.parent.stat()
+            os.utime(
+                path.parent,
+                ns=(directory.st_atime_ns, directory.st_mtime_ns + 10**9),
+            )
+
+        self.assertEqual("healthy", self.store_status())
+        return damage
+
+    def assert_proven_with(self, status):
+        """The gateway's last check verified and names the store's status."""
+
+        self.assertEqual("verified", self.checks[-1]["status"])
+        evidence = self.checks[-1]["evidence"]
+        self.assertEqual("provider_acknowledgement", evidence["restart_proof"])
+        self.assertEqual(status, evidence["governance_storage_status"])
+
+    def without_the_directory(self):
+        """The store itself raises: one of its directories is not there."""
+
+        operational = self.repository.operational_root
+        away = operational.with_name("away")
+        operational.rename(away)
+        try:
+            with self.assertRaises(ChangePlanStorageError):
+                self.repository.health()
+            values = self.snapshot()
+        finally:
+            away.rename(operational)
+        self.assertEqual("error", values["governance_storage_status"])
+        return values
+
+    async def test_a_record_damaged_during_the_send_does_not_hold_the_proof(self):
+        await self.sent(await self.damaging(), state="succeeded_verified")
+        self.assert_proven_with("degraded")
+        self.assertEqual("degraded", self.store_status())
+        self.assertEqual("succeeded_verified", await self.checked(reads=0))
+
+    async def test_a_store_damaged_before_the_send_does_not_hold_the_proof(self):
+        (await self.damaging())()
+        self.assertEqual("degraded", self.store_status())
+        await self.sent(state="succeeded_verified")
+        self.assert_proven_with("degraded")
+
+    async def server_health(self, detail):
+        """The governance block of the tool's own reply.
+
+        A health of its own: other tests can have configured the shared one.
+        """
+
+        health = type(compatibility.HEALTH)(governance=self.snapshot.governance)
+        with patch.object(compatibility, "HEALTH", health):
+            answer = json.loads(
+                await compatibility.get_server_health(check_ha=False, detail=detail)
+            )
+        self.assertIs(True, answer["success"], answer)
+        return answer["data"]["governance"]
+
+    async def test_server_health_shows_the_damage_beside_a_proven_restart(self):
+        """The restart's own replies do not name it (HAMCP-972)."""
+
+        damage = await self.damaging()
+        for detail in ("compact", "full"):
+            self.assertEqual(
+                "healthy", (await self.server_health(detail))["storage_status"]
+            )
+        await self.sent(damage, state="succeeded_verified")
+        task = self.current.get_execution_task(self.result["task_id"])
+        self.assertEqual("succeeded_verified", task["state"])
+        for name, reply in (("apply", self.result), ("task", task)):
+            with self.subTest(reply=name):
+                self.assertNotIn("degraded", json.dumps(reply, default=str))
+        for detail in ("compact", "full"):
+            with self.subTest(detail=detail):
+                self.assertEqual(
+                    "degraded", (await self.server_health(detail))["storage_status"]
+                )
+
+    async def test_a_healthy_store_is_named_too(self):
+        await self.sent(state="succeeded_verified")
+        self.assert_proven_with("healthy")
+
+    async def test_a_store_that_stays_unreadable_ends_in_manual_review(self):
+        """The wait has the operation's own end, and that end is final."""
+
+        self.seen = self.without_the_directory
+        await self.sent()
+        end = self.clock() + timedelta(minutes=30)
+        state = "observing"
+        while state == "observing" and self.clock() < end + timedelta(minutes=5):
+            self.clock.advance(seconds=121)
+            await self.current.f3_runtime.recover_once("periodic")
+            state = self.current.get_execution_task(self.result["task_id"])["state"]
+        self.assertEqual("manual_review_required", state)
+        self.assertGreater(self.clock(), end)
+        self.assert_one_send()
+        (lock,) = self.current.f3_runtime.locks.records()
+        self.assertEqual(("addon:core_vlc", True), (lock.key, lock.conflict_hold))
+        self.seen = lambda: self.snapshot()
+        await self.start_engineering()
+        self.assertEqual("healthy", self.store_status())
+        self.assertEqual("manual_review_required", await self.checked(reads=0))
+
+    async def test_a_store_error_waits_until_the_store_answers_again(self):
+        self.seen = self.without_the_directory
+        await self.sent()
+        self.assertEqual("observing", await self.checked())
+        self.assertEqual(
+            ("pending", ["governance_storage"]),
+            (self.checks[-1]["status"], self.checks[-1]["mismatch_fields"]),
+        )
+        self.seen = lambda: self.snapshot()
+        self.assertEqual("succeeded_verified", await self.checked())
+        self.assert_proven_with("healthy")
+
+    async def test_a_missing_status_waits(self):
+        def without_a_status():
+            values = self.snapshot()
+            del values["governance_storage_status"]
+            return values
+
+        self.seen = without_a_status
+        await self.sent()
+        for name, seen in (
+            ("no status", without_a_status),
+            ("an empty snapshot", dict),
+            ("no snapshot", lambda: None),
+            ("an unknown status", lambda: {
+                **self.snapshot(), "governance_storage_status": "rebuilding",
+            }),
+        ):
+            with self.subTest(name):
+                self.seen = seen
+                self.assertEqual("observing", await self.checked())
+        self.seen = lambda: self.snapshot()
+        self.assertEqual("succeeded_verified", await self.checked())
+
+
 class PlanStorageSummaryTests(_ServiceHarness):
     """2.21.1 test 5: the small read beside the full one it replaces here.
 
@@ -327,7 +565,14 @@ class PlanStorageSummaryTests(_ServiceHarness):
         self.assertEqual(small, self.full())
 
     async def test_a_record_damaged_in_place_is_seen_once_it_is_read(self):
-        """The known loss: no new directory entry, so nothing says it changed."""
+        """An accepted loss: damage from outside is found at the next read.
+
+        The full read before every check of a restart would have found it. Now
+        the next read of that record does, or the next start of Engineering. A
+        file that is written over, as here, leaves its folder as it was; the
+        test above replaces the file, and that the folder shows. A precise
+        check is planned (HAMCP-971).
+        """
 
         self.assertEqual("healthy", self.small()[0])
         self.path(self.plans[0]).write_text("{broken", encoding="utf-8")

@@ -397,9 +397,10 @@ class NativeRestartVerificationTests(unittest.TestCase):
             gateway(supervisor).planning_evidence("restart_addon", "core_vlc")
         )["baseline"]
 
-    def verify(self, supervisor, baseline, *, received=True):
+    def verify(self, supervisor, baseline, *, received=True, runtime=None):
+        runtime = RUNTIME if runtime is None else runtime
         return run(
-            gateway(supervisor).verify_addon_restart(
+            gateway(supervisor, runtime=runtime).verify_addon_restart(
                 "core_vlc",
                 baseline=baseline,
                 provider_response_received=received,
@@ -415,6 +416,82 @@ class NativeRestartVerificationTests(unittest.TestCase):
         self.assertEqual(result["evidence"]["restart_proof"], "provider_acknowledgement")
         self.assertIs(result["evidence"]["redispatch_performed"], False)
         self.assertEqual(supervisor.posts, [])
+
+    def test_a_damaged_plan_store_is_named_and_does_not_hold_the_proof(self):
+        """HAMCP-959: the store's health is no part of this proof."""
+
+        supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
+        baseline = self.baseline(supervisor)
+        for status in ("healthy", "degraded"):
+            with self.subTest(status=status):
+                result = self.verify(
+                    supervisor,
+                    baseline,
+                    runtime={**RUNTIME, "governance_storage_status": status},
+                )
+                self.assertEqual("verified", result["status"])
+                self.assertEqual([], result["mismatch_fields"])
+                evidence = result["evidence"]
+                self.assertEqual(status, evidence["governance_storage_status"])
+                self.assertEqual(
+                    "provider_acknowledgement", evidence["restart_proof"]
+                )
+                self.assertIs(evidence["redispatch_performed"], False)
+        self.assertEqual([], supervisor.posts)
+
+    def test_a_plan_store_without_a_usable_status_holds_the_proof(self):
+        """HAMCP-959: an error, no status and an unknown one all wait."""
+
+        supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
+        baseline = self.baseline(supervisor)
+        missing = dict(RUNTIME)
+        del missing["governance_storage_status"]
+        for runtime in (
+            {**RUNTIME, "governance_storage_status": "error"},
+            {**RUNTIME, "governance_storage_status": "rebuilding"},
+            {**RUNTIME, "governance_storage_status": None},
+            missing,
+            {},
+        ):
+            with self.subTest(status=runtime.get("governance_storage_status", "-")):
+                result = self.verify(supervisor, baseline, runtime=runtime)
+                self.assertEqual("pending", result["status"])
+                self.assertEqual(["governance_storage"], result["mismatch_fields"])
+                self.assertIs(result["evidence"]["redispatch_performed"], False)
+        self.assertEqual([], supervisor.posts)
+
+    def test_the_earlier_refusals_come_before_the_plan_store(self):
+        supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
+        baseline = self.baseline(supervisor)
+        broken = {**RUNTIME, "governance_storage_status": "error"}
+        for change, received, expected in (
+            ({"version": "1.0.1", "state": "stopped"}, True, ("failed", "addon_identity")),
+            ({"state": "stopped"}, True, ("pending", "addon_running_state")),
+            ({}, False, ("pending", "restart_evidence")),
+        ):
+            with self.subTest(expected):
+                supervisor.addons["core_vlc"] = info("core_vlc", **change)
+                result = self.verify(
+                    supervisor, baseline, received=received, runtime=broken
+                )
+                self.assertEqual(
+                    expected, (result["status"], *result["mismatch_fields"])
+                )
+
+    def test_audit_is_no_condition_for_another_addon(self):
+        """As before 2.21.1; Engineering's own restart keeps both conditions."""
+
+        supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})
+        baseline = self.baseline(supervisor)
+        for change in (
+            {"audit_storage_status": "unavailable"},
+            {"audit_write_failures": 1},
+        ):
+            with self.subTest(change):
+                result = self.verify(
+                    supervisor, baseline, runtime={**RUNTIME, **change}
+                )
+                self.assertEqual("verified", result["status"])
 
     def test_unacknowledged_restart_is_pending(self):
         supervisor = FakeSupervisor({"core_vlc": info("core_vlc")})

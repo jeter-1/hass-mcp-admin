@@ -1833,6 +1833,24 @@ class OperationalLifecycleGateway:
                     "redispatch_performed": False,
                 },
             }
+        storage_status = runtime.get("governance_storage_status")
+        if target_class == "other_addon" and storage_status not in (
+            "healthy", "degraded",
+        ):
+            # HAMCP-959: the health of the plan store is no part of this
+            # proof, so a damaged record does not hold it; the evidence names
+            # the status. A store that gives no usable status is read again.
+            return {
+                "status": "pending",
+                "mismatch_fields": ["governance_storage"],
+                "evidence": {
+                    "addon": current,
+                    "target_class": target_class,
+                    "provider_response_received": provider_response_received,
+                    "governance_storage_healthy": False,
+                    "redispatch_performed": False,
+                },
+            }
         return {
             "status": "verified",
             "mismatch_fields": [],
@@ -1845,6 +1863,11 @@ class OperationalLifecycleGateway:
                 "version_unchanged": current.get("version")
                 == expected.get("version"),
                 "running": True,
+                **(
+                    {"governance_storage_status": storage_status}
+                    if target_class == "other_addon"
+                    else {}
+                ),
                 "redispatch_performed": False,
             },
         }
@@ -1984,9 +2007,9 @@ class OperationalLifecycleGateway:
         if start_evidence["status"] != "found":
             mismatch.append("restart_evidence")
         expected_runtime = baseline.get("runtime")
-        # The registered and delegated counts derive from the upstream
-        # catalog; a native restart compares only Engineering-owned identity
-        # (R3).  ``restart_addon`` keeps its exact gate elsewhere.
+        # Home Assistant's restart compares Engineering's version, build and
+        # own tool count (R3).  Engineering's own restart also compares the
+        # registered and delegated counts (``_engineering_runtime_ready``).
         if not isinstance(expected_runtime, dict) or any(
             runtime.get(field) != expected_runtime.get(field)
             for field in (

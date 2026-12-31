@@ -906,11 +906,31 @@ class ChangePlanRepository:
         if plan_id in self._set_aside.plan_ids:
             raise ChangePlanStorageError("Governance record is set aside")
 
+    @staticmethod
+    def _listed_records(root: Path) -> list[Path]:
+        """HAMCP-920: the record files of one folder, as ``glob`` names them.
+
+        ``Path.glob`` hides a listing that fails, also one that fails half
+        way: the folder then looks empty. Here that is a storage error.
+        """
+
+        try:
+            with os.scandir(root) as entries:
+                return [
+                    root / entry.name
+                    for entry in entries
+                    if entry.name.endswith(".json")
+                ]
+        except OSError as exc:
+            raise ChangePlanStorageError(
+                "Unable to list governance storage"
+            ) from exc
+
     def _record_paths(self) -> list[Path]:
         paths = [
             path
             for root in (self.root, self.operational_root)
-            for path in sorted(root.glob("*.json"))
+            for path in sorted(self._listed_records(root))
             if not self._left_out(path)
         ]
         identifiers = [path.stem for path in paths]
@@ -980,7 +1000,7 @@ class ChangePlanRepository:
             and path.stem not in self._unread
             and not self._refused_by_last_scan(path)
             for root in (self.root, self.operational_root)
-            for path in root.glob("*.json")
+            for path in self._listed_records(root)
         )
 
     def _reset_navigation_index(self) -> None:
@@ -1004,12 +1024,14 @@ class ChangePlanRepository:
         self, *, count_full_history_scan: bool
     ) -> tuple[list[ChangePlan], dict[str, int]]:
         with self._lock:
-            earlier = dict(self._entries)
-            self._reset_navigation_index()
             if count_full_history_scan:
                 self.full_history_scan_count += 1
             deserialized_before = self.records_deserialized
+            # Listed before the index is emptied: a listing that fails leaves
+            # the last good index, and it is not marked current.
             paths = self._record_paths()
+            earlier = dict(self._entries)
+            self._reset_navigation_index()
             plans: list[ChangePlan] = []
             for path in paths:
                 stamp = file_stamp(path)
