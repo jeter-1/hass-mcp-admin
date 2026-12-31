@@ -63,8 +63,17 @@ single Evidence tier log. The Evidence tier runs once, on the final release head
 
 **Pending, stated in the release pull request's description:** the final head SHA; its
 `validate` run; the review record; the Evidence result; the start-up times against
-2.4.2-beta.26; the longest pause of each restart on a made-up house of full size, which
-must be under 1,000 ms.
+2.4.2-beta.26; the longest pause of each restart on a made-up house of full size. That
+pause must be under 1,000 ms in the apply and in every check pass.
+
+Two pauses are outside that limit. This release does not cure them, and 2.4.2-beta.26 has
+them too:
+
+- **(a) The first recovery pass when Engineering starts** (HAMCP-793, HAMCP-388). The
+  check of Engineering's own restart runs in this pass. Engineering accepts connections
+  only after it.
+- **(b) Making the plan while many plans are open** (HAMCP-887). On the made-up house with
+  100 open plans the longest pause was 5,700 to 7,632 ms.
 
 ## 2. Release CI
 
@@ -135,6 +144,10 @@ Home Assistant.
   entity used in an automation answers.
 - The number of tools in the client's list is the number in the release pull request's
   description.
+- Engineering's own log, read in Home Assistant, after the first start of this version:
+  write down `duration_ms` of the `startup_phase_timing` record with `phase` `f3_recovery`
+  and `outcome` `completed`. It is the length of the whole first recovery pass, not of its
+  longest single pause; no field gives that one. The figure is a record, not a limit.
 
 ### 4.3 Live steps
 
