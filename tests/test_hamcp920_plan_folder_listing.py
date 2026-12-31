@@ -49,10 +49,12 @@ def unlisted(folder, how, *, moved=True):
     """``folder`` with its listing refused; ``stat`` still answers.
 
     An index that is filled looks again only when a time stamp of a folder
-    has moved. A change of the mode moves one; the made-up errors do it here,
-    unless ``moved`` is false.
+    has moved. It is moved here, unless ``moved`` is false: a coarse file
+    clock can hide the change that a new mode makes.
     """
 
+    if moved:
+        move_stamp(folder)
     if how == REFUSED:
         mode = folder.stat().st_mode & 0o777
         folder.chmod(0o300)
@@ -61,8 +63,6 @@ def unlisted(folder, how, *, moved=True):
         finally:
             folder.chmod(mode)
         return
-    if moved:
-        move_stamp(folder)
     failed = FailedListing(folder, how)
     with patch.object(os, "scandir", failed):
         yield
@@ -412,3 +412,9 @@ class PlanFolderStartTests(StartTests):
                     await self.start_ends(without_stat(folder)),
                     await self.start_ends(unlisted(folder, how, moved=False)),
                 )
+
+
+def tearDownModule():
+    """The starts here leave the same process-wide state as the module's."""
+
+    starts.tearDownModule()

@@ -411,11 +411,13 @@ class F3NativeAddonRestartStoreTests(_ServiceHarness):
         self.assert_proven_with("degraded")
 
     async def server_health(self, detail):
-        """The governance block of the tool's own reply."""
+        """The governance block of the tool's own reply.
 
-        with patch.object(
-            compatibility.HEALTH, "governance", self.snapshot.governance
-        ):
+        A health of its own: other tests can have configured the shared one.
+        """
+
+        health = type(compatibility.HEALTH)(governance=self.snapshot.governance)
+        with patch.object(compatibility, "HEALTH", health):
             answer = json.loads(
                 await compatibility.get_server_health(check_ha=False, detail=detail)
             )
