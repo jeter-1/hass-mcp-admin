@@ -26,10 +26,6 @@ sys.path.insert(0, str(ROOT))
 from ha_mcp_engineering import application  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
-from ha_mcp_engineering.f3.operational_models import (  # noqa: E402
-    EVIDENCE_DEADLINE_SECONDS,
-    RESTART_ADDON,
-)
 from ha_mcp_engineering.governance.models import PlanStatus  # noqa: E402
 from ha_mcp_engineering.governance.service import (  # noqa: E402
     ChangeGovernanceService,
@@ -381,7 +377,7 @@ class F3NativeAddonRestartStoreTests(_ServiceHarness):
         """The wait has the operation's own end, and that end is final."""
 
         await self.sent_while_a_record_is_damaged()
-        end = self.clock() + timedelta(seconds=EVIDENCE_DEADLINE_SECONDS[RESTART_ADDON])
+        end = self.clock() + timedelta(minutes=30)
         state = "observing"
         while state == "observing" and self.clock() < end + timedelta(minutes=5):
             self.clock.advance(seconds=121)
