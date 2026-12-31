@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta
+import json
 import os
 from pathlib import Path
 import sys
@@ -36,6 +37,7 @@ from ha_mcp_engineering.governance.storage import (  # noqa: E402
 )
 from ha_mcp_engineering.providers import supervisor_addons as sa  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
+from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
 from tests.f3_operational_fixtures import (  # noqa: E402
     ProductRuntimeSnapshot,
@@ -408,6 +410,38 @@ class F3NativeAddonRestartStoreTests(_ServiceHarness):
         await self.sent(state="succeeded_verified")
         self.assert_proven_with("degraded")
 
+    async def server_health(self, detail):
+        """The governance block of the tool's own reply."""
+
+        with patch.object(
+            compatibility.HEALTH, "governance", self.snapshot.governance
+        ):
+            answer = json.loads(
+                await compatibility.get_server_health(check_ha=False, detail=detail)
+            )
+        self.assertIs(True, answer["success"], answer)
+        return answer["data"]["governance"]
+
+    async def test_server_health_shows_the_damage_beside_a_proven_restart(self):
+        """The restart's own replies do not name it (HAMCP-972)."""
+
+        damage = await self.damaging()
+        for detail in ("compact", "full"):
+            self.assertEqual(
+                "healthy", (await self.server_health(detail))["storage_status"]
+            )
+        await self.sent(damage, state="succeeded_verified")
+        task = self.current.get_execution_task(self.result["task_id"])
+        self.assertEqual("succeeded_verified", task["state"])
+        for name, reply in (("apply", self.result), ("task", task)):
+            with self.subTest(reply=name):
+                self.assertNotIn("degraded", json.dumps(reply, default=str))
+        for detail in ("compact", "full"):
+            with self.subTest(detail=detail):
+                self.assertEqual(
+                    "degraded", (await self.server_health(detail))["storage_status"]
+                )
+
     async def test_a_healthy_store_is_named_too(self):
         await self.sent(state="succeeded_verified")
         self.assert_proven_with("healthy")
@@ -529,7 +563,14 @@ class PlanStorageSummaryTests(_ServiceHarness):
         self.assertEqual(small, self.full())
 
     async def test_a_record_damaged_in_place_is_seen_once_it_is_read(self):
-        """The known loss: no new directory entry, so nothing says it changed."""
+        """An accepted loss: damage from outside is found at the next read.
+
+        The full read before every check of a restart would have found it. Now
+        the next read of that record does, or the next start of Engineering. A
+        file that is written over, as here, leaves its folder as it was; the
+        test above replaces the file, and that the folder shows. A precise
+        check is planned (HAMCP-971).
+        """
 
         self.assertEqual("healthy", self.small()[0])
         self.path(self.plans[0]).write_text("{broken", encoding="utf-8")
