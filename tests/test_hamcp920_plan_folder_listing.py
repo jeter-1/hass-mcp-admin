@@ -1,0 +1,414 @@
+"""HAMCP-920: a plan folder that cannot be listed is an error, not an empty one.
+
+``Path.glob`` hides a listing that fails. The plan store then looked empty and
+healthy, and a restart was proven beside plans nobody could read. ``stat`` of
+the folder works in every case here; only its listing is refused.
+
+Three ways to refuse it. ``REFUSED`` is real: the folder loses its read mode.
+Root may list such a folder all the same, so that part is skipped for root.
+The other two replace ``os.scandir``, which the store looks up at each call on
+Python 3.12 and on 3.13, so the made-up error reaches it on both; ``MIDDLE``
+gives one name first.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tests import test_beta34_historical_policy_projection as beta34
+from tests import test_hamcp732_restart_apply as core_restarts
+from tests import test_hamcp809_addon_restart_service as addon_restarts
+from tests import test_hamcp879_damaged_record_start as starts
+from tests.f3_operational_fixtures import ProductRuntimeSnapshot
+from tests.hamcp878_fixtures import MIDDLE, OPENING, FailedListing
+from tests.support.core_signed_reference_required import signed_reference_required
+from tests.test_hamcp809_addon_lifecycle import gateway
+
+from ha_mcp_engineering import application
+from ha_mcp_engineering.governance.runtime import storage_refusal_code
+from ha_mcp_engineering.governance.storage import (
+    ChangePlanRepository,
+    ChangePlanStorageError,
+)
+
+REFUSED = "read mode gone"
+WAYS = (REFUSED, OPENING, MIDDLE)
+OPERATIONAL = "operational-administration-v3"
+FOLDERS = ("", OPERATIONAL)
+
+
+@contextmanager
+def unlisted(folder, how, *, moved=True):
+    """``folder`` with its listing refused; ``stat`` still answers.
+
+    An index that is filled looks again only when a time stamp of a folder
+    has moved. A change of the mode moves one; the made-up errors do it here,
+    unless ``moved`` is false.
+    """
+
+    if how == REFUSED:
+        mode = folder.stat().st_mode & 0o777
+        folder.chmod(0o300)
+        try:
+            yield
+        finally:
+            folder.chmod(mode)
+        return
+    if moved:
+        move_stamp(folder)
+    failed = FailedListing(folder, how)
+    with patch.object(os, "scandir", failed):
+        yield
+    assert failed.failed, "the made-up error reached nobody"
+
+
+def move_stamp(folder):
+    state = folder.stat()
+    os.utime(folder, ns=(state.st_atime_ns, state.st_mtime_ns + 10**9))
+
+
+@contextmanager
+def without_stat(folder):
+    """The failure the store already knew: its own ``stat`` of ``folder``."""
+
+    token, stat = ChangePlanRepository._directory_token, Path.stat
+
+    def refused(path, **kwargs):
+        if path == folder:
+            raise PermissionError(13, "made up")
+        return stat(path, **kwargs)
+
+    def looked(repository):
+        with patch.object(Path, "stat", refused):
+            return token(repository)
+
+    with patch.object(ChangePlanRepository, "_directory_token", looked):
+        yield
+
+
+def cases(*ways):
+    """Each folder and each way that this user can meet."""
+
+    return [
+        (name, how) for name in FOLDERS for how in ways or WAYS
+        if how != REFUSED or os.geteuid() != 0
+    ]
+
+
+class RefusedFolderTests(unittest.TestCase):
+    @unittest.skipIf(os.geteuid() == 0, "root lists a folder without read mode; "
+                     "the made-up errors still run")
+    def test_the_real_refusal_leaves_stat(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            with unlisted(folder, REFUSED):
+                self.assertTrue(folder.stat())
+                with self.assertRaises(PermissionError):
+                    os.scandir(folder)
+            self.assertEqual([], os.listdir(folder))
+
+
+class PlanFolderTests(addon_restarts._ServiceHarness):
+    """The store itself, with one plan in each of its two folders."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.root = self.repository.root
+        await self.service(gateway(self.supervisor)).create_addon_restart_plan(
+            addon_slug="core_vlc")
+        value = json.loads(beta34.FIXTURE_PATHS[1].read_bytes())
+        self.record = self.root / f"{value['plan_id']}.json"
+        self.record.write_text(
+            json.dumps(value, sort_keys=True, separators=(",", ":")))
+        self.repository = self.opened()
+        self.assertEqual([1, 1], [
+            len(list((self.root / name).glob("*.json"))) for name in FOLDERS])
+
+    def opened(self):
+        return ChangePlanRepository(self.root)
+
+    def watched(self):
+        """The store, opened anew, and what a restart reads of it."""
+
+        self.repository = self.opened()
+        snapshot = ProductRuntimeSnapshot(
+            Path(self.temp.name), service=self.service(gateway(self.supervisor)))
+
+        def status():
+            values = snapshot()
+            return tuple(values[f"governance_{key}"]
+                         for key in ("storage_status", "plan_count"))
+
+        return self.repository, status
+
+    async def test_it_is_an_error_and_the_last_good_index_stays(self):
+        for name, how in cases():
+            with self.subTest(folder=name or "plans", how=how):
+                repository, status = self.watched()
+                self.assertEqual(("healthy", 2), status())
+                index = dict(repository._entries)
+                with unlisted(self.root / name, how):
+                    self.assertEqual(("error", 0), status())
+                    # Not marked current: each question lists again.
+                    for _question in range(3):
+                        looks = repository.index_invalidation_count
+                        with self.assertRaises(ChangePlanStorageError) as raised:
+                            repository.health()
+                        self.assertEqual(
+                            looks + 1, repository.index_invalidation_count)
+                        self.assertEqual(index, repository._entries)
+                    self.assertEqual(
+                        "Unable to list governance storage", str(raised.exception))
+                    self.assertEqual(("error", 0), status())
+                self.assertEqual(("healthy", 2), status())
+                self.assertEqual(index, repository._entries)
+
+    async def test_a_record_that_came_meanwhile_is_seen_afterwards(self):
+        """Nothing of the failed look is kept."""
+
+        self.record.rename(self.root.parent / "kept.json")
+        for name, how in cases():
+            with self.subTest(folder=name or "plans", how=how):
+                repository = self.opened()
+                self.assertEqual(1, repository.health()["total_plans"])
+                shutil.copy(self.root.parent / "kept.json", self.record)
+                with unlisted(self.root / name, how):
+                    with self.assertRaises(ChangePlanStorageError):
+                        repository.health()
+                self.assertEqual(2, repository.health()["total_plans"])
+                self.record.unlink()
+
+    async def test_an_empty_index_is_an_error_too(self):
+        """The time stamps did not move, so only the empty index looks."""
+
+        for path in self.root.rglob("*.json"):
+            path.unlink()
+        for name, how in cases(OPENING, MIDDLE):
+            with self.subTest(folder=name or "plans", how=how):
+                repository = self.opened()
+                self.assertEqual(0, repository.health()["total_plans"])
+                with unlisted(self.root / name, how, moved=False):
+                    self.assertTrue(repository._directory_token_current())
+                    with self.assertRaises(ChangePlanStorageError):
+                        repository.health()
+                self.assertEqual("healthy", repository.health()["status"])
+
+    async def test_an_empty_store_stays_healthy(self):
+        for path in self.root.rglob("*.json"):
+            path.unlink()
+        repository = self.opened()
+        for _question in range(3):
+            self.assertEqual("healthy", repository.health()["status"])
+            self.assertEqual(0, repository.health()["total_plans"])
+
+    async def test_a_plan_in_both_folders_leaves_the_index_too(self):
+        """The same function refuses it, so it too now keeps the index."""
+
+        index = dict(self.repository._entries)
+        double = self.root / OPERATIONAL / self.record.name
+        shutil.copy(self.record, double)
+        move_stamp(double.parent)
+        for _question in range(3):
+            with self.assertRaisesRegex(ChangePlanStorageError, "Ambiguous"):
+                self.repository.health()
+            self.assertEqual(index, self.repository._entries)
+        double.unlink()
+        self.assertEqual("healthy", self.repository.health()["status"])
+
+    async def test_the_removal_of_older_records_removes_nothing(self):
+        for name, how in cases():
+            with self.subTest(folder=name or "plans", how=how):
+                repository = self.opened()
+                before = starts._files(self.root)
+                with unlisted(self.root / name, how):
+                    with self.assertRaises(ChangePlanStorageError):
+                        repository.retire_pre_fix_effect_records()
+                self.assertEqual(before, starts._files(self.root))
+
+
+class _ProductPass:
+    async def product_pass(self, service, trigger="periodic"):
+        await addon_restarts.F3SelfAddonRestartTests.product_pass(
+            self, service, trigger)
+
+
+@signed_reference_required
+class HomeAssistantRestartTests(_ProductPass, core_restarts._RealGatewayFixture):
+    """The restart of Home Assistant, judged by the shipped gateway."""
+
+    restart_with_outage = core_restarts.RetiredOutageTests.restart_with_outage
+
+    async def later(self, times):
+        for _ in range(times):
+            self.clock.advance(seconds=60)
+            await self.product_pass(self.service)
+
+    async def test_it_waits_for_the_folder_and_then_verifies(self):
+        first = True
+        for name, how in cases():
+            with self.subTest(folder=name or "plans", how=how):
+                if not first:
+                    await self.asyncTearDown()
+                    await self.asyncSetUp()
+                first = False
+                result, declaration = await self.restart_with_outage()
+                self.entries = [self.started(20)]
+                folder = self.service.repository.root / name
+                index = dict(self.service.repository._entries)
+                self.assertTrue(index)
+                with unlisted(folder, how):
+                    await self.later(6)
+                    self.assertEqual(
+                        "error", self.snapshot()["governance_storage_status"])
+                    self.assertEqual(index, self.service.repository._entries)
+                    self.assertFalse(self.child(declaration).terminal)
+                    self.assertNotIn(
+                        "verified", [item["status"] for item in self.checks])
+                self.assertEqual("observing", self.state(result))
+                await self.later(12)
+                self.assertEqual("succeeded_verified", self.state(result))
+                self.assertEqual(1, self.lifecycle.dispatch_count)
+                self.assertEqual(1, self.child(declaration).dispatch_count)
+
+
+class _OwnRestart(addon_restarts.F3SelfAddonRestartTests):
+    """The fixture of Engineering's own restart, without its tests."""
+
+
+for _name in dir(_OwnRestart):
+    if _name.startswith("test_"):
+        setattr(_OwnRestart, _name, None)
+
+
+class OwnRestartTests(_OwnRestart):
+    """Engineering's own restart, judged by the new process."""
+
+    async def test_it_waits_for_the_folder_and_then_verifies(self):
+        first = True
+        for name, how in cases():
+            with self.subTest(folder=name or "plans", how=how):
+                if not first:
+                    await self.asyncTearDown()
+                    await self.asyncSetUp()
+                first = False
+                service, result = await self.restarted()
+                await self.product_pass(service, "startup")
+                self.lapse(service)
+                index = dict(service.repository._entries)
+                self.assertTrue(index)
+                with unlisted(service.repository.root / name, how):
+                    for _ in range(3):
+                        await self.checked(service)
+                    self.assertEqual(
+                        "error", self.snapshot()["governance_storage_status"])
+                    self.assertEqual(index, service.repository._entries)
+                self.assertEqual("observing", self.task_state(service, result))
+                for _ in range(3):
+                    await self.checked(service)
+                self.assertEqual("succeeded_verified", self.task_state(service, result))
+                self.assertEqual([addon_restarts.SELF_POST], self.supervisor.posts)
+                self.assertEqual(1, self.dispatch_count(service, result))
+
+
+class StartTests(starts.DamagedRecordStartTests):
+    """A real start of the server beside such a folder."""
+
+
+for _name in dir(StartTests):
+    if _name.startswith("test_"):
+        setattr(StartTests, _name, None)
+
+
+class PlanFolderStartTests(StartTests):
+    NOTIFY = {"approval_notification_service": "notify.mobile_app_fixture"}
+
+    async def test_a_start_is_restricted_as_for_a_failed_stat(self):
+        """Both open in restricted mode and change nothing in the store.
+
+        The code differs, as before: the start's survey of the records meets
+        a refused listing first, and reports it for the whole folder.
+        """
+
+        await self.old_records()
+        await self.finished_and_sent()
+        for name, how in cases():
+            folder = self.root / name
+            for code, failed in (
+                (starts.PLAN, without_stat(folder)),
+                (starts.TASK, unlisted(folder, how)),
+            ):
+                with self.subTest(folder=name or "plans", how=how, code=code):
+                    before = starts._files(self.root)
+                    await self.restricted_start(code, None, {}, failed)
+                    # Nothing was removed, the aged records included.
+                    self.assertEqual(before, starts._files(self.root))
+        await self.assert_the_next_good_start_removes_them()
+
+    @contextmanager
+    def after_the_recovery_pass(self, failed):
+        """``failed`` begins when the start's recovery pass has ended well."""
+
+        real, entered = application._run_f3_recovery_pass, []
+
+        async def then_fails(*args, **kwargs):
+            await real(*args, **kwargs)
+            if not entered:
+                self.assertIsNotNone(application.GOVERNANCE.service)
+                failed.__enter__()
+                entered.append(True)
+
+        try:
+            with patch.object(application, "_run_f3_recovery_pass", then_fails):
+                yield
+        finally:
+            if entered:
+                failed.__exit__(None, None, None)
+
+    async def start_ends(self, failed):
+        """The error that ended the start; no listener was opened."""
+
+        with (
+            self.after_the_recovery_pass(failed),
+            patch.object(
+                application, "create_mcp_listener",
+                side_effect=AssertionError("a listener was opened"),
+            ) as listener,
+            self.assertRaises(ChangePlanStorageError) as raised,
+        ):
+            await self.served(**self.NOTIFY)
+        listener.assert_not_called()
+        self.assertEqual([], [item for item in self.ha_requests
+                              if not item.startswith("GET ")])
+        return type(raised.exception), storage_refusal_code(raised.exception)
+
+    async def test_a_folder_refused_before_the_notifications_ends_the_start(self):
+        """As for a failed stat; the next start opens in restricted mode."""
+
+        await self.finished_and_sent()
+        for name, how in cases():
+            with self.subTest(folder=name or "plans", how=how):
+                folder = self.root / name
+                by_stat = await self.start_ends(without_stat(folder))
+                by_listing = await self.start_ends(unlisted(folder, how))
+                self.assertEqual((ChangePlanStorageError, starts.PLAN), by_stat)
+                self.assertEqual(by_stat, by_listing)
+                await self.restricted_start(
+                    starts.TASK, None, self.NOTIFY, unlisted(folder, how))
+
+    async def test_an_empty_store_ends_the_start_the_same_way(self):
+        """No plan is stored, so a passing error is enough."""
+
+        for name, how in cases(OPENING, MIDDLE):
+            with self.subTest(folder=name or "plans", how=how):
+                folder = self.root / name
+                self.assertEqual(
+                    await self.start_ends(without_stat(folder)),
+                    await self.start_ends(unlisted(folder, how, moved=False)),
+                )
