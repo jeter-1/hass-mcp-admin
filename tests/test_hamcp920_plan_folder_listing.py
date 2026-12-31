@@ -13,13 +13,17 @@ gives one name first.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import replace
 from datetime import timedelta
 import json
 import os
 from pathlib import Path
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -35,9 +39,11 @@ from tests.test_hamcp809_addon_lifecycle import gateway
 from ha_mcp_engineering import application
 from ha_mcp_engineering.governance.runtime import storage_refusal_code
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
+from ha_mcp_engineering.governance import storage
 from ha_mcp_engineering.governance.storage import (
     ChangePlanRepository,
     ChangePlanStorageError,
+    PlanHealthSnapshotSuperseded,
 )
 from ha_mcp_engineering.tools import governance as governance_tools
 
@@ -173,13 +179,14 @@ class PlanFolderTests(addon_restarts._ServiceHarness):
                 index = dict(repository._entries)
                 with unlisted(self.root / name, how):
                     self.assertEqual(("error", 0), status())
-                    # Not marked current: each question lists again.
+                    # Not marked current: each question lists again. The look
+                    # that finds it stale counts, and so does the failure.
                     for _question in range(3):
                         looks = repository.index_invalidation_count
                         with self.assertRaises(ChangePlanStorageError) as raised:
                             repository.health()
                         self.assertEqual(
-                            looks + 1, repository.index_invalidation_count)
+                            looks + 2, repository.index_invalidation_count)
                         self.assertEqual(index, repository._entries)
                     self.assertEqual(
                         "Unable to list governance storage", str(raised.exception))
@@ -212,6 +219,268 @@ class PlanFolderTests(addon_restarts._ServiceHarness):
                         self.assertEqual(stamps, repository._directory_token())
                     self.assertEqual(("healthy", 2), status())
                     self.assertEqual(index, repository._entries)
+
+    async def assert_withdrawn(self, meet):
+        """``meet`` meets the fault; no time stamp moves.
+
+        The mark goes and the entries stay. Each question is an error while the
+        fault lasts. Afterwards the same process builds the index once and then
+        answers from it again.
+        """
+
+        for name, how in cases(OPENING, MIDDLE):
+            with self.subTest(folder=name or "plans", how=how):
+                repository, status = self.watched()
+                self.assertEqual(("healthy", 2), status())
+                question = await meet(repository)
+                index = dict(repository._entries)
+                self.assertTrue(repository._directory_token_current())
+                with unlisted(self.root / name, how, moved=False):
+                    await question()
+                    self.assertIsNone(repository._observed_directory_token)
+                    self.assertEqual(index, repository._entries)
+                    for _question in range(3):
+                        self.assertEqual(("error", 0), status())
+                        self.assertIsNone(repository._observed_directory_token)
+                    self.assertEqual(index, repository._entries)
+                built = repository.index_rebuild_count
+                self.assertEqual(("healthy", 2), status())
+                self.assertEqual(built + 1, repository.index_rebuild_count)
+                self.assertTrue(repository._directory_token_current())
+                self.assert_answers_from_its_index(repository, status)
+
+    def assert_answers_from_its_index(self, repository, status):
+        built = repository.index_rebuild_count
+        with patch.object(os, "scandir", wraps=os.scandir) as listed:
+            for _question in range(3):
+                self.assertEqual(("healthy", 2), status())
+        self.assertEqual(built, repository.index_rebuild_count)
+        self.assertFalse({os.fspath(self.root / name) for name in FOLDERS} & {
+            os.fspath(call.args[0]) for call in listed.call_args_list})
+
+    async def test_a_failed_full_read_withdraws_the_mark(self):
+        """The three calls that read every record."""
+
+        for read in ("list", "read_all_for_inspection",
+                     "retire_pre_fix_effect_records"):
+
+            async def meet(repository):
+                async def question():
+                    with self.assertRaises(ChangePlanStorageError):
+                        getattr(repository, read)()
+                return question
+
+            with self.subTest(read=read):
+                await self.assert_withdrawn(meet)
+
+    async def test_a_failed_health_collection_withdraws_the_mark(self):
+        async def meet(repository):
+            async def question():
+                with self.assertRaises(OSError):
+                    await health_collection(repository)
+            return question
+
+        await self.assert_withdrawn(meet)
+
+    async def test_a_failed_last_look_of_a_projection_pass_withdraws_the_mark(self):
+        """It still answers "moved", as for every other doubt."""
+
+        async def meet(repository):
+            evidence = {}
+            await repository.collect_health(
+                checkpoint=lambda: None, watch=lambda path: None, evidence=evidence)
+            fence = repository.projection_fence()
+            self.assertIs(True, repository.records_unmoved(evidence, fence))
+
+            async def question():
+                self.assertIs(False, repository.records_unmoved(evidence, fence))
+            return question
+
+        await self.assert_withdrawn(meet)
+
+    async def test_a_failed_look_of_an_empty_index_withdraws_the_mark(self):
+        for path in self.root.rglob("*.json"):
+            path.unlink()
+        for name, how in cases(OPENING, MIDDLE):
+            with self.subTest(folder=name or "plans", how=how):
+                repository = self.opened()
+                self.assertEqual(0, repository.health()["total_plans"])
+                self.assertTrue(repository._directory_token_current())
+                with unlisted(self.root / name, how, moved=False):
+                    with self.assertRaises(ChangePlanStorageError):
+                        repository._empty_index_has_persisted_records()
+                    self.assertIsNone(repository._observed_directory_token)
+                built = repository.index_rebuild_count
+                for _question in range(3):
+                    self.assertEqual(0, repository.health()["total_plans"])
+                self.assertEqual(built + 1, repository.index_rebuild_count)
+
+    async def test_only_a_listing_that_failed_withdraws_the_mark(self):
+        """Not a given up collection, and not a doubt about one record."""
+
+        repository, status = self.watched()
+        self.assertEqual(("healthy", 2), status())
+        evidence = {}
+        await repository.collect_health(
+            checkpoint=lambda: None, watch=lambda path: None, evidence=evidence)
+        fence, stat = repository.projection_fence(), os.stat
+
+        def collection(raised):
+            async def collected():
+                def watch(_path):
+                    raise raised
+                with self.assertRaises(type(raised)):
+                    await repository.collect_health(
+                        checkpoint=lambda: None, watch=watch)
+            return collected
+
+        async def cancelled():
+            started = asyncio.Event()
+            task = asyncio.ensure_future(repository.collect_health(
+                checkpoint=started.set, watch=lambda path: None))
+            await started.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        async def one_record():
+            def refused(path, *args, **kwargs):
+                if os.fspath(path) == os.fspath(self.record):
+                    raise OSError(5, "made up")
+                return stat(path, *args, **kwargs)
+
+            with patch.object(os, "stat", refused):
+                self.assertIs(False, repository.records_unmoved(evidence, fence))
+
+        before = (repository._observed_directory_token,
+                  repository.index_invalidation_count)
+        for name, question in (
+            ("superseded", collection(PlanHealthSnapshotSuperseded("made up"))),
+            ("stat of one record", collection(OSError(5, "made up"))),
+            ("cancelled", cancelled),
+            ("last look at one record", one_record),
+        ):
+            with self.subTest(name):
+                await question()
+                self.assertEqual(before, (repository._observed_directory_token,
+                                          repository.index_invalidation_count))
+                self.assert_answers_from_its_index(repository, status)
+
+    async def test_an_own_edit_that_is_running_does_not_bring_the_mark_back(self):
+        """Another thread meets the fault between an edit's look and its mark."""
+
+        stored = self.record.read_bytes()
+
+        def reread(repository):
+            entry = repository._entries[self.record.stem]
+            repository._entries[self.record.stem] = replace(
+                entry, updated_at="2000-01-01T00:00:00+00:00")
+            repository.get(self.record.stem)
+
+        def cleanup(repository):
+            plan_id = self.record.stem
+            self.assertEqual(1, repository.cleanup(
+                aged={plan_id: repository._file_identity(plan_id)}))
+
+        def retire(repository):
+            with patch.object(storage, "_EFFECT_PROFILE_MARKER", b"{"), patch.object(
+                repository, "_holds_pre_fix_effect_tokens",
+                lambda value: value["plan_id"] == self.record.stem,
+            ):
+                self.assertEqual(
+                    1, repository.retire_pre_fix_effect_records()["removed"])
+
+        looked = "_directory_token_current"
+        for name, during, edit in (
+            ("save", "_put_entry",
+             lambda repository: repository.save(repository.get(self.record.stem))),
+            ("get", looked, reread),
+            ("quarantine", looked,
+             lambda repository: repository._quarantine(self.record)),
+            ("cleanup", looked, cleanup),
+            ("retire", looked, retire),
+        ):
+            with self.subTest(name):
+                self.record.write_bytes(stored)
+                repository = self.opened()
+                self.assertEqual(2, repository.health()["total_plans"])
+                failed = FailedListing(self.root, OPENING)
+                step, others = getattr(repository, during), []
+
+                def meeting():
+                    with suppress(OSError):
+                        asyncio.run(health_collection(repository))
+
+                def meanwhile(*args, **kwargs):
+                    result = step(*args, **kwargs)
+                    if not others:
+                        others.append(threading.Thread(target=meeting))
+                        failed.good = failed.listings
+                        others[0].start()
+                        end = time.monotonic() + 10
+                        while not failed.failed and time.monotonic() < end:
+                            time.sleep(0.001)
+                        # Time enough to withdraw the mark, if it could now.
+                        others[0].join(0.3)
+                    return result
+
+                with patch.object(repository, during, meanwhile), patch.object(
+                    os, "scandir", failed
+                ):
+                    failed.good = 10**6
+                    edit(repository)
+                    others[0].join(10)
+                    self.assertFalse(others[0].is_alive())
+                    self.assertEqual(1, failed.failed)
+                    self.assertIsNone(repository._observed_directory_token)
+                    with self.assertRaises(ChangePlanStorageError):
+                        repository.health()
+                repository.health()
+                fresh = self.opened()
+                fresh.health()
+                self.assertEqual(fresh._entries, repository._entries)
+                self.assertTrue(repository._directory_token_current())
+
+    async def test_a_collection_that_listed_before_the_fault_does_not_publish(self):
+        """Another reader meets the fault after this one listed that folder.
+
+        The mark may be gone already when the collection starts.
+        """
+
+        for marked in (True, False):
+            for name, how in cases(OPENING, MIDDLE):
+                with self.subTest(marked=marked, folder=name or "plans", how=how):
+                    repository, status = self.watched()
+                    self.assertEqual(("healthy", 2), status())
+                    index = dict(repository._entries)
+                    if not marked:
+                        with unlisted(self.root / name, how, moved=False):
+                            with self.assertRaises(ChangePlanStorageError):
+                                repository.list()
+                    seen, met = [], []
+                    built = repository.index_rebuild_count
+                    with ExitStack() as stack:
+
+                        def checkpoint():
+                            # Both folders were opened and read by now.
+                            if len(seen) == 2 and not met:
+                                stack.enter_context(unlisted(
+                                    self.root / name, how, moved=False))
+                                with self.assertRaises(ChangePlanStorageError):
+                                    repository.list()
+                                met.append(True)
+
+                        with self.assertRaises(PlanHealthSnapshotSuperseded):
+                            await repository.collect_health(
+                                checkpoint=checkpoint, watch=seen.append)
+                        self.assertEqual([True], met)
+                        self.assertIsNone(repository._observed_directory_token)
+                        self.assertEqual(built, repository.index_rebuild_count)
+                        for _question in range(3):
+                            self.assertEqual(("error", 0), status())
+                        self.assertEqual(index, repository._entries)
+                    self.assertEqual(("healthy", 2), status())
+                    self.assert_answers_from_its_index(repository, status)
 
     async def test_a_record_that_came_meanwhile_is_seen_afterwards(self):
         """Nothing of the failed look is kept."""
@@ -512,13 +781,13 @@ class SentRestartTests(_AddonRestart):
                 self.assertEqual("manual_review_required", self.on_disk()[0])
                 self.assert_one_send()
 
-    async def test_unmoved_stamps_the_result_of_today(self):
-        """With unmoved time stamps no step of a restart lists the folder.
+    async def test_a_fault_that_no_reader_met_does_not_hold_the_proof(self):
+        """The limit: a restart check does not list the folder by itself.
 
-        The filled index answers, the save works and the restart is verified.
-        This result belongs to the store as it is now: it can change when the
-        store treats a listing that failed for another reader differently.
-        One send and one kept task must hold in any case.
+        With unmoved time stamps no step of this restart lists it either. The
+        filled index answers, the save works and the restart is verified, and
+        ``failed.failed`` says that nobody met the fault. A listing that failed
+        is another case: see the next test.
         """
 
         for name, how in cases(OPENING, MIDDLE):
