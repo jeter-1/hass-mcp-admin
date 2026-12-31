@@ -94,10 +94,14 @@ ha-mcp address is configured. Verification reads the add-on from Supervisor:
 another add-on must be started again with unchanged identity and version after
 Supervisor acknowledged the restart (`provider_acknowledgement`); Engineering
 must show a new process (`process_identity`). Neither needs an ha-mcp catalog.
-Since 2.21.1 another add-on's restart also needs a healthy plan store: with any
-other status it stays pending with `governance_storage` mismatched, and it is
-never sent again (HAMCP-959). The audit log is no condition for another add-on;
-Engineering's own restart needs healthy audit storage and no failed audit write.
+The health of the plan store is not part of another add-on's proof: with a damaged
+store the restart counts as proven, its result does not name the damage, and
+`get_server_health` shows it in `governance.storage_status` (`degraded`). Only a
+store that cannot be read, or that gives no usable status, keeps the restart
+pending with `governance_storage` mismatched, and it is never sent again
+(HAMCP-959). The audit log is no condition for another add-on;
+Engineering's own restart needs a healthy plan store, healthy audit storage and no
+failed audit write.
 
 Since 2.21.0 the ha-mcp provider is deleted (HAMCP-898). A plan that an older
 version made with it still loads, but approve and apply refuse it before anything
@@ -440,8 +444,8 @@ Verified add-on restarts expose one additive
   the reviewed upstream identity, version, protocol, catalog, and gateway
   admission to be restored; and
 - `provider_acknowledgement` means the exact other add-on is running with
-  unchanged identity after the provider acknowledged the restart, and since
-  2.21.1 that the plan store was healthy. This is weaker evidence and does not
+  unchanged identity after the provider acknowledged the restart. The health of
+  the plan store is not part of it. This is weaker evidence and does not
   claim an independently observed process cycle.
 
 Historical records without `restart_proof` remain readable. Verification

@@ -1,10 +1,10 @@
 # Engineering 2.4.2-beta.27 release notes
 
 Engineering 2.4.2-beta.27 is the 2.21.1 build, a small correction release. It
-builds on 2.4.2-beta.26 (the 2.21.0 build, HAMCP-896, #842). It corrects four
-faults: three around restarts, and one about how soon Engineering sees a change
-that it made itself. It adds no tool and removes none, and it changes no reply
-and no stored format.
+builds on 2.4.2-beta.26 (the 2.21.0 build, HAMCP-896, #842). It corrects five
+faults: three around restarts, one about a plan folder that cannot be listed,
+and one about how soon Engineering sees a change that it made itself. It adds no
+tool and removes none, and it changes no reply and no stored format.
 
 The release pull request's description states the Evidence result, release CI,
 tool catalog and start-up times; a documentation pull request after the release
@@ -29,8 +29,8 @@ Per-release records: [release index](RELEASES.md).
   about a helper use a picture that was read after the change was sent. Before, the
   safety question could use one that was up to ten minutes old, and an analysis one
   that was up to an hour old.
-- **Another add-on's restart needs a healthy plan store (HAMCP-959).** Before, it
-  counted as proven also while Engineering's own store was damaged. Now it waits.
+- **A plan folder that cannot be listed is an error (HAMCP-920).** Before, it looked
+  like an empty folder, and the store counted as healthy.
 
 ## Before you upgrade
 
@@ -66,13 +66,13 @@ the update must be made again, because it belongs to the version that made it.
   checking a restart read no more stored changes with a long history than with a
   short one. If something else has changed them, the store reads every plan again
   once, and that takes as long as before.
-- **What stays.** `get_server_health` still does its full read. A store that is
-  damaged or cannot be read is still reported as that, and no restart is then
-  counted as proven.
-- **What is stricter.** That rule now holds for another add-on too. Before, its
-  restart counted as proven once the Supervisor had confirmed it, also with a damaged
-  store. Now it stays open until the store is healthy, and it is never sent a second
-  time. See [What proves a restart](#what-proves-a-restart).
+- **What stays.** `get_server_health` still does its full read, and it still reports a
+  store that is damaged or cannot be read. The restart of Home Assistant or of
+  Engineering itself is then not counted as proven. For another add-on the health of
+  the store is not part of the proof, as in 2.4.2-beta.26. See
+  [What proves a restart](#what-proves-a-restart).
+- **What is lost.** The full read could notice damage from outside sooner. See
+  [Known limitations](#known-limitations).
 
 ### Fewer stored plans are no fault (HAMCP-960)
 
@@ -80,8 +80,20 @@ the update must be made again, because it belongs to the version that made it.
   it starts. After a restart it compared the number of plans with the number from
   before. One plan fewer was enough to ask for a manual check, although the restart
   had worked.
-- **What it does now.** The number is recorded, not compared. A healthy store is
-  still required, and so is this restart's own plan with its task.
+- **What it does now.** The number is recorded, not compared. The proofs for Home
+  Assistant and for Engineering itself still need a healthy store. The restart's own
+  plan and its task are still needed for every restart.
+
+### A plan folder that cannot be listed is an error (HAMCP-920)
+
+- **What went wrong.** When the folder of the stored plans was there but its content
+  could not be listed, Engineering took it for an empty folder. The store then counted
+  as healthy without the plans in that folder.
+- **What it does now.** That is a storage error, like a folder that cannot be inspected.
+  Engineering keeps the list it had and looks again. A restart that was sent stays open
+  until the folder can be listed; nothing is sent a second time. At the start of
+  Engineering such a folder still leads to restricted mode, and no plan is removed. HAMCP-920
+  stays open for the other stores.
 
 ### An index that the restart itself dropped is no fault (HAMCP-961)
 
@@ -100,16 +112,19 @@ Each kind of restart has its own proof:
 | Restart of | What must hold | What is not checked |
 | --- | --- | --- |
 | Engineering itself | Another process answers than the one that sent the restart. The add-on runs with the same name and version. Engineering has the same version, build and number of tools. The plan store and the audit log are healthy, no write to the audit log has failed in the new process, and no fallback was used. | The configuration of Home Assistant. |
-| another add-on | The Supervisor confirmed the restart. The add-on runs with the same name and version. The plan store is healthy (new in this version). | Whether its process was really replaced: nothing measures that. The state of the audit log is no condition either, as in 2.4.2-beta.26. Nor is the configuration of Home Assistant. |
+| another add-on | The Supervisor confirmed the restart. The add-on runs with the same name and version. The plan store can be read. | Whether its process was really replaced: nothing measures that. The health of the plan store is not part of the proof, and neither is the state of the audit log, as in 2.4.2-beta.26. Nor is the configuration of Home Assistant. |
 | Home Assistant | It was seen to be away after the send, and its own start entry is in the logbook. It has the same name and version and a valid configuration. Engineering has the same version, build and number of its own tools. The plan store and the audit log are healthy, no write to the audit log has failed since Engineering started, and no fallback was used. | The state of the dependency index and the number of stored plans; both are recorded. |
 
-When the store is not healthy after another add-on's restart, the task stays
-`observing` and Engineering looks again. Once the store is healthy, the task ends well. A
-damaged plan file is set aside only when Engineering starts, so without a new start of
-Engineering the store can stay unhealthy. Shortly after 30 minutes the task ends in
-`manual_review_required`. That end is final. Engineering then sends no other restart to
-this add-on until 24 hours after the send, or until an administrator releases the lock.
-Nothing is sent a second time in either case.
+With a damaged plan store another add-on's restart counts as proven, as in
+2.4.2-beta.26. The restart's result does not name the damage; server health shows it:
+`get_server_health` reads `governance.storage_status: degraded`, in the compact and in
+the full answer. A note in the result is planned (HAMCP-972).
+
+When the store cannot be read after another add-on's restart, the task stays `observing`
+and Engineering looks again. Once the store can be read, the task ends well. Shortly after
+30 minutes the task ends in `manual_review_required`. That end is final. Engineering
+then sends no other restart to this add-on until 24 hours after the send, or until an
+administrator releases the lock. Nothing is sent a second time in either case.
 
 ### After a change, the next answer reads Home Assistant again (HAMCP-962)
 
@@ -157,13 +172,21 @@ accepts.
 
 ### New or changed in this version
 
-- **Damage from outside is seen later.** When a stored plan file is damaged in place
-  by something else while Engineering runs, the old check after a restart would have
-  found it. The new one finds it only once that plan is read, or at the next start.
-  Engineering never writes into an existing file: it replaces whole files, and a start
-  removes ended plans by age. `get_server_health` still reads them all.
-- **A finished plan that disappears does not stop a restart proof any more.** The old
-  check compared only the number of plans, so it never said which one was missing.
+The first two are losses that are accepted for this release. A precise check of the plan
+store is planned (HAMCP-971).
+
+- **Damage from outside is seen later.** When something else damages a stored plan file
+  while Engineering runs, the old check after a restart would have found it, because it
+  read every plan. Now the damage is found only when that plan is next read, or when
+  Engineering next starts. This concerns the restart of Home Assistant and of another
+  add-on; Engineering's own restart reads every plan again. `get_server_health` still
+  reads them all.
+- **A plan that disappears does not stop the proof of a restart any more.** That holds for
+  any plan, also an open or an approved one; only the restart's own plan is still needed.
+  The old check compared the number of plans and never said which one was missing. It
+  had to go because Engineering removes old finished plans itself when it starts, and
+  good restarts failed. A plan folder that cannot be listed is still an error, and a
+  plan that is gone cannot be applied.
 - **Making a restart plan still reads the plans that are open** (HAMCP-887). With many
   open plans, Engineering can still stand still for some seconds while it makes one:
   5.7 to 7.6 seconds on a made-up house with 100 open plans. Finished plans and their
@@ -179,7 +202,7 @@ accepts.
   - Where a tool offers `refresh_index`, `refresh_index: true` reads again at once.
 - **A change with an unclear answer can be seen late too.** If Home Assistant carries it
   out only after the index was built again, it is missing for the same times.
-- **Another add-on's restart waits while the plan store is not healthy.** It can end in a
+- **Another add-on's restart waits while the plan store cannot be read.** It can end in a
   manual check although the add-on did restart. See
   [What proves a restart](#what-proves-a-restart).
 - **A helper change made at the same moment as another change** may not see it, when its
@@ -247,7 +270,7 @@ after a restore.
 - **What a backup brings back.** The add-on as it was then: its version, its options
   and its stored plans, tasks, records and audit log. It does not undo a change in Home
   Assistant, and changes made after the backup are not in its history.
-- **What going back to 2.4.2-beta.26 brings back.** The four faults above. The stored
+- **What going back to 2.4.2-beta.26 brings back.** The five faults above. The stored
   records are the same in both versions.
 - **Older versions.** If you need 2.4.2-beta.25, go to 2.4.2-beta.26 first and follow
   the rollback section of its release notes. 2.4.2-beta.25 needs ha-mcp.
