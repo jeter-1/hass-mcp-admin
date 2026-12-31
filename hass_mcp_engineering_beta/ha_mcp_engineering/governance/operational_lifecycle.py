@@ -1833,6 +1833,23 @@ class OperationalLifecycleGateway:
                     "redispatch_performed": False,
                 },
             }
+        if (
+            target_class == "other_addon"
+            and runtime.get("governance_storage_status") != "healthy"
+        ):
+            # HAMCP-959: the send is acknowledged, but a plan store that is
+            # not healthy confirms nothing. It is read again, never sent again.
+            return {
+                "status": "pending",
+                "mismatch_fields": ["governance_storage"],
+                "evidence": {
+                    "addon": current,
+                    "target_class": target_class,
+                    "provider_response_received": provider_response_received,
+                    "governance_storage_healthy": False,
+                    "redispatch_performed": False,
+                },
+            }
         return {
             "status": "verified",
             "mismatch_fields": [],
