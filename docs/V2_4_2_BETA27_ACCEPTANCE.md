@@ -79,7 +79,8 @@ them too:
     been interrupted while they were sent. With none it took 17 to 18 seconds.
   - The event loop was held about 14 seconds while the store was loaded: the whole load is
     one hold. Two holds follow in the recovery pass, the first of 1.7 to 2.4 seconds and the
-    second of 1.5 to 2.3 seconds.
+    second of 1.5 to 2.3 seconds. Many short holds come on top: in twelve starts with no
+    interrupted change, the pass held the loop for 3.8 to 5.2 seconds in all.
   - Each interrupted change adds about 0.25 seconds to the first hold in the recovery pass;
     with ten it was 4.2 to 4.6 seconds. One start settles up to 16. More than ten was not
     measured.
