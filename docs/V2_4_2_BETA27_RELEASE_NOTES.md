@@ -152,11 +152,14 @@ The [2.4.2-beta.26 notes](V2_4_2_BETA26_RELEASE_NOTES.md#known-limitations) desc
 the limits of the parts that this release does not touch. They all still apply. Three
 limits matter for restarts:
 
-- Engineering still stands still for some seconds in the first recovery pass of its own
-  start (HAMCP-793, HAMCP-388). It accepts connections only after that pass. The check
-  of its own restart runs in it. How long the pass takes in a given house is in
-  Engineering's own log: `duration_ms` of the `startup_phase_timing` record with `phase`
-  `f3_recovery`.
+- The start of Engineering is still slow (HAMCP-793, HAMCP-388). It accepts connections
+  only after it has loaded its store, connected to Home Assistant and run the first
+  recovery pass, which also checks its own restart. On a made-up house, loading the store
+  and that pass took about 20 seconds together with ten interrupted changes, and 17 to 18
+  seconds with none; the rest of the start was not measured. The longest single hold was
+  about 14 seconds, while the store was loaded. In the recovery pass the longest was 1.7
+  to 2.4 seconds, and 4.2 to 4.6 seconds with ten interrupted changes. Engineering's own
+  log has the length of each phase in the `startup_phase_timing` records.
 - A lock whose plan is already gone cannot be released by an administrator
   (HAMCP-878).
 - The replies do not show how a restart was proven. The result is in
