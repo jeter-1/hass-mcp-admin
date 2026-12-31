@@ -2001,9 +2001,9 @@ class OperationalLifecycleGateway:
         if start_evidence["status"] != "found":
             mismatch.append("restart_evidence")
         expected_runtime = baseline.get("runtime")
-        # The registered and delegated counts derive from the upstream
-        # catalog; a native restart compares only Engineering-owned identity
-        # (R3).  ``restart_addon`` keeps its exact gate elsewhere.
+        # Home Assistant's restart compares Engineering's version, build and
+        # own tool count (R3).  Engineering's own restart also compares the
+        # registered and delegated counts (``_engineering_runtime_ready``).
         if not isinstance(expected_runtime, dict) or any(
             runtime.get(field) != expected_runtime.get(field)
             for field in (
