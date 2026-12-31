@@ -106,7 +106,13 @@ the update must be made again, because it belongs to the version that made it.
   The first `control_helper` after a change waits too. If that takes longer than 30
   seconds, it changes nothing and asks, with `reason: evidence_unavailable`; the
   build goes on, and the next call uses it. Without a change before it,
-  `control_helper` is as fast as before.
+  `control_helper` is as fast as before. An answer with more than one page from
+  `change_impact_analysis`, `configuration_integrity_analysis`,
+  `entity_dependency_analysis`, or from `incident_correlation` or
+  `handoff_generation` with the index included, can be refused when a change comes in
+  between: with `stale_cursor` when the next page is asked for after the change, or,
+  except for `entity_dependency_analysis`, with `analysis_unavailable` when the
+  analysis was still running; ask again from the first page.
 
 ### CI support window
 
