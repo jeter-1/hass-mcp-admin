@@ -78,10 +78,11 @@ notice two things that the new checks do not. A precise check of the plan store 
   the restart was sent (HAMCP-978). The task holds it.
 - A `get_server_health` request that has already listed the plan folders when a listing of one
   of them begins to fail can still answer `governance.storage_status: healthy` (HAMCP-979). In
-  the full answer `governance.record_acknowledgement.ledger_status` is then `unavailable`; the
-  compact answer does not have that field. While the folder still cannot be listed, the next
-  health request is refused with a storage error. The checks of a restart ask the plan store
-  itself, which is in `error` at the same moment, so this limit cannot prove a restart.
+  the full answer `governance.record_acknowledgement.ledger_status` is then `unavailable`,
+  unless the listing first failed after the request's last look at the store; the compact
+  answer does not have that field. While the folder still cannot be listed, the next health
+  request is refused with a storage error. The checks of a restart ask the plan store itself,
+  which is in `error` at the same moment, so this limit cannot prove a restart.
 - Making a restart plan still reads the open plans (HAMCP-887).
 - A change made in Home Assistant itself is seen late (HAMCP-963). The safety question of
   `control_helper` uses no index older than 600 seconds. An analysis can use one that is up

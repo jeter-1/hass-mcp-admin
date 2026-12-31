@@ -144,11 +144,11 @@ manual review after 30 minutes comes only once the folder can be listed again.
 
 If the folder can be listed again within the 30 minutes, the check of the restart goes on.
 The task ends well only if the other conditions in the table hold too. An add-on that
-then has another name or version ends the task as failed. If it is not running, or the
-Supervisor did not confirm the restart, the task waits on and ends in the manual review
-when the 30 minutes are over. The manual review is final: after it, Engineering sends no
-other restart to that add-on until 24 hours after the send, or until an administrator
-releases the lock.
+then has another name or version ends the task as failed. If the add-on is not running
+yet, the task waits for it. If it is still not running when the 30 minutes are over, or if
+the Supervisor did not confirm the restart, the task ends in the manual review. The manual
+review is final: after it, Engineering sends no other restart to that add-on until 24 hours
+after the send, or until an administrator releases the lock.
 
 ### After a change, the next answer reads Home Assistant again (HAMCP-962)
 
@@ -227,11 +227,13 @@ store is planned (HAMCP-971).
   concerns only a `get_server_health` request that has already listed the plan folders
   when a listing of one of them begins to fail. That one answer can then have
   `governance.storage_status: healthy`. In the full answer
-  `governance.record_acknowledgement.ledger_status` is then `unavailable`; the compact
-  answer does not have that field. While the folder still cannot be listed, the next health
-  request is refused with a storage error. The checks of a restart do not use this answer:
-  they ask the plan store itself, which is in `error` at the same moment, so this limit
-  cannot prove a restart. It is accepted for this release; the correction is planned.
+  `governance.record_acknowledgement.ledger_status` is then `unavailable`, unless the
+  listing first failed after the request's last look at the store; the compact answer
+  does not have that field. While the folder still cannot be listed, the next health
+  request is refused with a storage error. The checks of a restart do not use this
+  answer: they ask the plan store itself, which is in `error` at the same moment, so
+  this limit cannot prove a restart. It is accepted for this release; the correction is
+  planned.
 - **Making a restart plan still reads the plans that are open** (HAMCP-887). With many
   open plans, Engineering can still stand still for some seconds while it makes one:
   5.7 to 7.6 seconds on a made-up house with 100 open plans. Finished plans and their
