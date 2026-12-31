@@ -76,7 +76,9 @@ counts (both derive from the catalog) at any point, so removing, quarantining
 or losing every delegated tool neither blocks its preflight nor holds its
 verification pending; it still compares Engineering's own version, build and
 Engineering tool count, Core identity, configuration validity and storage
-health. Only `restart_addon` keeps the exact catalog gate. Two to five start entries in the window count as found using the
+health.
+
+Two to five start entries in the window count as found using the
 earliest. More than five start entries, more than 2000 logbook entries, a
 non-list reply, a non-object entry, a matching entry whose `when` does not
 parse as an aware timestamp, a missing window, or a transport failure is
@@ -91,7 +93,11 @@ itself, goes through Supervisor (`direct_supervisor_addon_lifecycle`), whatever
 ha-mcp address is configured. Verification reads the add-on from Supervisor:
 another add-on must be started again with unchanged identity and version after
 Supervisor acknowledged the restart (`provider_acknowledgement`); Engineering
-must show a new process (`process_identity`).
+must show a new process (`process_identity`). Neither needs an ha-mcp catalog.
+Since 2.21.1 another add-on's restart also needs a healthy plan store: with any
+other status it stays pending with `governance_storage` mismatched, and it is
+never sent again (HAMCP-959). The audit log is no condition for another add-on;
+Engineering's own restart needs healthy audit storage and no failed audit write.
 
 Since 2.21.0 the ha-mcp provider is deleted (HAMCP-898). A plan that an older
 version made with it still loads, but approve and apply refuse it before anything
@@ -434,8 +440,9 @@ Verified add-on restarts expose one additive
   the reviewed upstream identity, version, protocol, catalog, and gateway
   admission to be restored; and
 - `provider_acknowledgement` means the exact other add-on is running with
-  unchanged identity after the provider acknowledged the restart. This is
-  weaker evidence and does not claim an independently observed process cycle.
+  unchanged identity after the provider acknowledged the restart, and since
+  2.21.1 that the plan store was healthy. This is weaker evidence and does not
+  claim an independently observed process cycle.
 
 Historical records without `restart_proof` remain readable. Verification
 evidence is mutable lifecycle evidence and is excluded from the immutable plan
@@ -457,11 +464,13 @@ and audit storage, dependency-index state, and full validation. Apply repeats
 validation before the one permitted `ha_restart(confirm=true)` dispatch.
 Verification requires the durable dispatch record and observed expected
 connection-loss evidence,
-Home Assistant recovery and identity, the same Engineering build and catalog,
-healthy governance and audit storage, exact upstream readmission and catalog,
-post-restart valid configuration, and zero fallback. The number of stored plans
-and the state of the dependency index are recorded, but they do not decide the
-result (HAMCP-960, HAMCP-961). Current connectivity alone never proves a restart.
+Home Assistant recovery and identity, the same Engineering version, build and
+Engineering tool count, healthy governance and audit storage, no failed audit
+write, post-restart valid configuration, and zero fallback. The native restart
+needs Core's own start entry too (HAMCP-644) and no upstream readmission or
+catalog. The number of stored plans and the state of the dependency index are
+recorded, but they do not decide the result (HAMCP-960, HAMCP-961). Current
+connectivity alone never proves a restart.
 
 Beta 3 accumulates Home Assistant restart evidence across every bounded
 verification attempt. Only a direct Core timeout, connection failure, or

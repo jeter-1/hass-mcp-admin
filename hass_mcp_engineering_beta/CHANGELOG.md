@@ -9,13 +9,18 @@ release notes.
 
 - New `V2_4_2_BETA27` release notes and acceptance contract.
 - Restarting an add-on, Engineering itself or Home Assistant no longer reads
-  the whole plan history. Planning, sending and checking use the small storage
-  read that compact health already uses. Making a restart plan still reads the
-  open plans (HAMCP-959; HAMCP-887 stays open).
+  the whole plan history, unless something else has changed the plan folders.
+  Planning, sending and checking use the small storage read that compact health
+  already uses. Making a restart plan still reads the open plans (HAMCP-959;
+  HAMCP-887 stays open).
+- The restart of another add-on counts as proven only with a healthy plan store.
+  With a damaged or unreadable store it waits; it is never sent again
+  (HAMCP-959).
 - The proof of a restart no longer compares the number of stored plans with the
   number at planning time. A start removes old finished plans, so a restart
-  that worked could end in manual review. The proof now asks for healthy plan
-  and audit storage (HAMCP-960).
+  that worked could end in manual review. The proofs of a Home Assistant restart
+  and of Engineering's own restart ask for healthy plan and audit storage
+  (HAMCP-960).
 - The proof of a Home Assistant restart no longer needs a valid dependency
   index. Engineering drops the index itself when Home Assistant goes away, so
   the proof depended on someone asking for an analysis in time (HAMCP-961).

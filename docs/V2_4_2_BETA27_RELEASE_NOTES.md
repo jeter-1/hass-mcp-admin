@@ -18,14 +18,19 @@ Per-release records: [release index](RELEASES.md).
 - **A restart no longer freezes Engineering (HAMCP-959).** Restarting an add-on,
   Engineering itself or Home Assistant made the server stand still while it read
   every stored change. With a long history that took many seconds, and a client
-  could lose its connection in that time.
+  could lose its connection in that time. Sending and checking a restart now use a
+  list in memory. Making the plan still reads the open plans
+  ([Known limitations](#known-limitations)).
 - **A restart that worked is no longer reported as unproven (HAMCP-960,
   HAMCP-961).** Two of the checks after a restart could fail although everything
   was in order.
-- **The next answer knows the last change (HAMCP-962).** After a change made
-  through Engineering, the next analysis and the next safety question about a
-  helper read Home Assistant again. Before, they could use a picture that was up
-  to ten minutes old.
+- **After a change, the next answer reads Home Assistant again (HAMCP-962).** After
+  a change made through Engineering, the next analysis and the next safety question
+  about a helper use a picture that was read after the change was sent. Before, the
+  safety question could use one that was up to ten minutes old, and an analysis one
+  that was up to an hour old.
+- **Another add-on's restart needs a healthy plan store (HAMCP-959).** Before, it
+  counted as proven also while Engineering's own store was damaged. Now it waits.
 
 ## Before you upgrade
 
@@ -34,7 +39,7 @@ Per-release records: [release index](RELEASES.md).
 2. **Make a new backup of the whole Engineering add-on.** Apply no change from the
    start of that backup until the health check after the first start of this
    version. A backup made before a change was sent does not know about it. If
-   you restore such a backup while the approval is still valid, the change is
+   you restore such a backup while the approval is still valid, the change can be
    sent a second time.
 3. **The rule for restoring.** Restore an add-on backup only when more than 24
    hours have passed since that backup finished. If not, stop the add-on and
@@ -57,11 +62,17 @@ the update must be made again, because it belongs to the version that made it.
   how many plans does it hold. To get them, Engineering read every stored change,
   and it did nothing else in that time.
 - **What it does now.** It takes both values from the list that the store keeps in
-  memory anyway. When nothing has changed on the disk, no file is read. Sending and
-  checking a restart now cost the same with a long history as with a short one.
+  memory anyway. As long as nothing else has changed the plan folders, sending and
+  checking a restart read no more stored changes with a long history than with a
+  short one. If something else has changed them, the store reads every plan again
+  once, and that takes as long as before.
 - **What stays.** `get_server_health` still does its full read. A store that is
   damaged or cannot be read is still reported as that, and no restart is then
   counted as proven.
+- **What is stricter.** That rule now holds for another add-on too. Before, its
+  restart counted as proven once the Supervisor had confirmed it, also with a damaged
+  store. Now it stays open until the store is healthy, and it is never sent a second
+  time. See [What proves a restart](#what-proves-a-restart).
 
 ### Fewer stored plans are no fault (HAMCP-960)
 
@@ -81,19 +92,33 @@ the update must be made again, because it belongs to the version that made it.
   succeed. With the option for building the index at the start switched off, it
   could never succeed.
 - **What it does now.** The state of the index is recorded, not required.
-- **What proves a restart.** Nothing of this has changed: for Engineering itself, a
-  new process; for Home Assistant, that it was seen to be away and then wrote its
-  own start entry. Version, build, tools, a valid configuration, a healthy store
-  and a healthy audit log are required as before.
 
-### The next answer knows the last change (HAMCP-962)
+### What proves a restart
+
+Each kind of restart has its own proof:
+
+| Restart of | What must hold | What is not checked |
+| --- | --- | --- |
+| Engineering itself | Another process answers than the one that sent the restart. The add-on runs with the same name and version. Engineering has the same version, build and number of tools. The plan store and the audit log are healthy, no write to the audit log has failed in the new process, and no fallback was used. | The configuration of Home Assistant. |
+| another add-on | The Supervisor confirmed the restart. The add-on runs with the same name and version. The plan store is healthy (new in this version). | Whether its process was really replaced: nothing measures that. The state of the audit log is no condition either, as in 2.4.2-beta.26. Nor is the configuration of Home Assistant. |
+| Home Assistant | It was seen to be away after the send, and its own start entry is in the logbook. It has the same name and version and a valid configuration. Engineering has the same version, build and number of its own tools. The plan store and the audit log are healthy, no write to the audit log has failed since Engineering started, and no fallback was used. | The state of the dependency index and the number of stored plans; both are recorded. |
+
+When the store is not healthy after another add-on's restart, the task stays
+`observing` and Engineering looks again. Once the store is healthy, the task ends well. A
+damaged plan file is set aside only when Engineering starts, so without a new start of
+Engineering the store can stay unhealthy. Shortly after 30 minutes the task ends in
+`manual_review_required`. That end is final. Engineering then sends no other restart to
+this add-on until 24 hours after the send, or until an administrator releases the lock.
+Nothing is sent a second time in either case.
+
+### After a change, the next answer reads Home Assistant again (HAMCP-962)
 
 - **What went wrong.** `control_helper` asks before it changes a helper that a
   safety-critical automation reads. That question comes from the index, and most
   governed changes did not renew it. For up to ten minutes it could miss an
   automation that had just been created through Engineering, or a label that had
   just been set, and the helper was changed without the question. The analysis tools
-  could leave out the same change.
+  could leave out the same change, for up to an hour.
 - **What it does now.** After every governed change to a configuration, a helper's
   settings, an entity, a label, a scene or a dashboard, after its undo and after a
   governed reload, the index is dropped. That happens after the send and whatever
@@ -101,12 +126,20 @@ the update must be made again, because it belongs to the version that made it.
 - **A build that was already running** when the change was made does not count any
   more. A reader that comes after the change waits for a new one. The same holds
   after a lost connection to Home Assistant.
+- **What it does not promise.** The new picture is read after the change was sent, but
+  it can still have gaps: something that cannot be read, or an automation that Home
+  Assistant has not loaded yet. The answers name such gaps. A gap alone does not make
+  `control_helper` ask; this rule has not changed.
 - **What it costs.** The first analysis after a change waits for a new index instead
   of answering at once with an old one, and it fails when the index cannot be built.
   The first `control_helper` after a change waits too. If that takes longer than 30
-  seconds, it changes nothing and asks, with `reason: evidence_unavailable`; the
-  build goes on, and the next call uses it. Without a change before it,
-  `control_helper` is as fast as before. An answer with more than one page from
+  seconds, or the index cannot be built, it changes nothing and asks, with
+  `reason: evidence_unavailable`. A call that already carries
+  `acknowledge_safety_critical: true` does not ask: it makes the change and says in its
+  answer that the evidence was missing. A build that has begun goes on after the 30
+  seconds. A later call uses it if it began after the last change; if not, that call
+  needs another build and can wait again. Without a change before it, `control_helper`
+  is as fast as before. An answer with more than one page from
   `change_impact_analysis`, `configuration_integrity_analysis`,
   `entity_dependency_analysis`, or from `incident_correlation` or
   `handoff_generation` with the index included, can be refused when a change comes in
@@ -127,19 +160,28 @@ accepts.
 - **Damage from outside is seen later.** When a stored plan file is damaged in place
   by something else while Engineering runs, the old check after a restart would have
   found it. The new one finds it only once that plan is read, or at the next start.
-  Engineering never writes into an existing file, and no restart touches the plan
-  files. `get_server_health` still reads them all.
+  Engineering never writes into an existing file: it replaces whole files, and a start
+  removes ended plans by age. `get_server_health` still reads them all.
 - **A finished plan that disappears does not stop a restart proof any more.** The old
   check compared only the number of plans, so it never said which one was missing.
 - **Making a restart plan still reads the plans that are open** (HAMCP-887). With many
   open plans, Engineering can still stand still for some seconds while it makes one:
   5.7 to 7.6 seconds on a made-up house with 100 open plans. Finished plans and their
   tasks are not read any more.
-- **A change made in Home Assistant itself is still seen late,** by up to ten minutes
-  (HAMCP-963). Only changes made through Engineering renew the index at once. Where a
-  tool offers `refresh_index`, `refresh_index: true` reads again at once.
+- **A change made in Home Assistant itself is still seen late** (HAMCP-963). Only
+  changes made through Engineering drop the index at once.
+  - The safety question of `control_helper` can miss such a change for up to ten minutes.
+    It never uses an index that is older.
+  - An analysis can miss it for up to an hour. When the index is older than ten minutes,
+    the first analysis still answers with the old one and starts a new build in the
+    background. The answers after that build have the change. While builds fail, the old
+    index stays in use until it is an hour old.
+  - Where a tool offers `refresh_index`, `refresh_index: true` reads again at once.
 - **A change with an unclear answer can be seen late too.** If Home Assistant carries it
-  out only after the index was built again, it is missing for up to ten minutes.
+  out only after the index was built again, it is missing for the same times.
+- **Another add-on's restart waits while the plan store is not healthy.** It can end in a
+  manual check although the add-on did restart. See
+  [What proves a restart](#what-proves-a-restart).
 - **A helper change made at the same moment as another change** may not see it, when its
   evidence was read while the other one was still being sent.
 - **One failed write to the audit log** still refuses every Home Assistant restart until
@@ -174,8 +216,9 @@ description states that head, its CI run and the Evidence result.
 
 ## Tool catalog
 
-No tool, name, input or reply changed. The release pull request's description states
-the CI-observed catalog.
+No tool, name, input or reply changed. The source catalog is 116 tools, all registered
+by Engineering, as in 2.4.2-beta.26. The release pull request's description states what
+CI observed.
 
 ## Deploy
 

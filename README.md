@@ -18,9 +18,9 @@ the owner, applied once and verified by read-back.
 ## Current release
 
 The current source version is **2.4.2-beta.27**, the 2.21.1 build. It makes
-restarts run without a freeze and lets a good restart end good, and after a
-governed change the next answer uses an index read after that change. It adds
-no tool and changes no reply. Read the
+restarts run without reading the whole plan history and lets a good restart
+end good, and after a governed change the next dependency answer uses an index
+read after that change was sent. It adds no tool and changes no reply. Read the
 [2.4.2-beta.27 release notes](docs/V2_4_2_BETA27_RELEASE_NOTES.md) and the
 [2.4.2-beta.27 acceptance contract](docs/V2_4_2_BETA27_ACCEPTANCE.md).
 

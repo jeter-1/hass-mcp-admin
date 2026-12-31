@@ -26,30 +26,41 @@ It authorizes none of the later stages.
 
 | Item | What must hold | Offline proof |
 | --- | --- | --- |
-| HAMCP-959 | Making a restart plan, sending the restart and checking it never read the whole plan history. Sending and checking read the same number of records with a small and with a larger store. | `test_hamcp732_restart_apply`, `test_hamcp809_addon_restart_service`, `test_hamcp738_load_counts`, `test_hamcp738_loop_block_probe` |
+| HAMCP-959 | As long as nothing else has changed the plan folders, making a restart plan, sending the restart and checking it do not read the whole plan history, and sending and checking read the same number of records with a small and with a larger store. After a change from outside the store reads its plans again once. The restart of another add-on counts as proven only with a healthy plan store; until then it waits, and it is never sent again. | `test_hamcp732_restart_apply`, `test_hamcp809_addon_restart_service`, `test_hamcp809_addon_lifecycle`, `test_hamcp738_load_counts`, `test_hamcp738_loop_block_probe` |
 | HAMCP-960 | Fewer stored plans than before do not stop the proof of a restart. | `test_hamcp732_restart_apply`, `test_hamcp809_addon_restart_service` |
 | HAMCP-961 | A dropped or unfinished dependency index does not stop the proof of a Home Assistant restart. | `test_hamcp732_restart_apply`, `scripts/core_operational_local.py` on a disposable Core |
 | HAMCP-962 | After every governed send that changes a source of the index, the index is dropped. A read that starts then accepts only an index build that began after the drop. | `test_f3_runtime_integration`, `test_hamcp327_fail_to_ask`, `test_dependency_build_authority`, `test_hamcp804_refresh_publish_guard` and the tests of the changes themselves |
 | HAMCP-902 | The version and these documents. | `test_docs_index`, `test_deployment_metadata`, `test_repository` |
 
-**What must still fail,** and is tested offline: a restart after which the same process
-answers, a damaged or unreadable store, another build, a failed write to the audit log, no
-start entry of Home Assistant, another Home Assistant, an invalid configuration.
+**What must still not count as proven,** and is tested offline:
+
+- for every restart: a damaged or unreadable store;
+- for Engineering itself: the same process answers, another build, audit storage that is not
+  healthy, or a failed write to the audit log;
+- for another add-on: no confirmation by the Supervisor, another version, or an add-on that
+  is not running. The audit log is no condition there, and nothing measures that the
+  add-on's process was replaced;
+- for Home Assistant: no outage seen, no start entry, another Home Assistant, an invalid
+  configuration, another build, or a failed write to the audit log.
 
 **Two accepted losses.** The checks that are gone could notice two things that the new ones
 do not:
 
 - **(a) A plan file damaged in place from outside while Engineering runs.** The full read
   would have found it at the restart. The small read finds it only once that record is
-  read, or at the next start. Engineering never writes into an existing plan file, no
-  restart touches the plan files, and a restart of Engineering itself opens them all again.
+  read, or at the next start. Engineering never writes into an existing plan file:
+  it replaces whole files, and a start removes ended plans by age. A restart of Engineering
+  itself opens them all again.
 - **(b) An old finished plan that vanishes.** It no longer stops the proof. The old check
   compared only totals and never named the plan.
 
 **Limits.**
 
 - Making a restart plan still reads the open plans (HAMCP-887).
-- A change made in Home Assistant itself is seen up to 600 seconds late (HAMCP-963).
+- A change made in Home Assistant itself is seen late (HAMCP-963). The safety question of
+  `control_helper` uses no index older than 600 seconds. An analysis can use one that is up
+  to 3,600 seconds old: the first analysis after 600 seconds starts the renewal in the
+  background, and while renewals fail the old index stays in use up to that age.
 - The same holds for a change with an unclear answer that Home Assistant carries out late.
 - The release notes name the others, under "Known limitations".
 
@@ -156,8 +167,8 @@ Home Assistant.
 - Without ha-mcp: `ha_get_app` answers and `metadata.provider` is `engineering`; `ha_search`
   for an automation, a script and a scene answers; `entity_dependency_analysis` for an
   entity used in an automation answers.
-- The number of tools in the client's list is the number in the release pull request's
-  description.
+- The client's list has 116 tools, as in 2.4.2-beta.26. The release pull request's
+  description states the same number.
 - Engineering's own log, read in Home Assistant, after the first start of this version:
   write down `outcome` and `duration_ms` of the four `startup_phase_timing` records, with
   `phase` `store_load`, `core_boot`, `f3_recovery` and `listener_start`. Each figure is the
@@ -226,8 +237,9 @@ exact slug, approval, `apply_change_plan`, `get_execution_task` until it has end
   `direct_supervisor_addon_lifecycle` and `operational.baseline.target_class` is
   `other_addon`.
 - Expected: the good end. For another add-on it means that the Supervisor confirmed the
-  restart and then showed the add-on started and unchanged. From outside: the add-on's
-  own log, read in Home Assistant, shows one restart after the time of the send.
+  restart and then showed the add-on started and unchanged, and that Engineering's plan
+  store was healthy. It is no measurement that the process was replaced. From outside: the
+  add-on's own log, read in Home Assistant, shows one restart after the time of the send.
 - Expected for the freeze (HAMCP-959): Engineering keeps its connection to Home Assistant
   for the whole step. A health call that answers does not show this. Two signs do:
   - Engineering's own log, read in Home Assistant, has no `core_authority_retired` record
