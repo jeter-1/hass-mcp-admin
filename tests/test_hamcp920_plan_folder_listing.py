@@ -13,7 +13,7 @@ gives one name first.
 
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import timedelta
 import json
 import os
@@ -186,6 +186,32 @@ class PlanFolderTests(addon_restarts._ServiceHarness):
                     self.assertEqual(("error", 0), status())
                 self.assertEqual(("healthy", 2), status())
                 self.assertEqual(index, repository._entries)
+
+    async def test_a_listing_that_failed_for_another_reader_is_not_forgotten(self):
+        """Nothing moves the time stamps here; only the failed listing tells it.
+
+        It must last as long as the fault does, not only for the first question.
+        """
+
+        for reader in READERS:
+            for name, how in cases(OPENING, MIDDLE):
+                with self.subTest(reader=reader.__name__,
+                                  folder=name or "plans", how=how):
+                    repository, status = self.watched()
+                    self.assertEqual(("healthy", 2), status())
+                    index = dict(repository._entries)
+                    stamps = repository._directory_token()
+                    self.assertTrue(repository._directory_token_current())
+                    with unlisted(self.root / name, how, moved=False):
+                        with self.assertRaises((OSError, ChangePlanStorageError)):
+                            await reader(repository)
+                        self.assertEqual(stamps, repository._directory_token())
+                        for _question in range(3):
+                            self.assertEqual(("error", 0), status())
+                            self.assertEqual(index, repository._entries)
+                        self.assertEqual(stamps, repository._directory_token())
+                    self.assertEqual(("healthy", 2), status())
+                    self.assertEqual(index, repository._entries)
 
     async def test_a_record_that_came_meanwhile_is_seen_afterwards(self):
         """Nothing of the failed look is kept."""
@@ -511,6 +537,63 @@ class SentRestartTests(_AddonRestart):
                 self.assertIs(True, reply["data"]["provider_dispatch_occurred"])
                 self.assertEqual("succeeded_verified", reply["data"]["task_state"])
                 self.assert_proven_with("healthy")
+
+    async def test_a_listing_that_failed_for_another_reader_holds_the_proof(self):
+        """The fault begins after the send, and another reader meets it once.
+
+        No time stamp moves between that failed listing and the check. Whether
+        a save or a pass meets the fault too is not judged here.
+        """
+
+        for reader in READERS:
+            for name, how in cases(OPENING, MIDDLE):
+                with self.subTest(reader=reader.__name__,
+                                  folder=name or "plans", how=how):
+                    folder = await self.folder(name)
+                    repository = self.current.repository
+                    lifecycle = self.current.lifecycle_gateway
+                    check, met = lifecycle.verify_addon_restart, []
+                    with ExitStack() as stack:
+
+                        async def checked(*args, **kwargs):
+                            if not met:
+                                stamps = repository._directory_token()
+                                current = repository._directory_token_current()
+                                index = set(repository._entries)
+                                stack.enter_context(
+                                    unlisted(folder, how, moved=False))
+                                try:
+                                    await reader(repository)
+                                except (OSError, ChangePlanStorageError) as exc:
+                                    met.append((type(exc), current, index))
+                                result = await check(*args, **kwargs)
+                                met.append(stamps == repository._directory_token())
+                                return result
+                            return await check(*args, **kwargs)
+
+                        lifecycle.verify_addon_restart = checked
+                        await self.applied(lambda: None)
+                        # The case itself: a failed listing, a filled index that
+                        # was current, and time stamps that did not move.
+                        (_error, current, index), unmoved = met
+                        self.assertEqual((True, True), (current, unmoved))
+                        self.assertTrue(index)
+                        for _pass in range(4):
+                            self.assertEqual(
+                                {("pending", ("governance_storage",))},
+                                {(item["status"], tuple(item["mismatch_fields"]))
+                                 for item in self.checks})
+                            self.assertEqual("error", self.store_status())
+                            self.assertEqual(index, set(repository._entries))
+                            self.assertEqual("observing", self.on_disk()[0])
+                            self.assert_one_send()
+                            with suppress(GovernanceError):
+                                await self.later()
+                    await self.later()
+                    self.assertEqual(
+                        ("succeeded_verified", "applied"), self.on_disk())
+                    self.assert_proven_with("healthy")
+                    self.assert_one_send()
 
 
 class StartTests(starts.DamagedRecordStartTests):
