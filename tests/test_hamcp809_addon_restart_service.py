@@ -918,6 +918,25 @@ class F3SelfAddonRestartTests(_RestartReads, GovernedSelfAddonRestartTests):
         self.assertEqual("succeeded_verified", self.task_state(service, result))
         self.assertEqual([SELF_POST], self.supervisor.posts)
 
+    async def test_an_unhealthy_audit_storage_never_verifies(self):
+        """2.21.1 test 4: also with no failed write, as without an audit target."""
+
+        service, result = await self.restarted()
+        await self.product_pass(service, "startup")
+        self.lapse(service)
+        real, values = self.snapshot, self.snapshot()
+        self.assertEqual(0, values["audit_write_failures"])
+        self.snapshot = lambda: {**values, "audit_storage_status": "unavailable"}
+        reads = len(self.supervisor.events)
+        await self.checked(service)
+        self.assertGreater(len(self.supervisor.events), reads)
+        self.assertEqual("observing", self.task_state(service, result))
+        self.snapshot = real
+        # It was all that was missing.
+        await self.checked(service)
+        self.assertEqual("succeeded_verified", self.task_state(service, result))
+        self.assertEqual([SELF_POST], self.supervisor.posts)
+
     async def steps(self, ended):
         self.repository = ChangePlanRepository(
             Path(self.temp.name) / f"store-{ended}" / "plans"

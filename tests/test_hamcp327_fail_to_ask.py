@@ -765,6 +765,42 @@ class WriteThenAskTests(Hamcp327Base):
             self.assertIn("guest_unlock", json.dumps(await self.answer()))
         self.assertEqual(self.scans, 2)
 
+    async def test_a_write_during_another_readers_build_does_not_keep_a_read_waiting(self):
+        """HAMCP-962: the read keeps its own drop as its bound while it waits.
+
+        It waits for a build from before its drop. A second reader starts the
+        next build, and a later drop lands once that build has begun.
+        """
+        await self.index.get()
+        opened, reached = self.hold_states()
+        old = asyncio.create_task(self.index.get(refresh=True))
+        await reached.wait()
+        await self.write_unlock()
+        waiting = await self.started(self.answer())
+        first, scan = self.index._build_task, self.index.provider.scan
+
+        async def written_at_its_start():
+            if self.scans == 2:
+                await self.write(lambda: None)
+            return await scan()
+
+        async def second_reader():
+            # The old build has ended and the waiting read has not gone on yet.
+            self.assertTrue(first.done())
+            self.assertIs(self.index._build_task, first)
+            return await self.index.get()
+        with patch.object(self.index.provider, "scan", written_at_its_start):
+            first.cancel()
+            opened.set()
+            second = asyncio.create_task(second_reader())
+            answer = await waiting
+            await second
+        self.assertIn("guest_unlock", json.dumps(answer))
+        # The later drop is not in that build, and the read took it all the same.
+        self.assertFalse(self.index.active_identity()["valid"])
+        self.assertEqual(self.scans, 3)
+        await asyncio.gather(old, return_exceptions=True)
+
 
 if __name__ == "__main__":
     unittest.main()
