@@ -102,10 +102,11 @@ intent and approval consumption before the fixed action, and permits one
 dispatch. Provider response loss or server termination can resume readback
 only. Since 2.2.0-beta.20 the F3 engine carries out these operations as
 durable tasks. Contract-v3 output does not
-publish the unrelated configuration verification field; its
-`authoritative_verification_field` names `execution_task.verification_summary`, and the
-result is in `get_execution_task`. `operational.verification.status` stays `not_run`
-there, and no reply shows the evidence of a restart. See
+publish the unrelated configuration verification field. Once the plan has its task,
+its `authoritative_verification_field` names `execution_task.verification_summary`, and the
+result is in `get_execution_task`. In `get_change_plan`,
+`operational.verification.status` stays `not_run`, and no reply shows the evidence of a
+restart. See
 [Where the result is read](OPERATIONAL_ADMINISTRATION.md#where-the-result-is-read).
 
 The next two paragraphs describe restarts that a version before 2.2.0-beta.20 sent;

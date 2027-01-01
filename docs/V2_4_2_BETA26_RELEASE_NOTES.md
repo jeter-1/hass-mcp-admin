@@ -1,11 +1,14 @@
 # Engineering 2.4.2-beta.26 release notes
 
+**Status: released; not accepted by itself. Its acceptance is carried by
+2.4.2-beta.27 (by the owner, 2027-01-01).**
+
 Engineering 2.4.2-beta.26 is the 2.21.0 build. It builds on 2.4.2-beta.25
 (the 2.20.0 build, HAMCP-866, #821). Its items have landed in the
 `release/2.21.0` integration branch. The release pull request's description
 states the Evidence result, release CI, tool catalog, start-up times, rollback
-target and publication; a documentation pull request after the release records
-the outcome. These notes claim no publication or deployment.
+target and publication. It is published as tag `v2.4.2-beta.26` (a prerelease).
+What happened on the installed system is in section 4 of the acceptance contract.
 
 The owner approved the 2.21.0 plan (D171b). It covers the removal of every
 use of the ha-mcp add-on, native add-on list, stats and restart, recovery

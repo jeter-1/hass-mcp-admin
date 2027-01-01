@@ -1,5 +1,8 @@
 # Engineering 2.4.2-beta.26 acceptance
 
+**Status: released; not accepted by itself. Its acceptance is carried by
+2.4.2-beta.27 (by the owner, 2027-01-01).**
+
 This contract covers the 2.21.0 build, released as 2.4.2-beta.26. It follows
 2.4.2-beta.25 (the 2.20.0 build, HAMCP-866, #821). Its content landed through
 item pull requests into the `release/2.21.0` integration branch. The release
@@ -90,16 +93,27 @@ release transition. The release pull request's description states the run.
 ## 3. Publication
 
 Publication happens only through Josh's Ready action and the repository's
-head-bound workflow. A documentation pull request after the release records
-the outcome.
+head-bound workflow. **Done.** #842 merged to `main` as 4141908e on 2026-12-30.
+Publisher run 52813400058 succeeded on attempt 1. It published tag
+`v2.4.2-beta.26` and image `ghcr.io/jeter-1/hass-mcp-engineering-beta` with digest
+`sha256:57132882c961eebdcb291ac5da3844302f8886793faaf9017ab06eb5cca0b01f`.
 
 ## 4. Installed acceptance (separately authorized, after deploy)
 
 This stage runs only after Josh separately authorizes deploying this
 release. It starts with reads. Each live step (an add-on restart, a reload,
 a Core restart, stopping or uninstalling ha-mcp) needs Josh's own approval,
-one at a time. Nothing in this document gives that approval. **Pending:** no
-part of this stage has run.
+one at a time. Nothing in this document gives that approval.
+
+**What happened.** This version was installed on 2026-12-30. The reads and steps 1 and 2 of
+4.3 had their good end. After step 2 Engineering lost Home Assistant for about 20 seconds.
+Step 3, the restart of Engineering itself, was refused before the send, and nothing was
+sent. The live steps stopped there. Before the next release, a test automation was created
+and removed again, and the reads were repeated with ha-mcp stopped; both went well. Home
+Assistant was not restarted through this version, and ha-mcp was not uninstalled on it.
+2.4.2-beta.27 corrects the faults found here; its release notes name them. The whole stage
+ran on that version, and its acceptance carries this one; see the
+[2.4.2-beta.27 results](V2_4_2_BETA27_ACCEPTANCE.md#results).
 
 A field name below is a path inside `data` of the named reply. Only `success`,
 `error_code`, `details`, `metadata` and `response_completeness` stand beside `data`.
