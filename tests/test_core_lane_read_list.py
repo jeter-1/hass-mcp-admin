@@ -36,6 +36,7 @@ CORE_CONFIG = "homeassistant/core_config.py"
 YAML_LOADER = "homeassistant/util/yaml/loader.py"
 CONSTRAINTS = "homeassistant/package_constraints.txt"
 DUMPS = "tests/components/matter/fixtures/nodes/"
+# Evidence-only branch: this comment line is its one change, so that the Core evidence workflow runs. Not for merge.
 # A config-flow integration no lane reads and the read list does not hold (HAMCP-770 replaced otbr).
 UNLISTED = "hue"
 
