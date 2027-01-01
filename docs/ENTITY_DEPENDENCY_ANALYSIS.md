@@ -521,13 +521,19 @@ cursors. Invalid cursors return `invalid_cursor`; old-generation cursors return
 
 `refresh_index=true` rebuilds read-only evidence. Every governed send that changes a
 source of the index (apply, rollback, and a governed reload) drops the index, whatever
-the answer to the send was; so do legacy automation upsert/delete and relevant reloads.
+the answer to the send was. The older code without the F3 engine differs: its apply and
+rollback of a single automation drop the index only after a verified write, its
+configuration plan drops it after a write it has sent, also when the answer was unclear or
+the check failed, and its reload does not drop it.
 If the drop after a governed send itself fails, the result of the send stays as it is and
 the old index stays in use up to its age limits.
 Restart resets it deterministically. A read that starts while the index is dropped takes
 only a build that began at or after the drop, never one that was already running
-(HAMCP-962). A change made in Home Assistant itself does not drop the index; it is seen
-at the next refresh, up to 600 seconds later (HAMCP-963).
+(HAMCP-962). A change made in Home Assistant itself does not drop the index, so it is seen
+late (HAMCP-963). The safety question of `control_helper` uses no index older than 600
+seconds. An analysis can use one that is up to 3,600 seconds old: the first analysis after
+600 seconds starts the renewal in the background, and while renewals fail the old index
+stays in use up to that age.
 
 The index records original build duration separately from the current lookup and
 request duration. On a cache hit, source coverage reports `duration_ms=0` for current
