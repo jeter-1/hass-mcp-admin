@@ -1,5 +1,6 @@
 # Engineering 2.4.2-beta.27 acceptance
 
+**Status: released and accepted with notes (by the owner, 2027-01-01).**
 This contract covers the 2.21.1 build, released as 2.4.2-beta.27. It follows
 2.4.2-beta.26 (the 2.21.0 build, HAMCP-896, #842). It is one pull request from
 `release/2.21.1` into `main`. That pull request's description states the Evidence
@@ -158,8 +159,8 @@ watchdog run 53086816259 succeeded.
 This stage runs only after Josh separately authorizes deploying this
 release. It starts with reads. Each live step (an add-on restart, a reload,
 a Core restart, uninstalling ha-mcp) needs Josh's own approval, one at a time.
-Nothing in this document gives that approval. **Done so far:** 4.1, 4.2 and the five live
-steps of 4.3; see [Results](#results). **Pending:** 4.4, and the owner's acceptance.
+Nothing in this document gives that approval. **Accepted with notes.** Every part of this
+stage has run; see [Results](#results).
 
 A field name below is a path inside `data` of the named reply. Only `success`,
 `error_code`, `details`, `metadata` and `response_completeness` stand beside `data`.
@@ -416,10 +417,12 @@ come from the Home Assistant admin session's reports of 2026-12-31 and 2027-01-0
 the owner, and from the architect's record, with identifiers withheld. All times are CST.
 This document does not observe them again. The architect's reading of them is a Claude review
 of Claude work, not an independent review. The owner approved the plan of each live step in
-the approval panel.
+the approval panel, and did the removals of 4.4 by hand.
 
-**State: not accepted yet.** 4.1 to 4.3 had the expected results and met no stop condition.
-4.4 has not run.
+**Accepted with notes.** 4.1 to 4.4 had the expected results and met no stop condition. The
+owner accepted this release with notes on 2027-01-01. Engineering 2.4.2-beta.26 was never
+accepted by itself: its step 3 was refused before the send, and this release followed. Its
+acceptance is carried by this one. The open part of HAMCP-436 is closed with it.
 
 1. **Before the update (4.1), PASS.** Read on 2.4.2-beta.26 from 22:51 to 22:52:
    `downgrade_inventory` said `drained`, no plan and no task was open, and storage was healthy.
@@ -469,11 +472,47 @@ the approval panel.
    `rollback_plan_created`. The undo was sent at 01:10:29.313 and ended well at 01:10:31.602,
    `dispatch_count` 1; the apply answered after 16.16 s. `get_automation_config` then answered
    `automation_not_found`, and there were 129 automations again. The first analysis after that
-   took 9.9 s and named the same 10 sources as before step 4 (HAMCP-962).
-8. **Uninstalling ha-mcp (4.4), not run.**
+   took 9.9 s and named the same 10 sources as
+   before the waiting plan was applied in step 4 (HAMCP-962).
+8. **Uninstalling ha-mcp (4.4), PASS.** Done by the owner by hand, on 2027-01-01.
+   - *Before,* from about 01:25, with ha-mcp stopped: all reads answered over the remote
+     connection. No dashboard card, automation, script, scene, group or template was found that
+     names one of the add-on's 7 entities, and nothing that calls a service of `ha_mcp_tools`.
+     Note 3 below names the limits of that search.
+   - *The add-on* was removed at 03:35:52. From 03:36 to 03:41 every read answered. The add-on
+     list had 17 entries, 18 before. Engineering did not restart and did not lose Home
+     Assistant. The add-on's seven entities and its device were gone by 03:41:35.
+   - *The integration* `ha_mcp_tools`: its config entry was deleted and its download removed,
+     with one restart of Home Assistant by hand. The logbook shows the stop at 06:24:10 and one
+     start at 06:24:48. The authority was restored at 06:25:40, with `core_authority_identical`
+     and `plans_preserved: true`. From 06:38:28 to 06:40:16 every read answered again. There was
+     no config entry and no service of `ha_mcp_tools`, and Engineering had not restarted. The
+     configuration was valid. None of the 129 automations and none of the 5 scripts was
+     unavailable, and there was no new repair issue.
+   - *The connector:* there was no ha-mcp connector in the AI client, so none was removed. The
+     reads from 06:38 to 06:40 are the last ones.
+   - *Left over:* one ignored discovery entry that is not loaded. The "Webhook Proxy for HA MCP"
+     add-on and the add-on repository stay, as 4.4 says.
 
 After each step `downgrade_inventory` said `drained` and `native_addon_holds` was 0. Manual
 review counted 1 the whole time, a task from 2026-10-31.
+
+**The notes of the acceptance:**
+
+1. HAMCP-960 was not shown on the installed system. It rests on the tests of the release.
+2. The results on the installed system are the Home Assistant admin session's reads, relayed by
+   the owner. The architect observed nothing there. The owner saw every approval in the panel.
+3. The search before the uninstall had limits. Scripts, templates and dashboards were covered
+   in part. Names built at run time, the text of blueprint files and everything outside Home
+   Assistant were not searched. Since the removal no automation and no script is unavailable,
+   and there is no new repair issue.
+4. Core 2026.12.4 is offered and not installed. CI tests this release on Core 2026.12.3 and
+   2026.12.2 only. Binding the newest Core is planned as the first pull request of 2.22.0.
+5. The known limits of the release stay as they were accepted when it was made; see the
+   [release notes](V2_4_2_BETA27_RELEASE_NOTES.md#known-limitations).
+6. What was found during this stage is filed for the 2.22.0 triage: HAMCP-981 to HAMCP-987,
+   and the older HAMCP-629: the `min_level` filter of `get_incident_logs` leaves out
+   Engineering's own log lines.
 
 **Start-up times,** in ms. A record, not a limit (HAMCP-793, HAMCP-388):
 
