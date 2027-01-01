@@ -88,9 +88,11 @@ locks with caller reconciliation, and cannot invoke an action. Engineering
 self-restart is supported because dispatch is durable before termination and
 startup verifies a new process-instance ID, exact add-on identity, runtime
 identity, governance health, and audit continuity without another apply call.
-Successful add-on verification grades evidence as `process_identity`,
-`upstream_readmission`, or the weaker `provider_acknowledgement`; historical
-records without that additive field remain readable. Home Assistant restart
+Successful add-on verification grades evidence as `process_identity` or the
+weaker `provider_acknowledgement`; historical records without that additive field
+remain readable. (Until 2.20.0 there was a third grade, `upstream_readmission`, for the
+ha-mcp add-on. Since 2.2.0-beta.20 the grade is internal: the task keeps only a hash of
+it, and the result is the `state` in `get_execution_task`.) Home Assistant restart
 success requires reviewed dispatch or expected disruption evidence plus the
 complete recovery contract; current connectivity alone is insufficient.
 

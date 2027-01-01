@@ -1,11 +1,14 @@
 # Engineering 2.4.2-beta.26 release notes
 
+**Status: released; not accepted by itself. Its acceptance is carried by
+2.4.2-beta.27 (by the owner, 2027-01-01).**
+
 Engineering 2.4.2-beta.26 is the 2.21.0 build. It builds on 2.4.2-beta.25
 (the 2.20.0 build, HAMCP-866, #821). Its items have landed in the
 `release/2.21.0` integration branch. The release pull request's description
 states the Evidence result, release CI, tool catalog, start-up times, rollback
-target and publication; a documentation pull request after the release records
-the outcome. These notes claim no publication or deployment.
+target and publication. It is published as tag `v2.4.2-beta.26` (a prerelease).
+What happened on the installed system is in section 4 of the acceptance contract.
 
 The owner approved the 2.21.0 plan (D171b). It covers the removal of every
 use of the ha-mcp add-on, native add-on list, stats and restart, recovery
@@ -24,7 +27,7 @@ Per-release records: [release index](RELEASES.md).
 
 The version is materialized on `release/2.21.0`, created from `main` at
 a1ccce95 (unit D0, HAMCP-896). The items listed below landed there; the last
-one with product code is #840 (9640eaf7). The code that could connect to ha-mcp is
+one with product code is #843 (eb460b0e). The code that could connect to ha-mcp is
 deleted (unit H3), and so are the ha-mcp settings, checks and CI lanes (unit H4).
 
 ## Before you upgrade
@@ -105,7 +108,8 @@ last head, except for #828, whose head was older than the branch it was merged i
 | H4 | HAMCP-652 (rest), HAMCP-465, HAMCP-467, HAMCP-468, HAMCP-899: delete policy, registry, options and CI lanes | #838 (583f531b) | agy round 2, READY_PENDING_EVIDENCE; the open checks were CI with its container lanes, and the author's Fast run | 52347411270 |
 | F1b | HAMCP-777, HAMCP-829, HAMCP-830, HAMCP-833, HAMCP-913: other changes go on beside a damaged one | #839 (97594ae7) | Codex round 3, READY_PENDING_EVIDENCE, on the final product code; then agy mutation runs (D191b, D227b), three times CHANGES_REQUIRED for missing tests and last READY_PENDING_EVIDENCE. Two missing tests came with #840 | 52478033849 |
 | F2b | HAMCP-878 (part), HAMCP-900 (part): damaged files at the start, the page of one record | #840 (9640eaf7) | agy round 1, READY_WITH_FOLLOW_UP, on the final, smaller version. Three Codex rounds on an earlier, larger version ended CHANGES_REQUIRED; the owner then moved the larger part to 2.22.0 (D231b) | 52630473625 |
-| N1 | HAMCP-901: these documents | the pull request that adds this table | stated in the release pull request's description | stated there |
+| N1 | HAMCP-901: these documents | #841 (1ee71bf5) | agy round 2, READY_PENDING_EVIDENCE; the open checks were CI, the recalculation of the test timing file (repeated by a Claude session only) and the owner's decisions; the owner accepted them | 52666102565 |
+| - | HAMCP-953: a stored file that holds another change than its name says is refused | #843 (eb460b0e) | Codex round 2, READY_PENDING_EVIDENCE; then one agy evidence run on the same head, READY_PENDING_EVIDENCE. One real-start test was red once there because its network port was taken, and green when run again alone; the owner accepted this | 52741963538 |
 
 ### Native add-on list and statistics (unit A1: HAMCP-860 part, HAMCP-858, HAMCP-460)
 
@@ -502,16 +506,18 @@ tested this version with it.
   2.22.0. Never delete a stored record to get rid of a lock.
 - **Some rare damage still stops the start, as in 2.4.2-beta.25:** the record of a direct
   control (fan, power, helper value, device configuration) with a bad encoding or nested
-  too deep, and a list of steps (manifest) that is valid JSON but not an object. The way
-  back is the whole add-on backup from before the damage, by the rule under
+  too deep. A list of steps (manifest) that is valid JSON but not an object can stop the
+  start. The way back is the whole add-on backup from before the damage, by the rule under
   [Before you upgrade](#before-you-upgrade).
 - **A list of steps (manifest) that holds the list of another change counts as damaged**
   (HAMCP-956). After the next start governed changes and new direct control writes are
-  all off, also when the change ended long ago. Stored plans, tasks and records cannot
-  be shown, and their pages give an error. Health, the audit log and reads of Home
+  all off, also when the change ended long ago. Stored governed plans, tasks and records
+  cannot be shown, and their pages give an error. A finished or running direct control can
+  still be looked up. Health, the audit log and reads of Home
   Assistant still work. A further restart does not help. Health says that governed
   changes are off, but its list of damaged records does not name this file. The same is
-  true for a list of steps whose checksum is wrong. The way back is the whole add-on
+  true for a list of steps whose checksum is wrong. A limit of this check: an empty list
+  of steps passes it. The way back is the whole add-on
   backup from before the damage, by the rule under
   [Before you upgrade](#before-you-upgrade).
 - **Damaged files can still give an unhelpful answer (unit F2b):**
@@ -706,9 +712,9 @@ The release pull request's description states the CI-observed catalog.
 
 ## Deploy
 
-The release pull request's description states publication. A documentation pull
-request after the release records the outcome. A deployment is the owner's separate
-decision; the acceptance contract has its steps.
+The release pull request's description states publication. The outcome is recorded in
+sections 3 and 4 of the [acceptance contract](V2_4_2_BETA26_ACCEPTANCE.md). A deployment
+is the owner's separate decision; the contract has its steps.
 
 ## Rollback
 

@@ -197,7 +197,8 @@ established only when the reader fails, the binding has the wrong model, or
 the binding's execution contract is incomplete (index not fresh or truncated,
 Home Assistant version not admitted).
 
-After a governed change, the next control asks an index that was read after that
+Of the governed changes, only a send that changes a source of the index drops it.
+After such a change, the next control asks an index that was read after that
 change (HAMCP-962), unless dropping the old index failed; that one then stays in
 use up to its age limit. The control waits for that build within its usual time
 limit; if the build does not finish in time, the evidence is not established and

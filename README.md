@@ -28,13 +28,12 @@ For the limits, read the
 [2.4.2-beta.27 release notes](docs/V2_4_2_BETA27_RELEASE_NOTES.md) and the
 [2.4.2-beta.27 acceptance contract](docs/V2_4_2_BETA27_ACCEPTANCE.md).
 
-The most recent published release is 2.4.2-beta.26, the 2.21.0 build.
-Release pull request #842 merged it to `main` as 4141908e, and it was
-published on 2026-12-30 with tag `v2.4.2-beta.26`. Its source catalog is 116
-tools, all registered by Engineering. Read its
-[release notes](docs/V2_4_2_BETA26_RELEASE_NOTES.md) and
-[acceptance contract](docs/V2_4_2_BETA26_ACCEPTANCE.md). The 2.4.2-beta.27
-release pull request states this version's catalog and rollback.
+Release pull request #844 merged it to `main` as 283a4f96, and it was
+published on 2026-12-31 CST (2027-01-01 UTC) with tag `v2.4.2-beta.27`. It is the
+most recent published release. The owner accepted it as installed, with notes, on
+2027-01-01. Its source catalog is 116 tools, all registered by
+Engineering. The supported way back is 2.4.2-beta.26 only, under the
+conditions in the release notes.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on

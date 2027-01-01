@@ -1,11 +1,14 @@
 # Engineering 2.4.2-beta.26 acceptance
 
+**Status: released; not accepted by itself. Its acceptance is carried by
+2.4.2-beta.27 (by the owner, 2027-01-01).**
+
 This contract covers the 2.21.0 build, released as 2.4.2-beta.26. It follows
 2.4.2-beta.25 (the 2.20.0 build, HAMCP-866, #821). Its content landed through
 item pull requests into the `release/2.21.0` integration branch. The release
 pull request's description states the Evidence result, release CI, tool
-catalog, start-up times, rollback target and publication; a documentation pull
-request after the release records the outcome.
+catalog, start-up times, rollback target and publication. What followed the
+release is recorded in sections 3 and 4 below.
 
 See also the release notes:
 [`V2_4_2_BETA26_RELEASE_NOTES.md`](V2_4_2_BETA26_RELEASE_NOTES.md).
@@ -46,7 +49,7 @@ purpose needs, after its file list has been checked (D171b).
 | Unit | Item | Scope | State |
 | --- | --- | --- | --- |
 | D0 | HAMCP-896 | Version declaration 2.4.2-beta.26 | landed (#823) |
-| K1 | HAMCP-901 (part) | Support window: Core 2026.12.3 current, 2026.12.2 rollback; no newer Core bound | lands with this document |
+| K1 | HAMCP-901 (part) | Support window: Core 2026.12.3 current, 2026.12.2 rollback; no newer Core bound | landed (#841) |
 | A1 | HAMCP-860 (part), HAMCP-858, HAMCP-460 | Native add-on list and stats | landed (#824) |
 | A2 | HAMCP-860 (part), HAMCP-857 (part), HAMCP-250, HAMCP-151, HAMCP-436 (part), HAMCP-900 (part) | Native add-on restart and self restart | landed (#829) |
 | H1 | HAMCP-731, HAMCP-675, HAMCP-897 (part) | Stop contacting ha-mcp | landed (#832) |
@@ -64,7 +67,8 @@ purpose needs, after its file list has been checked (D171b).
 | T1 | HAMCP-872, HAMCP-876, HAMCP-885, HAMCP-558, HAMCP-893, HAMCP-894 | Small read fixes | landed (#826) |
 | T2 | HAMCP-873, HAMCP-884 (with HAMCP-870's open part), HAMCP-891 | Small checks | landed (#828) |
 | - | HAMCP-910 | Automations that reach an entity by label, area or template | landed (#831) |
-| N1 | HAMCP-901 | Release documentation | lands with this document |
+| N1 | HAMCP-901 | Release documentation | landed (#841) |
+| - | HAMCP-953 | A stored change or list of steps that holds another change than its file name says is refused | landed (#843) |
 
 **Moved to 2.22.0 (owner decision D231b):** the administrator's release of a lock whose
 plan is already gone, and the administrator page for a set-aside change. This contract
@@ -89,16 +93,27 @@ release transition. The release pull request's description states the run.
 ## 3. Publication
 
 Publication happens only through Josh's Ready action and the repository's
-head-bound workflow. A documentation pull request after the release records
-the outcome.
+head-bound workflow. **Done.** #842 merged to `main` as 4141908e on 2026-12-30.
+Publisher run 52813400058 succeeded on attempt 1. It published tag
+`v2.4.2-beta.26` and image `ghcr.io/jeter-1/hass-mcp-engineering-beta` with digest
+`sha256:57132882c961eebdcb291ac5da3844302f8886793faaf9017ab06eb5cca0b01f`.
 
 ## 4. Installed acceptance (separately authorized, after deploy)
 
 This stage runs only after Josh separately authorizes deploying this
 release. It starts with reads. Each live step (an add-on restart, a reload,
 a Core restart, stopping or uninstalling ha-mcp) needs Josh's own approval,
-one at a time. Nothing in this document gives that approval. **Pending:** no
-part of this stage has run.
+one at a time. Nothing in this document gives that approval.
+
+**What happened.** This version was installed on 2026-12-30. The reads and steps 1 and 2 of
+4.3 had their good end. After step 2 Engineering lost Home Assistant for about 20 seconds.
+Step 3, the restart of Engineering itself, was refused before the send, and nothing was
+sent. The live steps stopped there. Before the next release, a test automation was created
+and removed again, and the reads were repeated with ha-mcp stopped; both went well. Home
+Assistant was not restarted through this version, and ha-mcp was not uninstalled on it.
+2.4.2-beta.27 corrects the faults found here; its release notes name them. The whole stage
+ran on that version, and its acceptance carries this one; see the
+[2.4.2-beta.27 results](V2_4_2_BETA27_ACCEPTANCE.md#results).
 
 A field name below is a path inside `data` of the named reply. Only `success`,
 `error_code`, `details`, `metadata` and `response_completeness` stand beside `data`.
@@ -202,8 +217,8 @@ The rest of ha-mcp (unit H4):
 One damaged record (unit F1b):
 
 - `get_server_health` with `detail="compact"`: `governance.status` is not `degraded`, and
-  `damaged_records`, `damaged_record_count` and `damaged_records_next_step` are
-  absent. If they are there, stop and record it; do not delete or change a file.
+  `governance.damaged_records`, `governance.damaged_record_count` and
+  `governance.damaged_records_next_step` are absent. If they are there, stop and record it; do not delete or change a file.
 - `list_change_plans`: no row in `projection_failures` has the code
   `change_plan_storage_error` or `execution_task_storage_error`. Rows with
   `policy_snapshot_mismatch` are old plans that no longer match the approval
@@ -246,8 +261,8 @@ the task's id:
 | --- | --- |
 | `state: succeeded_verified`, `verification_summary.status: verified`, one entry in `f3_children` with `dispatch_count: 1` and `normalized_outcome: succeeded_verified` | **The good end.** `get_change_plan` then has `status: applied`. |
 | `state: observing` | Sent, no result yet. Read again, until shortly after `f3_children[0].evidence_deadline`: 15 minutes after the send for a reload, 30 minutes for a restart. |
-| `state: manual_review_required`, `manual_review_reason: f3_sequence_incomplete` | Stop. Sent, but not confirmed in time. `downgrade_inventory` is then `pending`, and the target stays locked until 24 hours after the send. |
-| `state: failed_post_dispatch` | Stop. Sent, and the check afterwards failed. |
+| `state: manual_review_required`, `manual_review_reason: f3_sequence_incomplete` | Stop. Sent, but not confirmed in time. For a reload or a restart `downgrade_inventory` is then `pending`, and the target stays locked until 24 hours after the send. For a configuration change (steps 4 and 5) the target stays locked until an administrator releases it. |
+| `state: failed_post_dispatch` | Stop. The send was recorded, but the change did not reach the good end: it was refused, the check afterwards failed, or the call was proven never sent (`terminal_outcome: failed_after_intent_not_dispatched`; `dispatch_count` is 1 all the same). Do not conclude from this state alone that the step was sent. |
 | `state: failed_pre_dispatch`, `dispatch_count: 0` | Stop. Nothing was sent. The reason is in `verification_summary.pre_dispatch_refusal.error_code`. |
 
 The time of the send is `f3_children[0].dispatch_intent_recorded_at`. `dispatched_at` of
@@ -304,8 +319,15 @@ id in `execution_task.task_id`.
 
 **Step 4. One Home Assistant restart, with E043 and the created identity.** This is a
 restart of its own. Do not combine it with a change of Core, an integration, a component
-or an add-on, and not with the restart of 4.4: any of these changes the authority, and
-the waiting plan is then correctly made invalid.
+or an add-on, and not with the restart of 4.4: the step shows one thing only, that a
+waiting plan outlives a plain restart.
+
+- Another Core version changes the authority, and the waiting plan is then correctly made
+  invalid.
+- A change of an integration, a component or an add-on is not itself part of the authority.
+  Engineering compares Core's identity and version, the connection to it, and which of its
+  own fixed checks of Home Assistant pass. Such a change makes the waiting plan invalid only
+  if one of these then comes out differently.
 
 1. Make a plan that creates the test automation (`create_configuration_plan`,
    `action: "create"`): a trigger that does not fire by itself and no action on a
@@ -358,12 +380,14 @@ Only after 4.2 and 4.3 have passed. Each step needs Josh's own approval.
 1. Stop the ha-mcp add-on. Repeat the reads of 4.2. Expected: every answer is as before,
    and the remote connection works. The connection is the proof that the separate add-on
    "Webhook Proxy for HA MCP" does not need ha-mcp.
-2. Uninstall the ha-mcp add-on, then the integration `ha_mcp_tools`. The integration needs
-   a Home Assistant restart; this is not the restart of step 4 in 4.3.
+2. First remove dashboard cards that show entities of the ha-mcp add-on. Then uninstall the
+   ha-mcp add-on, then the integration `ha_mcp_tools`. The integration needs a Home Assistant
+   restart; this is not the restart of step 4 in 4.3.
 3. Remove the ha-mcp connector from the AI client. Repeat the reads.
 
 Do not remove the "Webhook Proxy for HA MCP" add-on, and do not copy its option
-`mcp_server_url` anywhere. Stop if a read changes after step 1: start ha-mcp again and
+`mcp_server_url` anywhere. The add-on repository of ha-mcp also carries this add-on, so do
+not remove the repository either. Stop if a read changes after step 1: start ha-mcp again and
 record it. The way back is in the release notes, "Uninstalling ha-mcp".
 
 ## Rollback

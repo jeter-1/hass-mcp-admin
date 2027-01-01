@@ -1,5 +1,6 @@
 # Engineering 2.4.2-beta.27 release notes
 
+**Status: released and accepted with notes (by the owner, 2027-01-01).**
 Engineering 2.4.2-beta.27 is the 2.21.1 build, a small correction release. It
 builds on 2.4.2-beta.26 (the 2.21.0 build, HAMCP-896, #842). It corrects five
 faults: three around restarts, one about a failed listing of a plan folder,
@@ -7,8 +8,11 @@ and one about how soon Engineering sees a change that it made itself. It adds no
 tool and removes none, and it changes no reply and no stored format.
 
 The release pull request's description states the Evidence result, release CI,
-tool catalog and start-up times; a documentation pull request after the release
-records the outcome. These notes claim no publication or deployment.
+tool catalog and start-up times. Release pull request #844 merged it to `main` as
+283a4f96 on 2026-12-31 CST (2027-01-01 UTC), and it is published as tag
+`v2.4.2-beta.27` (a prerelease).
+The publication, the results on the installed system and the notes of the acceptance are
+in sections 3 and 4 of the acceptance contract.
 
 Acceptance: [`V2_4_2_BETA27_ACCEPTANCE.md`](V2_4_2_BETA27_ACCEPTANCE.md).
 Per-release records: [release index](RELEASES.md).
@@ -303,9 +307,9 @@ CI observed.
 
 ## Deploy
 
-The release pull request's description states publication. A documentation pull
-request after the release records the outcome. A deployment is the owner's separate
-decision; the acceptance contract has its steps.
+The release pull request's description states publication. The outcome is recorded in
+sections 3 and 4 of the [acceptance contract](V2_4_2_BETA27_ACCEPTANCE.md). A deployment
+is the owner's separate decision; the contract has its steps.
 
 ## Rollback
 

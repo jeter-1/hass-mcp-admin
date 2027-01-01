@@ -93,7 +93,10 @@ itself, goes through Supervisor (`direct_supervisor_addon_lifecycle`), whatever
 ha-mcp address is configured. Verification reads the add-on from Supervisor:
 another add-on must be started again with unchanged identity and version after
 Supervisor acknowledged the restart (`provider_acknowledgement`); Engineering
-must show a new process (`process_identity`). Neither needs an ha-mcp catalog.
+must show a new process (`process_identity`). These two names are internal. No
+reply shows them for a restart that this version made; see
+[Where the result is read](#where-the-result-is-read). Neither proof needs an ha-mcp
+catalog.
 The health of the plan store is not part of another add-on's proof: with a damaged
 store the restart counts as proven, its result does not name the damage, and
 `get_server_health` shows it in `governance.storage_status` (`degraded`) after a
@@ -118,6 +121,34 @@ reload, restart or backup carries ha-mcp provider evidence. It fails closed at
 preflight (it cannot match native evidence) and must be re-planned. Until 2.20
 plans that already dispatched kept their recorded evidence and recovered
 normally; since 2.21.0 they end in manual review as described above.
+
+### Where the result is read
+
+Since 2.2.0-beta.20 the F3 engine carries out every new backup, reload and restart as a
+durable task. Its result is in `get_execution_task`:
+
+| `state` | Meaning |
+| --- | --- |
+| `succeeded_verified` | Sent once and confirmed. `verification_summary.status` is `verified`, and `get_change_plan` then has `status: applied`. |
+| `observing` | Sent, no result yet. Engineering only reads, until `f3_children[0].evidence_deadline`: 15 minutes after the send for a reload, 30 minutes for a restart, 24 hours for a backup. |
+| `manual_review_required` | Not confirmed in time; `manual_review_reason` is `f3_sequence_incomplete`. It is not sent again. |
+| `failed_post_dispatch` | The send was recorded, and then it was refused or the check afterwards failed. It is not sent again. If `terminal_outcome` is `failed_after_intent_not_dispatched`, the call provably never went out. |
+| `failed_pre_dispatch` | Nothing was sent. The reason is in `verification_summary.pre_dispatch_refusal.error_code`. |
+
+`f3_children[0].dispatch_count` is 0 or 1. It counts the recorded intent to send, which
+is saved just before the send.
+
+The task keeps the evidence of its check only as a hash. So no reply shows how a restart
+was proven, the old and the new process, or the observed outage, and a restart or reload
+that was not confirmed does not say which check was missing. In `get_change_plan`,
+`operational.verification.status` stays `not_run`, and `restart_dispatch_confirmed` and
+`expected_disruption_observed` in `operational.dispatch` stay false, also after a
+confirmed restart. `authoritative_verification_field` in the same reply names the right
+place, `execution_task.verification_summary`.
+
+Records of an operation that an earlier version sent can still hold their old result in
+`operational.verification`. Where a section below names `operational.verification.evidence`,
+`verification_pending` or `verification_failed`, it describes those records.
 
 ## Beta 11 bounded restart reconciliation
 
@@ -438,24 +469,21 @@ the repository prefix. A historical plan is never reclassified; if its stored
 target class conflicts with the current authoritative binding, apply fails
 before dispatch and a fresh plan is required.
 
-An older add-on restart plan that holds its verification itself, and not in an
-execution task, exposes one additive
-`operational.verification.evidence.restart_proof` grade. A restart that is sent
-now runs as an execution task, and its replies do not show the grade: the result
-is in `get_execution_task`, and `operational.verification.status` in
-`get_change_plan` stays `not_run`. The check itself still uses the first and the
-last of these grades. Since 2.21.0 no check gives the second one, so only stored
-records have it:
+The check of an add-on restart uses one of two kinds of proof. A restart that is sent
+now runs as an execution task, and its replies do not show the kind: the result is in
+`get_execution_task`, and `operational.verification.status` in `get_change_plan` stays
+`not_run`. An older restart plan that holds its verification itself, and not in an
+execution task, shows it as `operational.verification.evidence.restart_proof`:
 
 - `process_identity` requires a changed Engineering process instance plus the
-  complete self-restart readback contract;
-- `upstream_readmission` requires the exact upstream add-on to be running and
-  the reviewed upstream identity, version, protocol, catalog, and gateway
-  admission to be restored; and
+  complete self-restart readback contract; and
 - `provider_acknowledgement` means the exact other add-on is running with
   unchanged identity after the provider acknowledged the restart. The health of
   the plan store is not part of it. This is weaker evidence and does not
   claim an independently observed process cycle.
+
+A third kind, `upstream_readmission`, was for the ha-mcp add-on. Since 2.21.0 nothing
+produces it (HAMCP-898); an old record can still hold it.
 
 Historical records without `restart_proof` remain readable. Verification
 evidence is mutable lifecycle evidence and is excluded from the immutable plan
@@ -484,6 +512,20 @@ needs Core's own start entry too (HAMCP-644) and no upstream readmission or
 catalog. The number of stored plans and the state of the dependency index are
 recorded, but they do not decide the result (HAMCP-960, HAMCP-961). Current
 connectivity alone never proves a restart.
+
+The paragraph on the upstream add-on, and `ha_restart` and the upstream identity and
+admission in the last one, belong to the contract with the ha-mcp provider. For a native
+restart, [the four conditions of D24](#home-assistant-restart-verification-hamcp-644-d24)
+hold too, and no ha-mcp version, catalog or admission is read. The outage must be seen
+between the send and the task's `evidence_deadline`, 30 minutes after the send. If a
+condition is still open at the deadline, the task ends as `manual_review_required`. A
+later outage does not change that.
+
+### Restart evidence in records from before 2.2.0-beta.20 (Beta 3)
+
+This section describes restarts that a version before 2.2.0-beta.20 sent. For a newer
+restart no reply has these fields, the 180-second window or the code
+`restart_evidence_window_expired`.
 
 Beta 3 accumulates Home Assistant restart evidence across every bounded
 verification attempt. Only a direct Core timeout, connection failure, or
@@ -567,10 +609,10 @@ unverified and is never redispatched.
 
 Before any action call, one durable task owner exists and immutable dispatch
 intent, request ID, attempt count, and approval consumption are committed.
-Provider response loss
-after that boundary becomes `verification_pending`; it does not reopen write
-authority. Startup recovery immediately attempts bounded readback-only
-verification, and the background supervisor retries plans that remain pending
+When the provider's answer is lost after that boundary, the task is `observing`
+(in a record from before 2.2.0-beta.20: `verification_pending`). That does not
+reopen write authority. Startup recovery immediately attempts bounded
+readback-only verification, and the background supervisor retries plans that remain pending
 every 30 seconds. Each pass is bounded by eligible-plan count and execution
 time, isolates per-plan failures, and excludes unapproved, undispatched, and
 terminal plans. Concurrent apply and reconciliation share per-plan and exact
@@ -589,10 +631,10 @@ new reads. Older records without authoritative persisted Core-outage evidence
 are not upgraded from elapsed time or present connectivity.
 
 Success returns the persisted verified result. Pending evidence remains
-pending. A deterministic post-dispatch mismatch becomes verification failed.
-When neither failure nor successful dispatch can be established, the result
-remains indeterminate and requires manual review. Rollback is unavailable for
-all four operational actions.
+pending until the deadline of the task, and the task then ends as
+`manual_review_required`. A deterministic post-dispatch mismatch ends as
+`failed_post_dispatch`. Rollback is unavailable for all four operational
+actions.
 
 ## Persistence and downgrade behavior
 
@@ -668,10 +710,17 @@ says so, and no other read returns the rest.
   the provider recovers; the approval remains unconsumed.
 - `stale_target_state` means provider evidence or inventory changed; create a
   new plan rather than forcing the old approval.
-- `backup_dispatch_indeterminate` or `backup_verification_timeout` means
-  readback must continue. Do not create or approve a replacement merely to
-  retry.
-- `backup_verification_failed` is terminal for that approval.
+- A backup, reload or restart that was sent does not answer with an error code for its
+  result. Read the task's `state`, as described in
+  [Where the result is read](#where-the-result-is-read):
+  - `observing`: sent, and only reading may continue. Do not create or approve a
+    replacement merely to retry. An add-on restart also stays here while the add-on's
+    name or version cannot be read completely; it is never confirmed or sent again from
+    such an answer, and it ends in manual review.
+  - `manual_review_required`: not confirmed before the deadline. Reading does not
+    continue, and for a restart a later outage does not count.
+  - `failed_post_dispatch`: refused after the recorded send, or the check afterwards
+    failed. That approval cannot be used to send again.
 - `operational_validation_failed` means validation or exact service
   availability blocked dispatch; approval is not consumed.
 - `operational_contract_mismatch` means reviewed provider evidence drifted
@@ -698,17 +747,11 @@ says so, and no other read returns the rest.
   `response_too_large`, `http_status`, `malformed_response`, `timeout`, or
   `transport_failure`; self-restart planning retains the established top-level
   operational error.
-- `operational_verification_pending` means the single dispatch is durable and
-  only reconciliation may continue. A sent add-on restart also stays here while
-  the add-on's name or version cannot be read completely; it is never confirmed
-  or sent again from such an answer, and it ends in manual review.
-- `restart_evidence_window_expired` means no qualified Core outage was acquired
-  within the immutable 180 seconds after the original dispatch. Reconciliation
-  cannot reopen that plan, and a later unrelated outage is ineligible. If an
-  outage was already qualified before the deadline, continue readback-only
-  recovery; recovery itself has no deadline.
-- `operational_verification_failed` is a post-dispatch readback failure and
-  cannot authorize redispatch.
+- `backup_dispatch_indeterminate`, `backup_verification_timeout`,
+  `backup_verification_failed`, `operational_dispatch_indeterminate`,
+  `operational_verification_pending`, `operational_verification_failed` and
+  `restart_evidence_window_expired` belong to operations that a version before
+  2.2.0-beta.20 sent. None of them allows a second send.
 - No result authorizes restore, deletion, generic execution, or fallback.
 - Do not reuse an unapproved plan that was created under a previous
   `other_addon` classification for the Engineering add-on. Install the

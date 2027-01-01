@@ -1,10 +1,11 @@
 # Engineering 2.4.2-beta.27 acceptance
 
+**Status: released and accepted with notes (by the owner, 2027-01-01).**
 This contract covers the 2.21.1 build, released as 2.4.2-beta.27. It follows
 2.4.2-beta.26 (the 2.21.0 build, HAMCP-896, #842). It is one pull request from
 `release/2.21.1` into `main`. That pull request's description states the Evidence
-result, release CI, tool catalog, start-up times and publication; a documentation
-pull request after the release records the outcome.
+result, release CI, tool catalog, start-up times and publication. What followed
+the release is recorded in sections 3 and 4 below.
 
 See also the release notes:
 [`V2_4_2_BETA27_RELEASE_NOTES.md`](V2_4_2_BETA27_RELEASE_NOTES.md).
@@ -104,9 +105,11 @@ reachability) and the security section. It also binds `2.4.2-beta.27` materializ
 with exact document resolution, the final head SHA, its `validate` run and the
 single Evidence tier log. The Evidence tier runs once, on the final release head.
 
-**Pending, stated in the release pull request's description:** the final head SHA; its
-`validate` run; the review record; the Evidence result; the start-up times against
-2.4.2-beta.26; the longest pause of each restart on a made-up house of full size. While
+**Met.** The description of release pull request #844 states the review record, the
+start-up times against 2.4.2-beta.26 and the longest pause of each restart on a made-up
+house of full size. The final head is f16f6600c52b98eb02c2c885c58b8f7be406aeff. Evidence ran
+once on it and passed, 20 of 20 steps; its unit tests were reused from the pull request's
+CI run 53059999332. While
 Engineering is serving, that pause must be under 1,000 ms: in the apply and in every check
 pass. That does not hold for the next look after a plan folder was changed from outside or a
 listing of one failed: it reads the whole store once.
@@ -136,22 +139,28 @@ has them too:
 ## 2. Release CI
 
 The exact materialized final head's `validate` check passes, including the
-release transition. The release pull request's description states the run.
-**Pending.**
+release transition. **Met.** On head f16f6600, pull request CI run 53059999332 passed 21 of
+21 jobs and the full-tier run 53078142474 passed 22 of 22. #844 merged to `main` as
+283a4f962cfc2d5134592abe5f2e9a5cdde36989 on 2026-12-31 at 21:31:25 CST; its tree is the tree
+of f16f6600.
 
 ## 3. Publication
 
 Publication happens only through Josh's Ready action and the repository's
-head-bound workflow. A documentation pull request after the release records
-the outcome. **Pending:** merge commit, tag, image digest.
+head-bound workflow. **Done.** Publisher run 53082628681 succeeded on attempt 1. It
+published annotated tag `v2.4.2-beta.27` (tag object
+75935a1e5d94788bc159f858829e18c2ff7926cf) on 283a4f96, the prerelease of 2026-12-31
+22:12:03 CST, and image `ghcr.io/jeter-1/hass-mcp-engineering-beta` with digest
+`sha256:3829ef12fdcff66573b029c2a9d7e661037a8729cfdf26bd4598328a60986e69`. Post-publication
+watchdog run 53086816259 succeeded.
 
 ## 4. Installed acceptance (separately authorized, after deploy)
 
 This stage runs only after Josh separately authorizes deploying this
 release. It starts with reads. Each live step (an add-on restart, a reload,
 a Core restart, uninstalling ha-mcp) needs Josh's own approval, one at a time.
-Nothing in this document gives that approval. **Pending:** no part of this stage
-has run.
+Nothing in this document gives that approval. **Accepted with notes.** Every part of this
+stage has run; see [Results](#results).
 
 A field name below is a path inside `data` of the named reply. Only `success`,
 `error_code`, `details`, `metadata` and `response_completeness` stand beside `data`.
@@ -315,8 +324,15 @@ id in `execution_task.task_id`.
 
 **Step 4. One Home Assistant restart, with E043 and the created identity.** This is a
 restart of its own. Do not combine it with a change of Core, an integration, a component
-or an add-on, and not with the restart of 4.4: any of these changes the authority, and
-the waiting plan is then correctly made invalid.
+or an add-on, and not with the restart of 4.4: the step shows one thing only, that a
+waiting plan outlives a plain restart.
+
+- Another Core version changes the authority, and the waiting plan is then correctly made
+  invalid.
+- A change of an integration, a component or an add-on is not itself part of the authority.
+  Engineering compares Core's identity and version, the connection to it, and which of its
+  own fixed checks of Home Assistant pass. Such a change makes the waiting plan invalid only
+  if one of these then comes out differently.
 
 1. On this version, make a plan that creates the test automation
    (`create_configuration_plan`, `action: "create"`): a trigger that does not fire by
@@ -393,6 +409,131 @@ Do not remove the "Webhook Proxy for HA MCP" add-on, and do not copy its option
 `mcp_server_url` anywhere. The add-on repository of ha-mcp also carries this add-on, so do
 not remove the repository either. Stop if a read changes, and record it. The way back is in
 the [2.4.2-beta.26 release notes](V2_4_2_BETA26_RELEASE_NOTES.md#uninstalling-ha-mcp).
+
+### Results
+
+Engineering 2.4.2-beta.27 (build 283a4f96) is installed on Core 2026.12.3. The results below
+come from the Home Assistant admin session's reports of 2026-12-31 and 2027-01-01, relayed by
+the owner, and from the architect's record, with identifiers withheld. All times are CST.
+This document does not observe them again. The architect's reading of them is a Claude review
+of Claude work, not an independent review. The owner approved the plan of each live step in
+the approval panel, and did the removals of 4.4 by hand.
+
+**Accepted with notes.** 4.1 to 4.4 had the expected results and met no stop condition. The
+owner accepted this release with notes on 2027-01-01. Engineering 2.4.2-beta.26 was never
+accepted by itself: its step 3 was refused before the send, and this release followed. Its
+acceptance is carried by this one. The open part of HAMCP-436 is closed with it.
+
+1. **Before the update (4.1), PASS.** Read on 2.4.2-beta.26 from 22:51 to 22:52:
+   `downgrade_inventory` said `drained`, no plan and no task was open, and storage was healthy.
+   `projection_failure_count` was 24; the 20 rows shown all had `policy_snapshot_mismatch`. A
+   backup that holds the Engineering add-on was made at 23:07:02, before the update. ha-mcp was
+   stopped, and stayed stopped.
+2. **Reads (4.2), PASS.** Read from 23:15 to 23:17: version and build as published, storage
+   healthy, nothing corrupt or damaged, `drained`, `native_addon_holds` 0, no faults.
+   `projection_failure_count` was 24 again, with the same code in the 20 rows shown. The reads
+   without ha-mcp answered, and the server reported 116 tools. `controlled_reload` stood at 1
+   attempt and 1 success.
+   - `governance.status` is not in the compact answer, nor in the full one.
+   - Plans went from 384 to 377 and tasks from 297 to 292 over the update. The likely cause is
+     the clean-up of old finished records at the start; it logs nothing when it succeeds, so
+     no log line confirms it.
+3. **Step 1, reload, PASS.** Sent at 23:30:56.340, ended well at 23:30:58.799,
+   `dispatch_count` 1. `controlled_reload` went to 2 attempts and 2 successes. The logbook shows
+   the reload at 23:30:56.641. All 129 automations were there afterwards.
+4. **Step 2, another add-on, PASS.** Sent at 23:44:44.927, ended well at 23:44:49.484,
+   `dispatch_count` 1. The add-on's own log shows one restart, started again at 23:44:48.501.
+   Engineering kept running and kept its connection: no `core_authority_retired` record, and
+   `last_retirement_at` was `null` before and after (HAMCP-959).
+5. **Step 3, Engineering itself, PASS.** On 2.4.2-beta.26 this step was refused before the send.
+   Here it was sent at 23:58:39.137 and ended well at 00:00:50, `dispatch_count` 1. The reply
+   was lost, as expected, and apply was not called again. The log shows one new start, at
+   23:58:43.565, and Engineering was listening at 23:59:17.838. The first health answer, about
+   64.5 s after the send, showed an uptime of 62.6 s. There was no `core_authority_retired`
+   record between the apply and the new start (HAMCP-959).
+   - `total_plans` went from 379 to 380, the plan of this step. So no old plan was removed at
+     this start, and the step does not show the case of HAMCP-960. That rests on the tests.
+6. **Step 4, Home Assistant restart, PASS.** The first try stopped before any plan was made:
+   two updates of custom integrations were waiting for a restart. The owner restarted Home
+   Assistant by hand first. Engineering lost it at 00:47:33 and restored the authority at
+   00:48:48, with `core_authority_identical` and `plans_preserved: true`. No plan was waiting
+   then.
+   - *The restart.* Sent at 00:55:22.471 while the plan for the test automation
+     `hamcp_2211_acceptance_test` waited. The logbook shows one start, at 00:55:58.150. The
+     authority was restored at 00:57:12.839, after 109.3 s, with `core_authority_identical` and
+     `plans_preserved: true` (E043). The task ended well at 00:59:56.065, `dispatch_count` 1,
+     with no analysis in between (HAMCP-961).
+   - *The waiting plan.* Sent at 01:00:29.087, ended well at 01:00:32.542, `dispatch_count` 1.
+     `created_identity_capture` was `captured`, with all six fields.
+   - *The next answer* (HAMCP-962). Before the plan was applied, an analysis of `sun.sun` named
+     10 sources. The first one after it, without `refresh_index`, named 11, the test automation
+     among them. Each took 10.0 s, because each built the index new.
+7. **Step 5, removal by undo, PASS.** `rollback_change` answered after 10.34 s with
+   `rollback_plan_created`. The undo was sent at 01:10:29.313 and ended well at 01:10:31.602,
+   `dispatch_count` 1; the apply answered after 16.16 s. `get_automation_config` then answered
+   `automation_not_found`, and there were 129 automations again. The first analysis after that
+   took 9.9 s and named the same 10 sources as
+   before the waiting plan was applied in step 4 (HAMCP-962).
+8. **Uninstalling ha-mcp (4.4), PASS.** Done by the owner by hand, on 2027-01-01.
+   - *Before,* from about 01:25, with ha-mcp stopped: all reads answered over the remote
+     connection. No dashboard card, automation, script, scene, group or template was found that
+     names one of the add-on's 7 entities, and nothing that calls a service of `ha_mcp_tools`.
+     Note 3 below names the limits of that search.
+   - *The add-on* was removed at 03:35:52. From 03:36 to 03:41 every read answered. The add-on
+     list had 17 entries, 18 before. Engineering did not restart and did not lose Home
+     Assistant. The add-on's seven entities and its device were gone by 03:41:35.
+   - *The integration* `ha_mcp_tools`: its config entry was deleted and its download removed,
+     with one restart of Home Assistant by hand. The logbook shows the stop at 06:24:10 and one
+     start at 06:24:48. The authority was restored at 06:25:40, with `core_authority_identical`
+     and `plans_preserved: true`. From 06:38:28 to 06:40:16 every read answered again. There was
+     no config entry and no service of `ha_mcp_tools`, and Engineering had not restarted. The
+     configuration was valid. None of the 129 automations and none of the 5 scripts was
+     unavailable, and there was no new repair issue.
+   - *The connector:* there was no ha-mcp connector in the AI client, so none was removed. The
+     reads from 06:38 to 06:40 are the last ones.
+   - *Left over:* one ignored discovery entry that is not loaded. The "Webhook Proxy for HA MCP"
+     add-on and the add-on repository stay, as 4.4 says.
+
+After each step `downgrade_inventory` said `drained` and `native_addon_holds` was 0. Manual
+review counted 1 the whole time, a task from 2026-10-31.
+
+**The notes of the acceptance:**
+
+1. HAMCP-960 was not shown on the installed system. It rests on the tests of the release.
+2. The results on the installed system are the Home Assistant admin session's reads, relayed by
+   the owner. The architect observed nothing there. The owner saw every approval in the panel.
+3. The search before the uninstall had limits. Scripts, templates and dashboards were covered
+   in part. Names built at run time, the text of blueprint files and everything outside Home
+   Assistant were not searched. Since the removal no automation and no script is unavailable,
+   and there is no new repair issue.
+4. Core 2026.12.4 is offered and not installed. CI tests this release on Core 2026.12.3 as
+   current and 2026.12.2 as rollback, not on 2026.12.4. Binding the newest Core is planned as
+   the first pull request of 2.22.0. This decides only what CI tests, not which Core versions
+   Engineering accepts: a compatible newer Core needs no new release of Engineering, see
+   [Core compatibility updates without rebuilding Engineering](CORE_RELEASE_REGISTRY.md).
+5. The known limits of the release stay as they were accepted when it was made; see the
+   [release notes](V2_4_2_BETA27_RELEASE_NOTES.md#known-limitations).
+6. What was found during this stage is filed for the 2.22.0 triage: HAMCP-981 to HAMCP-987,
+   and the older HAMCP-629: the `min_level` filter of `get_incident_logs` leaves out
+   Engineering's own log lines.
+
+**Start-up times,** in ms. A record, not a limit (HAMCP-793, HAMCP-388):
+
+| Start | `store_load` | `core_boot` | `f3_recovery` | `listener_start` |
+| --- | --- | --- | --- | --- |
+| After the update | 24,848.1 | 2,763.6 | 6,376.1 | 31.6 |
+| Step 3 | 24,221.7 | 3,445.3 | 6,571.6 | 31.5 |
+
+**The last index build of step 5,** read before any analysis. It ended at 01:10:27.396, before
+the send, and took 9,594.9 ms. All four phases ended as `completed`, and the answer was not
+shortened. No phase covers the first 7,044.8 ms:
+
+| Phase | Start (ms) | Elapsed (ms) |
+| --- | --- | --- |
+| `script_diagnostics` | 7,044.8 | 242.8 |
+| `yaml_sources` | 7,287.6 | 555.5 |
+| `dashboards` | 7,843.1 | 1,422.5 |
+| `global_sources` | 9,265.7 | 8.3 |
 
 ## Rollback
 
