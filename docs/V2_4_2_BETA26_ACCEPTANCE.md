@@ -7,8 +7,8 @@ This contract covers the 2.21.0 build, released as 2.4.2-beta.26. It follows
 2.4.2-beta.25 (the 2.20.0 build, HAMCP-866, #821). Its content landed through
 item pull requests into the `release/2.21.0` integration branch. The release
 pull request's description states the Evidence result, release CI, tool
-catalog, start-up times, rollback target and publication; a documentation pull
-request after the release records the outcome.
+catalog, start-up times, rollback target and publication. What followed the
+release is recorded in sections 3 and 4 below.
 
 See also the release notes:
 [`V2_4_2_BETA26_RELEASE_NOTES.md`](V2_4_2_BETA26_RELEASE_NOTES.md).

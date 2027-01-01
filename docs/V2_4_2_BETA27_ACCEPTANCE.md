@@ -4,8 +4,8 @@
 This contract covers the 2.21.1 build, released as 2.4.2-beta.27. It follows
 2.4.2-beta.26 (the 2.21.0 build, HAMCP-896, #842). It is one pull request from
 `release/2.21.1` into `main`. That pull request's description states the Evidence
-result, release CI, tool catalog, start-up times and publication; a documentation
-pull request after the release records the outcome.
+result, release CI, tool catalog, start-up times and publication. What followed
+the release is recorded in sections 3 and 4 below.
 
 See also the release notes:
 [`V2_4_2_BETA27_RELEASE_NOTES.md`](V2_4_2_BETA27_RELEASE_NOTES.md).

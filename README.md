@@ -29,8 +29,8 @@ For the limits, read the
 [2.4.2-beta.27 acceptance contract](docs/V2_4_2_BETA27_ACCEPTANCE.md).
 
 Release pull request #844 merged it to `main` as 283a4f96, and it was
-published on 2026-12-31 with tag `v2.4.2-beta.27`. It is the most recent
-published release. The owner accepted it as installed, with notes, on
+published on 2026-12-31 CST (2027-01-01 UTC) with tag `v2.4.2-beta.27`. It is the
+most recent published release. The owner accepted it as installed, with notes, on
 2027-01-01. Its source catalog is 116 tools, all registered by
 Engineering. The supported way back is 2.4.2-beta.26 only, under the
 conditions in the release notes.
