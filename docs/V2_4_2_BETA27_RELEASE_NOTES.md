@@ -20,8 +20,9 @@ Per-release records: [release index](RELEASES.md).
   server stand still while it read them all. With a long history that took many
   seconds, and a client could lose its connection in that time. A running Engineering
   now uses a list in memory for this, as long as nothing else has changed the plan
-  folders; after such a change it reads every plan once again. Making the plan still
-  reads the open plans, and the start of Engineering still reads everything
+  folders and no listing of them has failed; after either, it reads every plan once
+  again. Making the plan still reads the open plans, and the start of Engineering still
+  reads everything
   ([Known limitations](#known-limitations)).
 - **Two wrong reasons for an unproven restart are gone (HAMCP-960, HAMCP-961).** Two of
   the checks after a restart could fail although everything was in order. The other
@@ -29,11 +30,13 @@ Per-release records: [release index](RELEASES.md).
 - **After a governed change, the next answer reads Home Assistant again
   (HAMCP-962).** After a governed change of what the dependency index is made from, the
   next analysis and the next safety question about a helper use a picture that was read
-  after the change was sent. Before, the
-  safety question could use one that was up to ten minutes old, and an analysis one
-  that was up to an hour old.
+  after the change was sent. The one exception: if Engineering fails to drop the old
+  picture, that one stays in use until it is too old. Before, the safety question could
+  use one that was up to ten minutes old, and an analysis one that was up to an hour old.
 - **A listing of a plan folder that failed is an error (HAMCP-920).** Before, the folder
-  looked like an empty one, and the store counted as healthy.
+  looked like an empty one, and the store counted as healthy. One exception is left, for
+  a health request that is already running (HAMCP-979, see
+  [Known limitations](#known-limitations)).
 
 ## Before you upgrade
 
@@ -65,16 +68,16 @@ the update must be made again, because it belongs to the version that made it.
   how many plans does it hold. To get them, Engineering read every stored change,
   and it did nothing else in that time.
 - **What it does now.** It takes both values from the list that the store keeps in
-  memory anyway. As long as nothing else has changed the plan folders, sending and
-  checking a restart read no more stored changes with a long history than with a
-  short one. After something else has changed them, and after a listing of one of
-  them has failed, the next look reads every plan again once, and that takes as long
-  as before.
+  memory anyway. As long as nothing else has changed the plan folders and no listing of
+  them has failed, sending and checking a restart read no more stored changes with a
+  long history than with a short one. After either, the next look reads every plan again
+  once, and that takes as long as before.
 - **What stays.** `get_server_health` still does its full read, and it still reports a
-  store that is damaged or cannot be read. The restart of Home Assistant or of
-  Engineering itself is then not counted as proven. For another add-on the health of
-  the store is not part of the proof, as in 2.4.2-beta.26. See
-  [What proves a restart](#what-proves-a-restart).
+  store that is damaged or cannot be read, with one exception for a request that is
+  already running (HAMCP-979, see [Known limitations](#known-limitations)). When
+  it reports that, the restart of Home Assistant or of Engineering itself is not counted
+  as proven. For another add-on the health of the store is not part of the proof, as in
+  2.4.2-beta.26. See [What proves a restart](#what-proves-a-restart).
 - **What is lost.** The full read could notice damage from outside sooner. See
   [Known limitations](#known-limitations).
 
@@ -95,8 +98,11 @@ the update must be made again, because it belongs to the version that made it.
   as healthy without the plans in that folder.
 - **What it does now.** A listing that failed is a storage error, like a folder that cannot
   be inspected, whichever read of the plan store met it. The error stays until a listing
-  works again. Engineering keeps the list it had, but does not take it as current; when
-  a listing works again, it reads every plan once, without a restart of its own. A restart
+  works again. There is one exception: a `get_server_health` request that is already
+  running when a listing begins to fail can still answer `healthy` (HAMCP-979, see
+  [Known limitations](#known-limitations)). The checks of a restart are not affected.
+  Engineering keeps the list it had, but does not take it as current; when a listing
+  works again, it reads every plan once, without a restart of its own. A restart
   that was sent waits, and nothing is sent a second time; see
   [What proves a restart](#what-proves-a-restart). When a listing fails while Engineering
   starts, it opens in restricted mode, and no plan is removed; with approval notifications
@@ -136,7 +142,11 @@ task holds it as `observing` (`get_execution_task`). Nothing is sent a second ti
 lasts, no recovery pass gets past its first plan save, so other open tasks wait too, and the
 manual review after 30 minutes comes only once the folder can be listed again.
 
-If the folder can be listed again within the 30 minutes, the task ends well. The manual
+If the folder can be listed again within the 30 minutes, the check of the restart goes on.
+The task ends well only if the other conditions in the table hold too. An add-on that
+then has another name or version ends the task as failed. If the add-on is not running
+yet, the task waits for it. If it is still not running when the 30 minutes are over, or if
+the Supervisor did not confirm the restart, the task ends in the manual review. The manual
 review is final: after it, Engineering sends no other restart to that add-on until 24 hours
 after the send, or until an administrator releases the lock.
 
@@ -213,6 +223,17 @@ store is planned (HAMCP-971).
   marked as retryable and without details. A second apply answers
   `execution_task_storage_error` and sends nothing. Until the store can be read again, the
   recovery passes stop for every open task. Look at the task with `get_execution_task`.
+- **A health request that is already running can still say `healthy`** (HAMCP-979). This
+  concerns only a `get_server_health` request that has already listed the plan folders
+  when a listing of one of them begins to fail. That one answer can then have
+  `governance.storage_status: healthy`. In the full answer
+  `governance.record_acknowledgement.ledger_status` is then `unavailable`, unless the
+  listing first failed after the request's last look at the store; the compact answer
+  does not have that field. While the folder still cannot be listed, the next health
+  request is refused with a storage error. The checks of a restart do not use this
+  answer: they ask the plan store itself, which is in `error` at the same moment, so
+  this limit cannot prove a restart. It is accepted for this release; the correction is
+  planned.
 - **Making a restart plan still reads the plans that are open** (HAMCP-887). With many
   open plans, Engineering can still stand still for some seconds while it makes one:
   5.7 to 7.6 seconds on a made-up house with 100 open plans. Finished plans and their

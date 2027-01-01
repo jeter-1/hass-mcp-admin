@@ -22,7 +22,8 @@ Engineering serves, sending and checking a restart no longer read the whole
 plan history, unless something else has changed the plan folders or a listing
 of them has failed. Two checks that could leave a good restart unproven are
 gone. After a governed change of its sources, the dependency index is read
-again before the next answer. The version adds no tool and changes no reply.
+again before the next answer, unless dropping the old one failed. The version
+adds no tool and changes no reply.
 For the limits, read the
 [2.4.2-beta.27 release notes](docs/V2_4_2_BETA27_RELEASE_NOTES.md) and the
 [2.4.2-beta.27 acceptance contract](docs/V2_4_2_BETA27_ACCEPTANCE.md).
