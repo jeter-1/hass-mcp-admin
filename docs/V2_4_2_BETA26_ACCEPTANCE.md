@@ -305,8 +305,15 @@ id in `execution_task.task_id`.
 
 **Step 4. One Home Assistant restart, with E043 and the created identity.** This is a
 restart of its own. Do not combine it with a change of Core, an integration, a component
-or an add-on, and not with the restart of 4.4: any of these changes the authority, and
-the waiting plan is then correctly made invalid.
+or an add-on, and not with the restart of 4.4: the step shows one thing only, that a
+waiting plan outlives a plain restart.
+
+- Another Core version changes the authority, and the waiting plan is then correctly made
+  invalid.
+- A change of an integration, a component or an add-on is not itself part of the authority.
+  Engineering compares Core's identity and version, the connection to it, and which of its
+  own fixed checks of Home Assistant pass. Such a change makes the waiting plan invalid only
+  if one of these then comes out differently.
 
 1. Make a plan that creates the test automation (`create_configuration_plan`,
    `action: "create"`): a trigger that does not fire by itself and no action on a
