@@ -1,5 +1,54 @@
 # Changelog
 
+## 2.4.2-beta.27 - 2.21.1 build: restarts without the full history read, two wrong restart checks removed, a new index after a governed change (HAMCP-902)
+
+Builds on 2.4.2-beta.26 (2.21.0 build, HAMCP-896, #842). The release pull
+request's description states its Evidence, release CI, catalog and rollback.
+Known limitations, and what changes on upgrade, are in the `V2_4_2_BETA27`
+release notes.
+
+- New `V2_4_2_BETA27` release notes and acceptance contract.
+- While Engineering serves, planning, sending and checking a restart of an
+  add-on, of Engineering itself or of Home Assistant no longer read the whole
+  plan history. They take the storage status and the plan count from the plan
+  store's own list in memory. After something else has changed the plan folders,
+  and after a listing of one of them has failed, the next look reads every plan
+  again once. `get_server_health` does not use this
+  short way: it collects the full health, also for the compact answer. Making a
+  restart plan still reads the open plans (HAMCP-959; HAMCP-887 stays open).
+- The health of the plan store is not part of the proof of another add-on's
+  restart, as in 2.4.2-beta.26. The restart's result does not name a damaged
+  store; `get_server_health` shows it in `governance.storage_status` once it
+  has collected the health. A store that is in error holds the proof, and
+  nothing is sent again (HAMCP-959; a note in the result is planned, HAMCP-972).
+- A listing of a plan folder that failed is a storage error until a listing
+  works again, whichever read of the store met it. Before, the folder looked
+  like an empty one in a healthy store. The list in memory stays as it was, but
+  does not count as current (HAMCP-920 for the plan store; the row stays open
+  for the others). One limit is accepted for this release: a `get_server_health`
+  request that is already running when a listing begins to fail can still answer
+  `governance.storage_status: healthy`. The next one is refused while the folder
+  cannot be listed, and the checks of a restart are not affected (HAMCP-979).
+- The proof of a restart no longer compares the number of stored plans with the
+  number at planning time. A start removes old finished plans, so a restart
+  that worked could end in manual review. The proofs of a Home Assistant restart
+  and of Engineering's own restart ask for healthy plan and audit storage
+  (HAMCP-960).
+- The proof of a Home Assistant restart no longer needs a valid dependency
+  index. Engineering drops the index itself when Home Assistant goes away, so
+  the proof depended on someone asking for an analysis in time (HAMCP-961).
+- Every governed send that changes a source of the dependency index now drops
+  the index, whatever the answer to the send was. A read that starts while the
+  index is dropped accepts only a build that began after the drop. If the drop
+  itself fails, the old index stays in use up to its age limits. Before, the
+  next analysis and the next safety question could use an index read before the
+  change (HAMCP-962).
+- Two losses are accepted for this release: a plan file damaged from outside
+  while Engineering runs is found only when that record is next read or at the
+  next start, and a plan that disappears, whichever it is, no longer stops the
+  proof of a restart. A precise check is planned (HAMCP-971).
+- No tool, schema, reply, option, permission or stored format changes.
+
 ## 2.4.2-beta.26 - 2.21.0 build: remove ha-mcp, native add-on list, stats and restart, recovery, secret screening (HAMCP-896)
 
 Builds on 2.4.2-beta.25 (2.20.0 build, HAMCP-866, #821). Its items landed in

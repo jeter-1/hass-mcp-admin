@@ -76,7 +76,9 @@ counts (both derive from the catalog) at any point, so removing, quarantining
 or losing every delegated tool neither blocks its preflight nor holds its
 verification pending; it still compares Engineering's own version, build and
 Engineering tool count, Core identity, configuration validity and storage
-health. Only `restart_addon` keeps the exact catalog gate. Two to five start entries in the window count as found using the
+health.
+
+Two to five start entries in the window count as found using the
 earliest. More than five start entries, more than 2000 logbook entries, a
 non-list reply, a non-object entry, a matching entry whose `when` does not
 parse as an aware timestamp, a missing window, or a transport failure is
@@ -93,7 +95,19 @@ another add-on must be started again with unchanged identity and version after
 Supervisor acknowledged the restart (`provider_acknowledgement`); Engineering
 must show a new process (`process_identity`). These two names are internal. No
 reply shows them for a restart that this version made; see
-[Where the result is read](#where-the-result-is-read).
+[Where the result is read](#where-the-result-is-read). Neither proof needs an ha-mcp
+catalog.
+The health of the plan store is not part of another add-on's proof: with a damaged
+store the restart counts as proven, its result does not name the damage, and
+`get_server_health` shows it in `governance.storage_status` (`degraded`) after a
+health collection that succeeded. While the check of the stored records after a
+start still runs, `governance.status` can be `pending` and that field is `null`. Only a
+store that is in error, or that gives no usable status, keeps the restart
+pending with `governance_storage` mismatched, and it is never sent again
+(HAMCP-959). A listing of a plan folder that failed puts the store in error until
+a listing works again (HAMCP-920). The audit log is no condition for another add-on;
+Engineering's own restart needs a healthy plan store, healthy audit storage and no
+failed audit write.
 
 Since 2.21.0 the ha-mcp provider is deleted (HAMCP-898). A plan that an older
 version made with it still loads, but approve and apply refuse it before anything
@@ -455,15 +469,18 @@ the repository prefix. A historical plan is never reclassified; if its stored
 target class conflicts with the current authoritative binding, apply fails
 before dispatch and a fresh plan is required.
 
-The check of an add-on restart uses one of two kinds of proof. Since 2.2.0-beta.20 no
-reply shows which one it was; an older record can hold it as
-`operational.verification.evidence.restart_proof`:
+The check of an add-on restart uses one of two kinds of proof. A restart that is sent
+now runs as an execution task, and its replies do not show the kind: the result is in
+`get_execution_task`, and `operational.verification.status` in `get_change_plan` stays
+`not_run`. An older restart plan that holds its verification itself, and not in an
+execution task, shows it as `operational.verification.evidence.restart_proof`:
 
 - `process_identity` requires a changed Engineering process instance plus the
   complete self-restart readback contract; and
 - `provider_acknowledgement` means the exact other add-on is running with
-  unchanged identity after the provider acknowledged the restart. This is
-  weaker evidence and does not claim an independently observed process cycle.
+  unchanged identity after the provider acknowledged the restart. The health of
+  the plan store is not part of it. This is weaker evidence and does not
+  claim an independently observed process cycle.
 
 A third kind, `upstream_readmission`, was for the ha-mcp add-on. Since 2.21.0 nothing
 produces it (HAMCP-898); an old record can still hold it.
@@ -488,14 +505,18 @@ and audit storage, dependency-index state, and full validation. Apply repeats
 validation before the one permitted `ha_restart(confirm=true)` dispatch.
 Verification requires the durable dispatch record and observed expected
 connection-loss evidence,
-Home Assistant recovery and identity, the same Engineering build and catalog,
-governance and audit persistence, exact upstream readmission and catalog,
-dependency recovery state, post-restart valid configuration, and zero
-fallback. Current connectivity alone never proves a restart.
+Home Assistant recovery and identity, the same Engineering version, build and
+Engineering tool count, healthy governance and audit storage, no failed audit
+write, post-restart valid configuration, and zero fallback. The native restart
+needs Core's own start entry too (HAMCP-644) and no upstream readmission or
+catalog. The number of stored plans and the state of the dependency index are
+recorded, but they do not decide the result (HAMCP-960, HAMCP-961). Current
+connectivity alone never proves a restart.
 
-The two paragraphs above describe the contract with the ha-mcp provider. For a native
+The paragraph on the upstream add-on, and `ha_restart` and the upstream identity and
+admission in the last one, belong to the contract with the ha-mcp provider. For a native
 restart, [the four conditions of D24](#home-assistant-restart-verification-hamcp-644-d24)
-hold, and no ha-mcp version, catalog or admission is read. The outage must be seen
+hold too, and no ha-mcp version, catalog or admission is read. The outage must be seen
 between the send and the task's `evidence_deadline`, 30 minutes after the send. If a
 condition is still open at the deadline, the task ends as `manual_review_required`. A
 later outage does not change that.

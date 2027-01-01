@@ -35,6 +35,7 @@ from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
     NativeOperationalProvider,
     native_provider_evidence,
 )
+from tests.f3_operational_fixtures import product_runtime_values  # noqa: E402
 
 SERVICES = {
     "homeassistant": {"restart": {}, "reload_config_entry": {}},
@@ -105,38 +106,24 @@ class NativeWorkIgnoresTheUpstreamCatalogTests(unittest.TestCase):
         self.assertFalse(provider.get("tool_contract_fingerprints"))
 
 
-RUNTIME = {
-    "server_version": "2.4.2-beta.20",
-    "build_sha": "a" * 40,
-    "registered_tool_count": 74,
-    "engineering_tool_count": 48,
-    "delegated_tool_count": 26,
-    "governance_storage_status": "healthy",
-    "governance_plan_count": 1,
-    "audit_storage_status": "healthy",
-    "audit_write_failures": 0,
-    "dependency_index_state": "valid",
-    "dependency_prewarm_state": "complete",
-    "upstream_version": "7.14.2",
-    "upstream_protocol": "2025-03-26",
-    "upstream_catalog_fingerprint": "catalog-one",
-    "upstream_admission_status": "admitted_exact",
-    "fallback_count": 0,
-}
+RUNTIME = product_runtime_values()
 HOME = {"location_name": "Home", "version": "2026.12.0"}
 UPSTREAM_DRIFT = (
     {"upstream_version": "7.15.0"},
     {"upstream_protocol": "2026-01-01"},
     {"upstream_catalog_fingerprint": "catalog-two"},
     {"upstream_admission_status": "refused"},
-    {"upstream_admission_status": None, "upstream_version": None,
-     "upstream_catalog_fingerprint": None, "upstream_protocol": None},
+    # A plan made while ha-mcp was still there stored all four.
+    {"upstream_admission_status": "admitted_exact", "upstream_version": "7.14.2",
+     "upstream_catalog_fingerprint": "catalog-one", "upstream_protocol": "2025-03-26"},
     # R3: the registered and delegated counts derive from the upstream catalog.
-    # One tool removed, one quarantined into the catalog's count, and every
-    # delegated tool lost, with Engineering identity unchanged.
-    {"registered_tool_count": 73, "delegated_tool_count": 25},
-    {"registered_tool_count": 75, "delegated_tool_count": 27},
-    {"registered_tool_count": 48, "delegated_tool_count": 0},
+    # Each differs from today's snapshot, which delegates nothing, with
+    # Engineering identity unchanged.
+    {"registered_tool_count": RUNTIME["registered_tool_count"] - 1},
+    {"registered_tool_count": RUNTIME["registered_tool_count"] + 1,
+     "delegated_tool_count": 1},
+    {"registered_tool_count": RUNTIME["registered_tool_count"] + 26,
+     "delegated_tool_count": 26},
 )
 
 

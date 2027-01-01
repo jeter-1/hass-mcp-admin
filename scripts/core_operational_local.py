@@ -94,19 +94,6 @@ def id_case(value):
     return "upper" if text == text.upper() else "mixed"
 
 
-# Engineering's own runtime is not running in this lane; the restart check
-# compares Core's identity and the lane's stand-in snapshot against itself.
-HEALTHY_RUNTIME = {
-    "server_version": "lane", "build_sha": "lane", "registered_tool_count": 0,
-    "engineering_tool_count": 0, "delegated_tool_count": 0,
-    "governance_storage_status": "healthy", "governance_plan_count": 0,
-    "audit_storage_status": "healthy", "audit_write_failures": 0,
-    "dependency_index_state": "valid", "dependency_prewarm_state": "complete",
-    "upstream_admission_status": "admitted_exact",
-    "upstream_catalog_fingerprint": "lane", "fallback_count": 0,
-}
-
-
 class Receipt:
     def __init__(self):
         self.checks = []
@@ -135,7 +122,7 @@ async def wait_until(probe, seconds, interval=2.0):
     return None
 
 
-async def exercise(receipt, harness):
+async def exercise(receipt, harness, state_dir):
     from ha_mcp_engineering.clients import HomeAssistantRestClient
     from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient
     from ha_mcp_engineering.governance.operational import (
@@ -150,6 +137,8 @@ async def exercise(receipt, harness):
         NATIVE_RELOAD_DOMAINS,
         NativeOperationalProvider,
     )
+    from core_tool_coverage_lane import governance_runtime
+    from ha_mcp_engineering.ha_core_readmission.runtime import CoreRuntime
 
     token = await harness.bootstrap_disposable_admin()
     configured = harness.settings(token)
@@ -161,12 +150,16 @@ async def exercise(receipt, harness):
         observed=observed.get("version"),
     )
     native = NativeOperationalProvider(websocket)
+    # The product's own runtime values, from a store and an index of this lane.
+    # No Core authority is configured here, so the index stays unbuilt.
+    with governance_runtime(configured, CoreRuntime(), state_dir) as service:
+        runtime_snapshot = service.lifecycle_gateway.runtime_snapshot
     lifecycle = OperationalLifecycleGateway(
         rest, websocket,
         configuration_validator=GovernanceRuntime._configuration_validator(
             rest, websocket
         ),
-        runtime_snapshot=lambda: dict(HEALTHY_RUNTIME),
+        runtime_snapshot=runtime_snapshot,
         process_instance_id="operational-lane",
         native=native,
     )
@@ -397,7 +390,11 @@ def main(argv=None):
     try:
         start_core(run_dir, run_id, args.memory)
         import real_ha_contract_tests as harness
-        asyncio.run(exercise(receipt, harness))
+        from core_registry_contract_lane import signed_reference_regime
+        # The lane's Core runtime gets no authority; nothing may be admitted on
+        # capability checks either.
+        with signed_reference_regime():
+            asyncio.run(exercise(receipt, harness, run_dir / "engineering"))
     except Exception as exc:  # noqa: BLE001 - the receipt names class and frames only
         frames = [
             f"{Path(f.filename).name}:{f.lineno}:{f.name}"

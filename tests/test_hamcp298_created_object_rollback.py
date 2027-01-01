@@ -29,6 +29,7 @@ from ha_mcp_engineering.governance.policy import (  # noqa: E402
     evaluate_change_policy,
 )
 
+from tests.f3_operational_fixtures import SendsAndDrops  # noqa: E402
 import tests.hamcp155_fixtures as fixtures  # noqa: E402
 from tests.hamcp155_fixtures import (  # noqa: E402
     ConfigurationDeleteServiceTestCase,
@@ -43,6 +44,10 @@ def _with_created_at(original):
         return original(entity_id, **changes)
 
     return build
+
+
+def sends_configuration(method, path):
+    return method != "GET" and "/config/automation/config/" in str(path)
 
 
 class CreatedObjectRollbackTestCase(ConfigurationDeleteServiceTestCase):
@@ -429,6 +434,46 @@ class MixedPlanTests(CreatedObjectRollbackTestCase):
         )
         self.assertEqual(self.config_rest.configs["automation"]["existing"], self.ORIGINAL)
         self.assertNotIn("new_one", self.config_rest.configs["automation"])
+
+    async def test_every_send_of_a_plan_drops_the_index(self):
+        """2.21.1 test 9 (HAMCP-962): create, update, restore, delete."""
+
+        steps = SendsAndDrops(self)
+        steps.watch(self.config_rest, "request", sends_configuration)
+        created = await self.mixed()
+        steps.assert_each_send_dropped(2)
+        steps.clear()
+        rollback = await self.service.rollback_change(created["plan_id"])
+        self.assertEqual([], steps, "planning sends and drops nothing")
+        plan = self.service.get_plan(rollback["rollback_plan_id"])
+        await self.approve(plan)
+        result = await self.apply(plan)
+        self.assertEqual(result["task_state"], "succeeded_verified", result)
+        steps.assert_each_send_dropped(2)
+
+    async def test_a_send_with_an_unclear_answer_drops_the_index(self):
+        """2.21.1 test 9 (HAMCP-962): the write landed, the answer was lost."""
+
+        created = await self.mixed()
+        rollback = await self.service.rollback_change(created["plan_id"])
+        plan = self.service.get_plan(rollback["rollback_plan_id"])
+        await self.approve(plan)
+        real = self.config_rest.request
+
+        async def lost(method, path, **kwargs):
+            answer = await real(method, path, **kwargs)
+            if method == "POST" and sends_configuration(method, path):
+                raise TimeoutError()
+            return answer
+
+        steps = SendsAndDrops(self)
+        with mock.patch.object(self.config_rest, "request", lost):
+            steps.watch(self.config_rest, "request", sends_configuration)
+            await self.apply(plan)
+        self.assertEqual(
+            self.config_rest.configs["automation"]["existing"], self.ORIGINAL
+        )
+        self.assertEqual(["send", "drop"], steps[:2])
 
     async def test_stale_prerequisite_restore_excludes_the_delete(self):
         created = await self.mixed()

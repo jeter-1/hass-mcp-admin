@@ -652,6 +652,25 @@ class GovernanceRuntime:
             return None
         return self.service.start_historical_validation()
 
+    def plan_storage_summary(self) -> dict[str, Any]:
+        """Plan storage status and plan count, without the history scan.
+
+        HAMCP-959: a restart takes these two values on the event loop, so they
+        come from the plan store's own index. ``health_summary`` stays the full
+        read. A store that cannot be read is ``error``, never healthy.
+        """
+
+        if self.service is None:
+            return {"storage_status": "error", "total_plans": 0}
+        try:
+            health = self.service.repository.health()
+        except ChangePlanStorageError:
+            return {"storage_status": "error", "total_plans": 0}
+        return {
+            "storage_status": health["status"],
+            "total_plans": health["total_plans"],
+        }
+
     def health_summary(
         self,
         *,

@@ -39,6 +39,7 @@ from ha_mcp_engineering.governance.task_models import (  # noqa: E402
     ExecutionTaskState,
 )
 
+from tests.f3_operational_fixtures import SendsAndDrops  # noqa: E402
 from tests.hamcp106_fixtures import (  # noqa: E402
     ACCEPTANCE,
     LIST_COMMAND,
@@ -141,6 +142,15 @@ class PositiveTests(_Base):
                 )
                 after = metadata(self.ws.row(ACCEPTANCE))
                 self.assertEqual(after, {**before, field: value})
+
+    async def test_the_update_drops_the_index(self):
+        """2.21.1 test 9 (HAMCP-962): dashboard metadata."""
+
+        steps = SendsAndDrops(self)
+        steps.watch(self.ws, "command", lambda sent: sent["type"] == UPDATE_COMMAND)
+        _created, result = await self.applied(url_path=ACCEPTANCE, title="Changed")
+        self.assertEqual("succeeded_verified", result["task_state"], result)
+        steps.assert_each_send_dropped(1)
 
     async def test_all_four_fields_in_one_update(self):
         _created, result = await self.applied(url_path=ACCEPTANCE, **ACCEPTANCE_CHANGE)

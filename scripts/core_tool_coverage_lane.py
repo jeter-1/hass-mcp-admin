@@ -66,17 +66,6 @@ TERMINAL_TASK_STATES = frozenset({
 # A restart also waits for Core to boot and for the recovery gate's backoff and
 # confirmations before anything may be read (HAMCP-732).
 APPLY_DEADLINE_SECONDS = {"backup": 600, "restart": 600, "default": 90}
-# Core's own lifecycle snapshot is compared before and after a restart. The
-# lane's Engineering process does not restart, so its stand-in stays constant.
-LANE_RUNTIME_SNAPSHOT = {
-    "server_version": "lane", "build_sha": "lane", "registered_tool_count": 0,
-    "engineering_tool_count": 0, "delegated_tool_count": 0,
-    "governance_storage_status": "healthy", "governance_plan_count": 0,
-    "audit_storage_status": "healthy", "audit_write_failures": 0,
-    "dependency_index_state": "valid", "dependency_prewarm_state": "complete",
-    "upstream_admission_status": "admitted_exact",
-    "upstream_catalog_fingerprint": "lane", "fallback_count": 0,
-}
 
 
 class ToolCallRefused(AssertionError):
@@ -229,12 +218,17 @@ def governance_runtime(configured: Any, core_runtime: Any, directory: Path):
     """Compose governance as ``application.py`` does, in a lane-owned store.
 
     The registered governance tools read the module-level ``GOVERNANCE``;
-    the lane patches it with this runtime for the duration of the block.
+    the lane patches it with this runtime for the duration of the block, and
+    the dependency index with one of its own, so a restart plan and its proof
+    see the product's own runtime values and a real index (HAMCP-961).
     """
 
+    from ha_mcp_engineering import dependency as dependency_package
+    from ha_mcp_engineering.application import operational_runtime_snapshot
     from ha_mcp_engineering.audit import AuditLogger
     from ha_mcp_engineering.clients import HomeAssistantRestClient
     from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient
+    from ha_mcp_engineering.dependency.runtime import DependencyAnalysisRuntime
     from ha_mcp_engineering.governance.runtime import GovernanceRuntime
     from ha_mcp_engineering.providers.core_dashboard import (
         CoreDashboardProvider,
@@ -259,13 +253,24 @@ def governance_runtime(configured: Any, core_runtime: Any, directory: Path):
             reads,
         ),
     )
+    dependency = DependencyAnalysisRuntime()
+    dependency.configure(
+        HomeAssistantRestClient(settings),
+        HomeAssistantWebSocketClient(settings),
+        secret=settings.access_secret,
+        timeout=settings.ha_timeout_seconds,
+        core_runtime=core_runtime,
+    )
+    audit = AuditLogger(settings.audit_path, settings.access_secret)
     runtime = GovernanceRuntime()
     runtime.configure(
         settings,
-        AuditLogger(settings.audit_path, settings.access_secret),
+        audit,
         HomeAssistantRestClient(settings),
         HomeAssistantWebSocketClient(settings),
-        runtime_snapshot=lambda: dict(LANE_RUNTIME_SNAPSHOT),
+        runtime_snapshot=lambda: operational_runtime_snapshot(
+            audit, core_runtime, runtime, dependency
+        ),
         dashboard_provider=GovernedDashboardProvider(
             dashboards,
             CoreDashboardSaver(
@@ -276,8 +281,24 @@ def governance_runtime(configured: Any, core_runtime: Any, directory: Path):
         core_runtime=core_runtime,
     )
     service = runtime.require()
-    with patch.object(governance_tools, "GOVERNANCE", runtime):
+    with patch.object(governance_tools, "GOVERNANCE", runtime), \
+            patch.object(dependency_package, "DEPENDENCY_ANALYSIS", dependency):
         yield service
+
+
+async def built_index_state() -> str:
+    """Build the lane's dependency index as a reader does; its state after."""
+
+    from ha_mcp_engineering import dependency as dependency_package
+
+    await dependency_package.DEPENDENCY_ANALYSIS.require().index.get()
+    return index_state()
+
+
+def index_state() -> str:
+    from ha_mcp_engineering import dependency as dependency_package
+
+    return dependency_package.DEPENDENCY_ANALYSIS.health()["build_state"]
 
 
 async def recovery_pass(service: Any, trigger: str) -> None:
@@ -768,6 +789,8 @@ async def run_restart_apply(
     disposable Core. The lane runs the runtime's own supervisor, as production
     does: only that brings Core authority back after the restart. The store is
     this function's own, so every child and lock in it belongs to this restart.
+    The dependency index is built before the plan; the outage drops it, and the
+    restart must verify all the same (HAMCP-961).
     """
 
     emit = emit or (lambda line: print(line, flush=True))
@@ -776,6 +799,8 @@ async def run_restart_apply(
         with tempfile.TemporaryDirectory(prefix="hamcp697-tool-restart-") as directory:
             with governance_runtime(configured, core_runtime, Path(directory)) as service:
                 await recovery_pass(service, "startup")
+                before = await built_index_state()
+                _check(before == "valid", "restart_index_built", state=before)
                 outcome = await _governed(
                     core_runtime, service, "create_home_assistant_restart_plan",
                     {"expiration_minutes": 30}, deadline="restart",
@@ -786,6 +811,8 @@ async def run_restart_apply(
                 _check(dispatches == [1], "restart_dispatched_once", dispatches=dispatches)
                 held = len(service.f3_runtime.locks.records())
                 _check(held == 0, "restart_holds_no_lock", lock_count=held)
+                after = index_state()
+                _check(after == "invalidated", "restart_dropped_the_index", state=after)
         _check(not supervisor.done(), "core_supervisor_running")
     except AssertionError as exc:
         emit(failure_line(exc))
