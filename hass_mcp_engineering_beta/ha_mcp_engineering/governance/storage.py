@@ -906,11 +906,45 @@ class ChangePlanRepository:
         if plan_id in self._set_aside.plan_ids:
             raise ChangePlanStorageError("Governance record is set aside")
 
+    def _folder_entries(self, root: Path) -> Iterator[os.DirEntry[str]]:
+        """HAMCP-920: list one plan folder; a listing that fails is kept in mind.
+
+        It fails for one reader, but the index must not go on answering for the
+        others: its mark is withdrawn, so the next look lists the folder again.
+        Only the listing itself is meant. What the reader does with an entry,
+        such as reading that record, raises in the reader and not in here.
+        """
+
+        try:
+            with os.scandir(root) as entries:
+                yield from entries
+        except OSError:
+            self._withdraw_navigation_mark()
+            raise
+
+    def _listed_records(self, root: Path) -> list[Path]:
+        """HAMCP-920: the record files of one folder, as ``glob`` names them.
+
+        ``Path.glob`` hides a listing that fails, also one that fails half
+        way: the folder then looks empty. Here that is a storage error.
+        """
+
+        try:
+            return [
+                root / entry.name
+                for entry in self._folder_entries(root)
+                if entry.name.endswith(".json")
+            ]
+        except OSError as exc:
+            raise ChangePlanStorageError(
+                "Unable to list governance storage"
+            ) from exc
+
     def _record_paths(self) -> list[Path]:
         paths = [
             path
             for root in (self.root, self.operational_root)
-            for path in sorted(root.glob("*.json"))
+            for path in sorted(self._listed_records(root))
             if not self._left_out(path)
         ]
         identifiers = [path.stem for path in paths]
@@ -934,6 +968,19 @@ class ChangePlanRepository:
 
     def _mark_navigation_current(self) -> None:
         self._observed_directory_token = self._directory_token()
+
+    def _withdraw_navigation_mark(self) -> None:
+        """HAMCP-920: not current until a rebuild has listed both folders.
+
+        The entries stay. Under the lock, so an own edit that is running, and
+        that listed nothing, does not set the mark again right afterwards.
+        Counted, also when there was no mark, so ``collect_health`` sees that
+        its own listing may be older than this failure.
+        """
+
+        with self._lock:
+            self._observed_directory_token = None
+            self.index_invalidation_count += 1
 
     def _directory_token_current(self) -> bool:
         """HAMCP-738 D1a (G7, G11): whether no directory change is unseen.
@@ -980,7 +1027,7 @@ class ChangePlanRepository:
             and path.stem not in self._unread
             and not self._refused_by_last_scan(path)
             for root in (self.root, self.operational_root)
-            for path in root.glob("*.json")
+            for path in self._listed_records(root)
         )
 
     def _reset_navigation_index(self) -> None:
@@ -1004,12 +1051,14 @@ class ChangePlanRepository:
         self, *, count_full_history_scan: bool
     ) -> tuple[list[ChangePlan], dict[str, int]]:
         with self._lock:
-            earlier = dict(self._entries)
-            self._reset_navigation_index()
             if count_full_history_scan:
                 self.full_history_scan_count += 1
             deserialized_before = self.records_deserialized
+            # Listed before the index is emptied: a listing that fails leaves
+            # the last good index, and its mark is withdrawn.
             paths = self._record_paths()
+            earlier = dict(self._entries)
+            self._reset_navigation_index()
             plans: list[ChangePlan] = []
             for path in paths:
                 stamp = file_stamp(path)
@@ -1124,16 +1173,15 @@ class ChangePlanRepository:
                     return False
                 paths: set[str] = set()
                 for root in (self.root, self.operational_root):
-                    with os.scandir(root) as entries:
-                        paths.update(
-                            str(Path(entry.path))
-                            for entry in entries
-                            if entry.name.endswith(".json")
-                            and not self._left_out(Path(entry.path))
-                            # HAMCP-830: noted as unusable, so not read.
-                            and entry.name.removesuffix(".json")
-                            not in self._lost
-                        )
+                    paths.update(
+                        str(Path(entry.path))
+                        for entry in self._folder_entries(root)
+                        if entry.name.endswith(".json")
+                        and not self._left_out(Path(entry.path))
+                        # HAMCP-830: noted as unusable, so not read.
+                        and entry.name.removesuffix(".json")
+                        not in self._lost
+                    )
                 if len(paths) != len(evidence) or paths != {
                     observed.path for observed in evidence.values()
                 }:
@@ -1592,7 +1640,8 @@ class ChangePlanRepository:
         For the acknowledgement view when the projection index is stale: a
         navigation rebuild would quarantine corrupt records (R1-M1), so this
         reads each record without quarantine and leaves an unreadable one in
-        place.
+        place. Only a folder that cannot be listed has an effect: it withdraws
+        the index's mark, as for each reader (HAMCP-920).
         """
         with self._lock:
             plans: list[ChangePlan] = []
@@ -1718,10 +1767,17 @@ class ChangePlanRepository:
         could not be moved before is not tried again here.
         """
         generation, directory = self.generation, self._directory_token()
+        invalidations = self.index_invalidation_count
 
         def check() -> None:
             checkpoint()
-            if self.generation != generation or self._directory_token() != directory:
+            if (
+                self.generation != generation
+                or self._directory_token() != directory
+                # HAMCP-920: a listing failed for another reader meanwhile. The
+                # one of this collection may be older, so it proves nothing.
+                or self.index_invalidation_count != invalidations
+            ):
                 raise PlanHealthSnapshotSuperseded("health_snapshot_superseded")
 
         staged = copy(self)
@@ -1733,39 +1789,38 @@ class ChangePlanRepository:
         refused: dict[Path, Any] = {}
         self.full_history_scan_count += 1
         for root in (self.root, self.operational_root):
-            with os.scandir(root) as entries:
-                for entry in entries:
-                    await asyncio.sleep(0)
+            for entry in self._folder_entries(root):
+                await asyncio.sleep(0)
+                check()
+                path = Path(entry.path)
+                if not entry.name.endswith(".json") or self._left_out(path):
+                    continue
+                watch(path)
+                stamp = file_stamp(path)
+                damaged = partial(corrupt.__setitem__, path, stamp)
+                try:
+                    with self._lock:
+                        plan = self._load(
+                            path, quarantine_corrupt=False,
+                            before_quarantine=damaged, evidence=evidence,
+                            reuse_terminal=reuse_terminal,
+                        )
+                except ChangePlanStorageError as exc:
                     check()
-                    path = Path(entry.path)
-                    if not entry.name.endswith(".json") or self._left_out(path):
-                        continue
-                    watch(path)
-                    stamp = file_stamp(path)
-                    damaged = partial(corrupt.__setitem__, path, stamp)
-                    try:
-                        with self._lock:
-                            plan = self._load(
-                                path, quarantine_corrupt=False,
-                                before_quarantine=damaged, evidence=evidence,
-                                reuse_terminal=reuse_terminal,
-                            )
-                    except ChangePlanStorageError as exc:
-                        check()
-                        if exc.file_refused:
-                            refused[path] = stamp
-                        else:
-                            staged._keep_unread(path, self._entries)
-                        continue
-                    check()
-                    if plan is None:
-                        raise ChangePlanStorageError("Governance record is missing")
-                    if (plan.plan_id in staged._entries
-                            or plan.plan_id in staged._unread
-                            or path != self._path_for_plan(plan)):
-                        raise ChangePlanStorageError("Ambiguous governance record identifier")
-                    staged._put_entry(plan, count_update=False)
-                    plans.append(plan)
+                    if exc.file_refused:
+                        refused[path] = stamp
+                    else:
+                        staged._keep_unread(path, self._entries)
+                    continue
+                check()
+                if plan is None:
+                    raise ChangePlanStorageError("Governance record is missing")
+                if (plan.plan_id in staged._entries
+                        or plan.plan_id in staged._unread
+                        or path != self._path_for_plan(plan)):
+                    raise ChangePlanStorageError("Ambiguous governance record identifier")
+                staged._put_entry(plan, count_update=False)
+                plans.append(plan)
         if evidence is not None:
             self.health_record_memo.prune(
                 {observed.path for observed in evidence.values()}

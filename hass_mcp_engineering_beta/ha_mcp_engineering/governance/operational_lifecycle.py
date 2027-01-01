@@ -1833,6 +1833,24 @@ class OperationalLifecycleGateway:
                     "redispatch_performed": False,
                 },
             }
+        storage_status = runtime.get("governance_storage_status")
+        if target_class == "other_addon" and storage_status not in (
+            "healthy", "degraded",
+        ):
+            # HAMCP-959: the health of the plan store is no part of this
+            # proof, so a damaged record does not hold it; the evidence names
+            # the status. A store that gives no usable status is read again.
+            return {
+                "status": "pending",
+                "mismatch_fields": ["governance_storage"],
+                "evidence": {
+                    "addon": current,
+                    "target_class": target_class,
+                    "provider_response_received": provider_response_received,
+                    "governance_storage_healthy": False,
+                    "redispatch_performed": False,
+                },
+            }
         return {
             "status": "verified",
             "mismatch_fields": [],
@@ -1845,6 +1863,11 @@ class OperationalLifecycleGateway:
                 "version_unchanged": current.get("version")
                 == expected.get("version"),
                 "running": True,
+                **(
+                    {"governance_storage_status": storage_status}
+                    if target_class == "other_addon"
+                    else {}
+                ),
                 "redispatch_performed": False,
             },
         }
@@ -1984,9 +2007,9 @@ class OperationalLifecycleGateway:
         if start_evidence["status"] != "found":
             mismatch.append("restart_evidence")
         expected_runtime = baseline.get("runtime")
-        # The registered and delegated counts derive from the upstream
-        # catalog; a native restart compares only Engineering-owned identity
-        # (R3).  ``restart_addon`` keeps its exact gate elsewhere.
+        # Home Assistant's restart compares Engineering's version, build and
+        # own tool count (R3).  Engineering's own restart also compares the
+        # registered and delegated counts (``_engineering_runtime_ready``).
         if not isinstance(expected_runtime, dict) or any(
             runtime.get(field) != expected_runtime.get(field)
             for field in (
@@ -2019,26 +2042,12 @@ class OperationalLifecycleGateway:
             mismatch.append("governance_storage")
         if runtime_checks["audit_storage_status"] != "healthy":
             mismatch.append("audit_storage")
-        planned_runtime = baseline.get("runtime", {})
-        if (
-            not isinstance(runtime_checks["governance_plan_count"], int)
-            or runtime_checks["governance_plan_count"]
-            < int(planned_runtime.get("governance_plan_count") or 0)
-        ):
-            mismatch.append("governance_persistence")
+        # The plan count is reported, not compared: ended plans are removed by
+        # age, so a healthy store can hold fewer (HAMCP-960). The dependency
+        # index is dropped by the outage itself and rebuilt by its next
+        # reader, so its two states are reported too (HAMCP-961).
         if runtime_checks["audit_write_failures"] != 0:
             mismatch.append("audit_continuity")
-        if (
-            runtime_checks["dependency_index_state"]
-            not in {
-                "valid",
-                "stale_refreshing",
-                "stale_available",
-                "refresh_failed_stale_available",
-            }
-            or runtime_checks["dependency_prewarm_state"] != "complete"
-        ):
-            mismatch.append("dependency_index_recovery")
         if runtime_checks["fallback_count"] not in {0, None}:
             mismatch.append("fallback")
         return {
@@ -2376,13 +2385,10 @@ def _engineering_runtime_ready(
         for field in identity_fields
     ):
         return False
-    planned_count = planned.get("governance_plan_count")
-    current_count = current.get("governance_plan_count")
+    # HAMCP-960: the start removes ended plans by age, so the plan count is no
+    # part of this proof.
     return (
-        isinstance(planned_count, int)
-        and isinstance(current_count, int)
-        and current_count >= planned_count
-        and current.get("governance_storage_status") == "healthy"
+        current.get("governance_storage_status") == "healthy"
         and current.get("audit_storage_status") == "healthy"
         and current.get("audit_write_failures") == 0
         and current.get("fallback_count") == 0

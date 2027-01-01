@@ -40,7 +40,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from typing import Any, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable
 from unittest import mock
 
 
@@ -250,6 +250,10 @@ BOUNDS: dict[str, int] = {
     "list_execution_tasks state": 0,
     "list_execution_tasks terminal_outcome": 0,
     "list_execution_tasks plan_id": 0,
+    # HAMCP-959: the apply of a restart, with the product's own runtime
+    # values (29 and 28 on CI_HOUSE). It took them from a read of every plan.
+    "own restart apply": PAGE_LIMIT,
+    "Home Assistant restart apply": PAGE_LIMIT,
     # HAMCP-805 (E3): the dependency index build and the integrity read on
     # the house-scale dependency model (tests.hamcp805_dependency_house).
     # Neither reads the plan or task store, so k is 0 and the count bound
@@ -583,6 +587,43 @@ class WritePathCountTests(_HouseCase):
                 self.assertPinned(name, await self.measure(recovery))
 
 
+async def restart_applies(house: House) -> AsyncIterator[tuple[str, Any]]:
+    """HAMCP-959: each restart's apply, to be run before the next is asked for.
+
+    Making the plan reads every open plan (HAMCP-887) and is not in the step.
+    """
+
+    async def applied(plan: dict[str, Any]) -> None:
+        result = await house.apply(plan)
+        if result["task_state"] != "observing":
+            raise AssertionError(f"the restart was not sent: {result['task_state']}")
+
+    await house.admit_restarts()
+    own = await house.approved_restart("self")
+    yield "own restart apply", lambda: applied(own)
+    # Its new process ends it, which frees the locks the next one needs.
+    house.lifecycle.process_instance_id = "synthetic-process-after-the-restart"
+    for _ in range(4):
+        house.tick(60)
+        await house.recovery_pass("periodic")
+        plan = house.service.repository.get(own["plan_id"])
+        if plan.status.value == "applied":
+            break
+    else:
+        raise AssertionError(f"the own restart did not verify: {plan.status.value}")
+    core = await house.approved_restart()
+    yield "Home Assistant restart apply", lambda: applied(core)
+
+
+class RestartApplyCountTests(_HouseCase):
+    async def test_restart_applies(self) -> None:
+        async for name, apply in restart_applies(self.house):
+            with self.subTest(name):
+                self.assertPinned(
+                    name, await self.measure(lambda _house, _client: apply())
+                )
+
+
 # Every measured path, in the order the tests measure it.
 MEASURED = (
     "startup: service constructed",
@@ -593,6 +634,8 @@ MEASURED = (
     "apply (new task save)",
     "30 s pass 1",
     "30 s pass 2",
+    "own restart apply",
+    "Home Assistant restart apply",
     *DEPENDENCY_PATHS,
 )
 

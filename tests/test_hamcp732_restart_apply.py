@@ -13,13 +13,14 @@ restart, which is what Home Assistant does.
 from __future__ import annotations
 
 import asyncio
-from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from ha_mcp_engineering.dependency.runtime import DependencyAnalysisRuntime
 from ha_mcp_engineering.errors import (
     ErrorCode,
     GovernanceError,
@@ -33,6 +34,9 @@ from ha_mcp_engineering.ha_core_readmission.runtime import (
 )
 from ha_mcp_engineering.request_context import mark_provider_frame_written
 from tests import test_f3_runtime_integration as integration
+from tests.f3_operational_fixtures import ProductRuntimeSnapshot, StoreReads
+from tests.hamcp209_fixtures import SyntheticRest, SyntheticWebSocket
+from tests.hamcp805_dependency_house import DependencyHouse, DependencyHouseSize
 from tests.support.core_gate import reconcile_through_gate
 from tests.support.core_signed_reference_required import signed_reference_required
 from tests import test_hamcp644_restart_start_evidence as start_evidence
@@ -775,6 +779,10 @@ class _RealGatewayFixture(_SentRestartFixture):
 
     The fixture gateway of the other cases reports the outage by itself, so it
     cannot show that an outage alone is not success.
+
+    The plan's baseline and the check take their runtime values from the
+    product's own function, over this fixture's plan store and over a dependency
+    index that is built before the restart and hears of a lost Core connection.
     """
 
     async def asyncSetUp(self):
@@ -802,14 +810,59 @@ class _RealGatewayFixture(_SentRestartFixture):
 
         self.rest = Rest()
         real = start_evidence.gateway(self.rest)
-        real.runtime_snapshot = lambda: deepcopy(self.lifecycle.runtime)
+        await self.build_index()
+        real.runtime_snapshot = self.snapshot = ProductRuntimeSnapshot(
+            Path(self.temp.name), service=self.service, dependency=self.dependency
+        )
+        planning = self.lifecycle.planning_evidence
+
+        async def planned(operation, target, **kwargs):
+            self.lifecycle.runtime = self.snapshot()
+            return await planning(operation, target, **kwargs)
+
+        self.lifecycle.planning_evidence = planned
         real.configuration_validation = validation
-        self.lifecycle.verify_home_assistant_restart = real.verify_home_assistant_restart
+        self.checks = []
+
+        async def verify(**kwargs):
+            self.checked_baseline = kwargs["baseline"]
+            self.checks.append(await real.verify_home_assistant_restart(**kwargs))
+            return self.checks[-1]
+
+        self.lifecycle.verify_home_assistant_restart = verify
         interval = patch.object(
             operational_lifecycle, "RESTART_DISRUPTION_PROBE_INTERVAL_SECONDS", 0
         )
         interval.start()
         self.addCleanup(interval.stop)
+
+    async def build_index(self):
+        """A complete index, dropped by the listener the product registers."""
+
+        house = DependencyHouse(
+            DependencyHouseSize(states=60, registry=80, automations=5)
+        )
+        self.dependency = DependencyAnalysisRuntime()
+        self.dependency.configure(
+            SyntheticRest(house),
+            SyntheticWebSocket(house),
+            secret="synthetic",
+            core_runtime=self.authority.core,
+        )
+        self.addAsyncCleanup(self.dependency.shutdown)
+        index = self.dependency.require().index
+        # Reads of the synthetic house need no Core lease.
+        index.build_scope = None
+
+        async def reachable():
+            return None
+
+        index.configure_prewarm(enabled=True)
+        self.assertTrue(await index.prewarm(reachable))
+
+    def index_states(self):
+        values = self.snapshot()
+        return values["dependency_index_state"], values["dependency_prewarm_state"]
 
     def started(self, seconds):
         """Core's own start entry, ``seconds`` from the send."""
@@ -924,6 +977,121 @@ class RetiredOutageTests(_OutageCases, _RealGatewayFixture):
         self.assertEqual(0, self.config_reads)
         await self.restore_core()
         return result, declaration
+
+    async def test_the_outage_drops_the_index_and_the_restart_still_verifies(self):
+        """2.21.1 test 3 (HAMCP-961): nobody has to read the index first."""
+
+        self.assertEqual(("valid", "complete"), self.index_states())
+        result, declaration = await self.restart_with_outage()
+        self.assertEqual("invalidated", self.index_states()[0])
+        self.entries = [self.started(20)]
+        await self.assert_verifies(result, declaration)
+        # The proof reports the state it saw; it did not wait for a new index.
+        self.assertEqual(
+            "invalidated",
+            self.checks[-1]["evidence"]["runtime_checks"]["dependency_index_state"],
+        )
+        self.assertEqual("invalidated", self.index_states()[0])
+
+    async def ended_plan(self):
+        plan = await self._grant(
+            await self.service.create_reload_plan(reload_target="automation")
+        )
+        done = await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual("succeeded_verified", done["task_state"])
+        self.lifecycle.dispatch_count = 0
+
+    async def test_one_plan_fewer_at_the_check_still_verifies(self):
+        """2.21.1 test 2b (HAMCP-960): ended plans are removed by their age."""
+
+        # The restart plan records the count before it is itself stored, so two
+        # ended plans have to go for the check to see one fewer.
+        await self.ended_plan()
+        await self.ended_plan()
+        planned = self.snapshot()["governance_plan_count"]
+        result, declaration = await self.restart_with_outage()
+        # Core's retirements are in real time, so only the cleanup is late.
+        late = self.clock.value + timedelta(days=91)
+        with patch.object(self.service, "now", lambda: late):
+            self.service.run_retention_cleanup()
+        self.assertEqual(planned - 1, self.snapshot()["governance_plan_count"])
+        # The index is back, so the count is the only thing that differs.
+        await self.dependency.require().index.get()
+        self.entries = [self.started(20)]
+        await self.assert_verifies(result, declaration)
+        baseline = self.checked_baseline["runtime"]["governance_plan_count"]
+        checks = self.checks[-1]["evidence"]["runtime_checks"]
+        self.assertEqual(
+            (planned, planned - 1), (baseline, checks["governance_plan_count"])
+        )
+
+    async def restart_steps(self, ended):
+        """What each step of one restart reads, after ``ended`` ended plans."""
+
+        for _ in range(ended):
+            await self.ended_plan()
+        steps = {
+            name: StoreReads(self.service)
+            for name in ("snapshot", "planning", "apply", "check")
+        }
+        with steps["snapshot"]:
+            self.snapshot()
+        with steps["planning"]:
+            created = await self.service.create_home_assistant_restart_plan()
+        plan = await self._grant(created)
+        with steps["apply"]:
+            result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        await self.sweep()
+        await self.restore_core()
+        self.entries = [self.started(20)]
+        (declaration,) = self.runtime.children.declarations_for_task(result["task_id"])
+        with steps["check"]:
+            for _ in range(12):
+                if self.child(declaration).terminal:
+                    break
+                await self.sweep(seconds=60)
+        self.assertEqual("succeeded_verified", self.state(result))
+        self.assertGreater(steps["check"].plans, 0)
+        return steps
+
+    async def test_a_restart_reads_the_same_records_in_any_store(self):
+        """2.21.1 test 1 (HAMCP-959); the first store has no ended plan."""
+
+        small = await self.restart_steps(0)
+        await self.asyncTearDown()
+        await self.asyncSetUp()
+        larger = await self.restart_steps(6)
+        for step, reads in larger.items():
+            with self.subTest(step=step, small=small[step].records):
+                self.assertEqual((0, 0), (reads.scans, reads.rebuilds))
+                self.assertEqual(small[step].plans, reads.plans)
+                # The sweep's walk over earlier children meets the waiting one
+                # once more or not, by the order of their random ids.
+                self.assertIn(
+                    reads.tasks - small[step].tasks,
+                    {0, 1} if step == "check" else {0},
+                )
+        self.assertEqual((0, 0), larger["snapshot"].records)
+        self.assertEqual((0, 0), larger["planning"].records)
+
+    async def test_a_damaged_store_or_a_failed_audit_write_never_verifies(self):
+        """2.21.1 test 4: what the proof still compares."""
+
+        result, declaration = await self.restart_with_outage()
+        await self.dependency.require().index.get()
+        self.entries = [self.started(20)]
+        real = self.service.repository.health
+        with patch.object(
+            self.service.repository, "health",
+            lambda **kwargs: {**real(**kwargs), "status": "degraded"},
+        ):
+            await self.assert_waits(result, declaration)
+        self.assertEqual(["governance_storage"], self.checks[-1]["mismatch_fields"])
+        with patch.object(self.snapshot.audit, "write_failures", 1):
+            await self.assert_waits(result, declaration)
+        self.assertIn("audit_continuity", self.checks[-1]["mismatch_fields"])
+        # They were all that was missing.
+        await self.assert_verifies(result, declaration)
 
     async def test_a_refused_login_is_no_outage_even_with_a_start_entry(self):
         self.close_cause = "auth_failed"

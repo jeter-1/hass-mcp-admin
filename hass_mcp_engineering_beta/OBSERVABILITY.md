@@ -2033,20 +2033,21 @@ add-on starts by itself after a restore. Never delete a stored record or its
 quarantine copy. The full list is in `docs/GOVERNED_EXECUTION_RECOVERY.md`,
 "Stored records that cannot be read at a start".
 
-**Before a downgrade to 2.4.2-beta.25.** 2.4.2-beta.25 is the only version that
-2.4.2-beta.26 supports going back to, and only when all three conditions of step
+**Before a downgrade to 2.4.2-beta.26.** 2.4.2-beta.26 is the only version that
+2.4.2-beta.27 supports going back to, and only when all three conditions of step
 4 are met. In every other case the way back is the whole add-on backup made
 before the update. Restore an add-on backup only when more than 24 hours have
 passed since that backup finished. If not, stop the add-on and wait before you
-restore. The add-on starts by itself after a restore. If you need 2.4.2-beta.24, go to 2.4.2-beta.25 first and then
-follow the rollback section of its release notes. 2.4.2-beta.25 cannot check or
-release a native add-on operation, so wait until recovery has finished:
+restore. The add-on starts by itself after a restore. If you need 2.4.2-beta.25,
+go to 2.4.2-beta.26 first, meet the same three conditions there, and then follow
+the rollback section of its release notes: 2.4.2-beta.25 cannot check or release
+a native add-on operation, so wait until recovery has finished.
 
 1. Approve and apply nothing new.
 2. Call `get_server_health` with `detail="compact"` and read
    `governance.f3.downgrade_inventory`.
-3. If `native_addon_holds` is not 0, release here what can be released: an older
-   version cannot do it.
+3. If `native_addon_holds` is not 0, release here what can be released:
+   2.4.2-beta.25 and older cannot do it.
 4. Stop the add-on only while all three are true:
    - `status` is `drained`; `pending` lists what is still open, per kind;
    - `native_addon_holds` is 0;
@@ -2070,11 +2071,12 @@ A later change makes the answer stale (`checked_at` says when it was read). No
 answer, an error, an answer without the inventory and `not_checked` all mean
 "not drained": wait and ask again. `permanent_holds` counts complete holds that
 recovery never ends, also that of a verified change whose plan is gone (perhaps
-an undo). They do not block the downgrade, because 2.4.2-beta.25 keeps them,
+an undo). They do not block the downgrade, because the older version keeps them,
 except those that `native_addon_holds` counts. An undetermined lock does block
 it.
 
-**Native add-on operations and an older version.** This table is what tests of
+**Native add-on operations and an older version.** 2.4.2-beta.26 treats them as
+this version does. For the two versions before it, this table is what tests of
 the shipped code of both versions showed. It is not a promise for 2.4.2-beta.24:
 only the records of add-on restarts were tested with it. Neither version sends
 such an operation again.
@@ -2098,9 +2100,10 @@ such an operation again.
   hold stays, governed restarts of that one add-on are refused with
   `lock_conflict`, on every version. A downgrade is not supported then: the way
   back is the whole add-on backup made before the update.
-- **An older version restarts add-ons through ha-mcp again**, so it needs that
-  add-on for it.
-- **2.4.2-beta.24.** Not supported directly; go to 2.4.2-beta.25 first. It does
+- **2.4.2-beta.25 and older restart add-ons through ha-mcp**, so they need that
+  add-on for it. 2.4.2-beta.26 does not.
+- **2.4.2-beta.24.** Not supported directly; go to 2.4.2-beta.26 and then to
+  2.4.2-beta.25 first. It does
   not know the files in `terminal-obligations` and loses what they stand for.
 - **2.4.2-beta.23 or older.** Not supported. These versions do not know the
   restart of Engineering itself, so they cannot read its record, not even when it

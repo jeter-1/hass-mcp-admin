@@ -385,6 +385,9 @@ class DependencyIndex:
         snapshot whose provider scan began at or after that fence, so a build
         already in flight when the lock was taken can never satisfy the
         governed post-lock refresh.
+
+        A read that starts while the index is dropped takes the drop as its
+        fence in the same way (HAMCP-962).
         """
 
         if self._closed:
@@ -408,6 +411,11 @@ class DependencyIndex:
         )
         if min_source_epoch is not None:
             reason = "fenced_refresh"
+        elif self.invalidated:
+            # HAMCP-962: a build that began before the last drop has not read
+            # what changed. The bound is fixed here, once: a later drop does
+            # not move it, so writes that go on cannot keep this read waiting.
+            min_source_epoch = self._invalidation_epoch
         for _ in range(MAX_FENCED_BUILD_ATTEMPTS):
             task = self._build_task
             if (

@@ -622,6 +622,45 @@ class DependencyBuildAuthorityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.index.generation, 1)
         self.assert_cleaned()
 
+    async def test_a_read_after_a_lost_connection_builds_its_own(self):
+        """HAMCP-962: losing the Core connection drops the index in the same way.
+
+        A build that began before the loss cannot end well. A read that starts
+        after it does not take that build's end for its own: with Core away it
+        is refused without a source read, with Core back it is answered.
+        """
+        for back in (False, True):
+            with self.subTest(core_is_back=back):
+                self.network.calls.clear()
+                self.network.hold("/states")
+                old = asyncio.create_task(self.index.get(refresh=True))
+                await self.wait_entered("/states")
+                self.core.request_reconciliation(connection_changed=True)
+                self.assertTrue(self.index.invalidated)
+                if back:
+                    await self.restore_core_authority()
+                read = asyncio.create_task(self.index.get())
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                self.assertFalse(read.done())
+                self.network.gates["/states"].set()
+                with self.assertRaises(HomeAssistantUnavailableError):
+                    await old
+                if back:
+                    snapshot, refreshed, _ = await read
+                    self.assertTrue(refreshed)
+                    self.assertIs(snapshot, self.index.snapshot)
+                    self.assertTrue(self.index.active_identity()["current"])
+                    self.assertEqual(self.network.calls.count("/config"), 2)
+                else:
+                    with self.assertRaises(HomeAssistantUnavailableError):
+                        await read
+                    self.assertIsNone(self.index.snapshot)
+                    self.assertEqual(self.network.calls, ["/config", "/states"])
+                    self.assertEqual(self.spies["acquire"].call_count, 2)
+                    await self.restore_core_authority()
+                self.assert_cleaned()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,10 +5,13 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -162,25 +165,86 @@ def provider_evidence(operation: str, *, version: str = "8.0.0") -> dict[str, An
     raise ValueError(f"unknown operation {operation}")
 
 
-def runtime_baseline(version: str = "8.0.0") -> dict[str, Any]:
-    return {
-        "server_version": "2.2.0-beta.22",
-        "build_sha": "cca0d5e00d75398ec66bca0c9c2f568d11f7497e",
-        "registered_tool_count": 72 if version == "8.0.0" else 74,
-        "engineering_tool_count": 48,
-        "delegated_tool_count": 24 if version == "8.0.0" else 26,
-        "governance_storage_status": "healthy",
-        "governance_plan_count": 3,
-        "audit_storage_status": "healthy",
-        "audit_write_failures": 0,
-        "dependency_index_state": "valid",
-        "dependency_prewarm_state": "complete",
-        "upstream_version": version,
-        "upstream_protocol": "2025-03-26",
-        "upstream_catalog_fingerprint": "e" * 64,
-        "upstream_admission_status": "admitted_exact",
-        "fallback_count": 0,
-    }
+class ProductRuntimeSnapshot:
+    """The runtime values the product itself gives a restart plan and its proof.
+
+    A constant in their place hid HAMCP-959, 960 and 961: it said "healthy" and
+    "complete" whatever the store and the index did. The parts are real; a test
+    passes its own ``service`` (anything with a real plan ``repository``) or its
+    own dependency runtime to let the values follow what happens to them.
+    """
+
+    def __init__(self, root: Path, *, service=None, dependency=None) -> None:
+        from ha_mcp_engineering.audit import AuditLogger
+        from ha_mcp_engineering.dependency.runtime import DependencyAnalysisRuntime
+        from ha_mcp_engineering.governance.runtime import GovernanceRuntime
+        from ha_mcp_engineering.governance.storage import ChangePlanRepository
+
+        self.audit = AuditLogger(str(Path(root) / "runtime-audit.jsonl"), "synthetic")
+        self.governance = GovernanceRuntime()
+        self.governance.service = service or SimpleNamespace(
+            repository=ChangePlanRepository(Path(root) / "runtime-plans")
+        )
+        if dependency is None:
+            dependency = DependencyAnalysisRuntime()
+            dependency.configure(None, None, secret="synthetic")
+        self.dependency = dependency
+        self.core = SimpleNamespace(
+            health_snapshot=lambda: {
+                "observed_core_version": "2026.12.0",
+                "current_generation": 1,
+                "identity_agreement": True,
+            }
+        )
+
+    def __call__(self) -> dict[str, Any]:
+        from ha_mcp_engineering.application import operational_runtime_snapshot
+
+        return operational_runtime_snapshot(
+            self.audit, self.core, self.governance, self.dependency
+        )
+
+
+class StoreReads:
+    """What one step reads of a service's plan and task store, from its counters."""
+
+    def __init__(self, service) -> None:
+        self._stores = (service.repository, service.task_repository)
+
+    def _counts(self) -> list[int]:
+        plans, tasks = self._stores
+        return [
+            plans.records_deserialized,
+            tasks.records_deserialized,
+            plans.full_history_scan_count + tasks.full_history_scan_count,
+            plans.index_rebuild_count + tasks.index_rebuild_count,
+        ]
+
+    def __enter__(self) -> "StoreReads":
+        self._before = self._counts()
+        return self
+
+    def __exit__(self, *_error) -> None:
+        self.plans, self.tasks, self.scans, self.rebuilds = (
+            after - before
+            for before, after in zip(self._before, self._counts())
+        )
+
+    @property
+    def records(self) -> tuple[int, int]:
+        return self.plans, self.tasks
+
+
+@lru_cache(maxsize=1)
+def _product_runtime_values() -> dict[str, Any]:
+    with TemporaryDirectory() as directory:
+        return ProductRuntimeSnapshot(Path(directory))()
+
+
+def product_runtime_values(**changes: Any) -> dict[str, Any]:
+    """The product's values over an empty store and an unbuilt index, once taken."""
+
+    return {**deepcopy(_product_runtime_values()), **changes}
 
 
 def baseline_for(
@@ -352,7 +416,7 @@ def baseline_for(
                 "target_class": target_class,
             },
             "process_instance_id": "process-before",
-            "runtime": runtime_baseline(version),
+            "runtime": product_runtime_values(),
         }
     if operation == RESTART_SELF_ADDON:
         return {
@@ -375,7 +439,7 @@ def baseline_for(
                 "target_class": "engineering_addon",
             },
             "process_instance_id": "process-before",
-            "runtime": runtime_baseline(version),
+            "runtime": product_runtime_values(),
         }
     if operation in ADDON_STATE_FIXTURE_ACTIONS:
         return {
@@ -480,7 +544,7 @@ def baseline_for(
             "version": "2026.7.4",
             "connected": True,
         },
-        "runtime": runtime_baseline(version),
+        "runtime": product_runtime_values(),
         "process_instance_id": "process-before",
     }
 
@@ -1179,7 +1243,7 @@ class FakeLifecycleGateway:
                 "outage_observed": True,
                 "home_assistant_reconnected": True,
                 "reconnected_at": (NOW + timedelta(seconds=5)).isoformat(),
-                "runtime_checks": runtime_baseline(),
+                "runtime_checks": product_runtime_values(),
                 "redispatch_performed": False,
             },
         }
@@ -1590,6 +1654,49 @@ def make_executor(
         now=now,
         fault_hook=executor_fault_hook,
     )
+
+
+class SendsAndDrops(list):
+    """The order of the answered sends and of the index drops (HAMCP-962)."""
+
+    def __init__(self, case: Any) -> None:
+        from ha_mcp_engineering.dependency.runtime import DependencyAnalysisRuntime
+
+        super().__init__()
+        self.case = case
+        self._patch(
+            DependencyAnalysisRuntime,
+            "invalidate",
+            lambda _runtime, *_args, **_kwargs: self.append("drop"),
+        )
+
+    def _patch(self, owner: Any, name: str, value: Any) -> None:
+        patcher = patch.object(owner, name, value)
+        patcher.start()
+        self.case.addCleanup(patcher.stop)
+
+    def watch(self, owner: Any, name: str, sends: Any = lambda *_args: True) -> None:
+        """Note each call of ``owner.name`` that sends, once it has ended."""
+
+        real = getattr(owner, name)
+
+        async def watched(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await real(*args, **kwargs)
+            finally:
+                if sends(*args):
+                    self.append("send")
+
+        self._patch(owner, name, watched)
+
+    def assert_each_send_dropped(self, sends: int) -> None:
+        """One drop right after each send; a later one of the plan is allowed."""
+
+        self.case.assertEqual(sends, self.count("send"), self)
+        for position, step in enumerate(self):
+            if step == "send":
+                self.case.assertEqual("drop", (self + ["end"])[position + 1], self)
+        self.case.assertEqual("send", (self + ["end"])[0], self)
 
 
 def execution_identity(*, owner_id: str = "owner-1") -> ExecutionIdentity:

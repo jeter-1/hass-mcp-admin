@@ -455,7 +455,7 @@ class JoinedForegroundTests(RefreshGuardCase):
         self.assertIs(served, current)
         return current
 
-    async def assert_joined_publishes(self, join):
+    async def assert_joined_publishes(self, join, *, scans=2):
         current = await self.start_held_background()
         background = self.index._build_task
         await self.provider.started.wait()
@@ -467,10 +467,10 @@ class JoinedForegroundTests(RefreshGuardCase):
         self.provider.gate.set()
         snapshot, refreshed, _ = await caller
         self.assertTrue(refreshed)
-        self.assertEqual(self.provider.scan_count, 2)
+        self.assertEqual(self.provider.scan_count, scans)
         self.assertIsNot(snapshot, current)
         self.assertIs(snapshot, self.index.snapshot)
-        self.assertEqual(self.index.generation, 2)
+        self.assertEqual(self.index.generation, scans)
         self.assertEqual(self.dashboards_read(snapshot), 0)
         health = self.index.health()
         self.assertEqual(health["withheld_refresh_count"], 0)
@@ -488,11 +488,13 @@ class JoinedForegroundTests(RefreshGuardCase):
         await self.assert_joined_publishes(join)
 
     async def test_an_invalidated_read_joining_a_background_refresh_publishes(self):
+        # HAMCP-962: that refresh began before the drop, so the read waits for
+        # it, builds once more and is served from its own build.
         async def join():
             self.index.invalidate()
             return await self.index.get()
 
-        await self.assert_joined_publishes(join)
+        await self.assert_joined_publishes(join, scans=3)
 
     async def test_a_fenced_read_joining_before_the_scan_starts_publishes(self):
         # The fence opens before the background build reads, so that build

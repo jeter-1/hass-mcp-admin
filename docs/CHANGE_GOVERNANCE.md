@@ -199,9 +199,9 @@ and is reported as an ambiguous partial result rather than hidden. Every
 attempted change receives exact identity and normalized readback verification.
 A final Home Assistant configuration check is required and succeeds only on
 the explicit response `{"result": "valid", "errors": null}`; missing or
-malformed evidence fails closed. Successful writes invalidate the dependency
-index so a subsequent `configuration_integrity_analysis` rebuilds current
-evidence.
+malformed evidence fails closed. Every send of a write invalidates the
+dependency index, whatever its answer was, so a subsequent
+`configuration_integrity_analysis` rebuilds current evidence.
 
 An ambiguous write response never permits the next operation to run. One
 bounded readback records whether the desired state is proven. The overall
@@ -724,8 +724,8 @@ applied. They are not silently upgraded or rehashed; recreate active plans.
 Terminal historical applied, rolled-back, expired, superseded and failed records
 remain readable. Automation behavioral normalization remains version 2.
 
-Successful governed apply and rollback now invalidate the process-local entity
-dependency index so the next analysis rebuilds configuration evidence. This adds no
+Governed apply and rollback invalidate the process-local entity dependency index
+after every send, whatever its answer was, so the next analysis rebuilds configuration evidence. This adds no
 write and does not change the persisted governance-plan format.
 
 RC2dev4 adds an unambiguous public approval lifecycle without rewriting the

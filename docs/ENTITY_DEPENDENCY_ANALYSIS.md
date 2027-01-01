@@ -519,9 +519,15 @@ deterministic generation fingerprint, cache metrics, and opaque generation-bound
 cursors. Invalid cursors return `invalid_cursor`; old-generation cursors return
 `stale_cursor`. The RC2dev5 freshness and prewarm defaults are detailed below.
 
-`refresh_index=true` rebuilds read-only evidence. Successful governed apply/rollback,
-legacy automation upsert/delete, and relevant reloads invalidate the index. Restart
-resets it deterministically.
+`refresh_index=true` rebuilds read-only evidence. Every governed send that changes a
+source of the index (apply, rollback, and a governed reload) drops the index, whatever
+the answer to the send was; so do legacy automation upsert/delete and relevant reloads.
+If the drop after a governed send itself fails, the result of the send stays as it is and
+the old index stays in use up to its age limits.
+Restart resets it deterministically. A read that starts while the index is dropped takes
+only a build that began at or after the drop, never one that was already running
+(HAMCP-962). A change made in Home Assistant itself does not drop the index; it is seen
+at the next refresh, up to 600 seconds later (HAMCP-963).
 
 The index records original build duration separately from the current lookup and
 request duration. On a cache hit, source coverage reports `duration_ms=0` for current

@@ -745,6 +745,20 @@ class FakeSupervised:
             self.running = False
 
 
+class FakeCoreAuthority:
+    """The Core runtime as the composition uses it: values and one listener."""
+
+    def __init__(self):
+        self.listeners = []
+
+    def health_snapshot(self):
+        return {"observed_core_version": "2026.12.0", "current_generation": 4,
+                "identity_agreement": True}
+
+    def register_reconciliation_listener(self, listener):
+        self.listeners.append(listener)
+
+
 class LaneComposition(unittest.TestCase):
     """The real composition; the other cases here replace ``governance_runtime``.
 
@@ -753,11 +767,14 @@ class LaneComposition(unittest.TestCase):
     """
 
     def test_the_lane_composes_the_real_governance_runtime(self):
+        from ha_mcp_engineering import dependency
         from ha_mcp_engineering.configuration import Settings
         from ha_mcp_engineering.governance.runtime import GOVERNANCE
         from ha_mcp_engineering.tools import governance as governance_tools
+        from ha_mcp_engineering.version import SERVER_VERSION
 
-        core_runtime = object()
+        core_runtime = FakeCoreAuthority()
+        shared_index = dependency.DEPENDENCY_ANALYSIS
         with tempfile.TemporaryDirectory() as directory:
             configured = Settings(
                 ha_url="http://127.0.0.1:1",
@@ -774,9 +791,39 @@ class LaneComposition(unittest.TestCase):
                 configured, core_runtime, Path(directory)
             ) as service:
                 self.assertIs(governance_tools.GOVERNANCE.require(), service)
+                # The product's own values, not a stand-in: they follow the
+                # lane's store, its audit log, its index and its Core.
+                self.assertIsNot(dependency.DEPENDENCY_ANALYSIS, shared_index)
+                index = dependency.DEPENDENCY_ANALYSIS.require().index
+                snapshot = service.lifecycle_gateway.runtime_snapshot()
                 self.assertEqual(
-                    lane.LANE_RUNTIME_SNAPSHOT,
-                    service.lifecycle_gateway.runtime_snapshot(),
+                    {
+                        "server_version": SERVER_VERSION,
+                        "governance_storage_status": "healthy",
+                        "governance_plan_count": 0,
+                        "audit_storage_status": "healthy",
+                        "audit_write_failures": 0,
+                        "dependency_index_state": "unbuilt",
+                        "core_version": "2026.12.0",
+                        "core_generation": 4,
+                    },
+                    {key: snapshot[key] for key in (
+                        "server_version", "governance_storage_status",
+                        "governance_plan_count", "audit_storage_status",
+                        "audit_write_failures", "dependency_index_state",
+                        "core_version", "core_generation",
+                    )},
+                )
+                # A lost Core drops the lane's index, as it does the product's.
+                built = asyncio.run(self.built_state(index))
+                self.assertEqual("valid", built)
+                for listener in core_runtime.listeners:
+                    listener()
+                self.assertEqual("invalidated", lane.index_state())
+                self.assertEqual(
+                    "invalidated",
+                    service.lifecycle_gateway.runtime_snapshot()[
+                        "dependency_index_state"],
                 )
                 provider = service.dashboard_gateway.provider
                 self.assertEqual(
@@ -786,6 +833,19 @@ class LaneComposition(unittest.TestCase):
                 self.assertTrue((Path(directory) / "governance").is_dir())
                 self.assertFalse((Path(directory) / "elsewhere").exists())
         self.assertIs(governance_tools.GOVERNANCE, GOVERNANCE)
+        self.assertIs(dependency.DEPENDENCY_ANALYSIS, shared_index)
+
+    @staticmethod
+    async def built_state(index):
+        """Build over a synthetic home; the lane builds over its disposable Core."""
+        from tests.hamcp209_fixtures import (
+            SyntheticHomeAssistant, SyntheticRest, SyntheticWebSocket)
+
+        home = SyntheticHomeAssistant([])
+        index.provider.rest_client = SyntheticRest(home)
+        index.provider.websocket_client = SyntheticWebSocket(home)
+        index.build_scope = None
+        return await lane.built_index_state()
 
 
 class RecoveryPass(unittest.IsolatedAsyncioTestCase):
@@ -823,7 +883,7 @@ class RestartApply(unittest.TestCase):
     """HAMCP-732: the restart phase's own checks, without a Core."""
 
     def apply(self, *, terminal="succeeded_verified", dispatches=(1,), locks=(),
-              ends=False):
+              ends=False, built="valid", dropped="invalidated"):
         self.tools = FakeWriteTools(terminal=terminal)
         self.core = FakeSupervised(ends=ends)
         self.lines = []
@@ -848,6 +908,10 @@ class RestartApply(unittest.TestCase):
             self.assertIs(target, service)
             self.order.append((trigger, None))
 
+        async def built_index():
+            self.order.append(("index", self.core.running))
+            return built
+
         async def main():
             try:
                 return await lane.run_restart_apply(None, self.core, self.lines.append)
@@ -857,6 +921,8 @@ class RestartApply(unittest.TestCase):
 
         with patch.object(lane, "call_tool", tools), \
                 patch.object(lane, "governance_runtime", governance), \
+                patch.object(lane, "built_index_state", built_index), \
+                patch.object(lane, "index_state", lambda: dropped), \
                 patch.object(lane, "recovery_pass", recovery):
             return asyncio.run(main())
 
@@ -874,7 +940,8 @@ class RestartApply(unittest.TestCase):
         result = self.apply()
         self.assertEqual(self.tools.applied(), ["create_home_assistant_restart_plan"])
         self.assertEqual(self.order[0], ("startup", None))
-        self.assertTrue(all(running for name, running in self.order[1:]), self.order)
+        self.assertEqual([name for name, running in self.order if not running],
+                         ["startup", "index"], self.order)
         self.assertEqual(self.core.started, 1)
         self.assertEqual(result, {"registered_tool_restart": "PASS", "results": [{
             "tool": "create_home_assistant_restart_plan", "planned": True,
@@ -911,6 +978,17 @@ class RestartApply(unittest.TestCase):
     def test_a_held_lock_fails(self):
         failure = self.refused("restart_holds_no_lock", locks=("held",))
         self.assertEqual(failure.detail, {"lock_count": 1})
+
+    def test_the_index_is_built_before_the_plan_and_dropped_by_the_outage(self):
+        # HAMCP-961: without a built index the restart would prove nothing.
+        self.apply()
+        self.assertEqual([name for name, _running in self.order[:3]],
+                         ["startup", "index", "create_home_assistant_restart_plan"])
+        failure = self.refused("restart_index_built", built="unbuilt")
+        self.assertEqual(failure.detail, {"state": "unbuilt"})
+        self.assertEqual(self.tools.applied(), [])
+        failure = self.refused("restart_dropped_the_index", dropped="valid")
+        self.assertEqual(failure.detail, {"state": "valid"})
 
     def test_a_supervisor_that_ended_fails(self):
         self.refused("core_supervisor_running", ends=True)

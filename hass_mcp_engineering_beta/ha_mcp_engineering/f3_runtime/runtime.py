@@ -2123,6 +2123,22 @@ def _created_object_rollback_plan(plan: Any) -> bool:
     )
 
 
+def _drop_dependency_index() -> None:
+    """HAMCP-962: after a send the index may not be what Home Assistant has.
+
+    Called in a ``finally`` right after the send, whatever came back, so the
+    next analysis and the next safety question read a new index. A failure
+    here never replaces the result or the error of the send.
+    """
+
+    from ..dependency import DEPENDENCY_ANALYSIS
+
+    try:
+        DEPENDENCY_ANALYSIS.invalidate()
+    except Exception:
+        pass
+
+
 class _AuditedDashboardGateway:
     """Emit bounded provider-boundary events without persisting payloads."""
 
@@ -2144,7 +2160,10 @@ class _AuditedDashboardGateway:
         self.auditor("provider_core_lovelace_config_save")
         # OD-6(ii): the provider marks the exact send, after its handshake.
         with observe_provider_send(self.send_recorder):
-            return await self.delegate.write(**arguments)
+            try:
+                return await self.delegate.write(**arguments)
+            finally:
+                _drop_dependency_index()
 
 
 class _OperationalEvidenceReader:
@@ -2375,7 +2394,10 @@ class _AuditedConfigurationGateway:
             # OD-6(ii): the resource gateway marks the exact send, immediately
             # before its client issues the mutating request.
             with observe_provider_send(self.send_recorder):
-                result = await call
+                try:
+                    result = await call
+                finally:
+                    _drop_dependency_index()
         except Exception as exc:
             # HAMCP-181 design section 5.1 (PR1 gateway-audit rule): label a
             # received response only when the exception proves one.
@@ -3159,12 +3181,16 @@ class _EvidenceCapturingLifecycleGateway:
         return await self.delegate.planning_evidence(operation, target, **kwargs)
 
     async def dispatch_reload(self, target, *, before_dispatch):
-        return await self._dispatch(
-            lambda boundary: self.delegate.dispatch_reload(
-                target, before_dispatch=boundary
-            ),
-            before_dispatch=before_dispatch,
-        )
+        # HAMCP-962: a reload changes what the index reads from Core.
+        try:
+            return await self._dispatch(
+                lambda boundary: self.delegate.dispatch_reload(
+                    target, before_dispatch=boundary
+                ),
+                before_dispatch=before_dispatch,
+            )
+        finally:
+            _drop_dependency_index()
 
     async def dispatch_addon_restart(self, slug, *, before_dispatch, **kwargs):
         return await self._dispatch(

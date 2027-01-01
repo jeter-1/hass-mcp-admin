@@ -61,6 +61,10 @@ from ha_mcp_engineering.governance.service import (  # noqa: E402
     ChangeGovernanceService,
 )
 from ha_mcp_engineering.governance.storage import ChangePlanRepository  # noqa: E402
+from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
+    NativeDispatchResult,
+    NativeProviderEvidence,
+)
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 
 from tests.hamcp069a_entity_fixtures import (  # noqa: E402
@@ -204,6 +208,26 @@ class HouseRest(SyntheticConfigurationRest):
         return await super().request(method, path, **kwargs)
 
 
+class _RestartingHomeAssistant:
+    """Home Assistant as the restart gateway reads it and sends to it."""
+
+    async def request(self, _method: str, _path: Any, **_kwargs: Any) -> Any:
+        return {"location_name": "Synthetic Home", "version": "2026.12.0"}
+
+    async def probe(self, operation: str) -> NativeProviderEvidence:
+        return NativeProviderEvidence(operation)
+
+    async def restart_home_assistant(self, *, before_dispatch: Any) -> Any:
+        intent = before_dispatch()
+        if intent is not None:
+            await intent
+        return NativeDispatchResult(
+            provider_evidence=NativeProviderEvidence("restart_home_assistant"),
+            provider_response_received=True,
+            response={"success": True, "restart_initiated": True},
+        )
+
+
 @dataclass
 class CoreState:
     """The synthetic Core state a build leaves, restored on every open."""
@@ -228,6 +252,8 @@ class House:
     core: AdmittingDeleteCore
     runtime: F3RuntimeIntegration | None = None
     context: Any = None
+    # The gateway of the restarts, once ``admit_restarts`` has added one.
+    lifecycle: Any = None
     startup_metrics: dict[str, dict[str, int]] = field(default_factory=dict)
     # HAMCP-835: readiness passes the last start took, and the first one's time
     # (reported by the Evidence probe, never asserted).
@@ -300,7 +326,7 @@ class House:
             storage_root=str(self.root / "plans"),
             configuration_gateway=self.gateway,
             backup_gateway=None,
-            lifecycle_gateway=None,
+            lifecycle_gateway=self.lifecycle,
             retention_days=90,
             core_runtime=self.core,
         )
@@ -326,6 +352,50 @@ class House:
 
         for identity in CAPABILITY_IDENTITIES.values():
             self.runtime.registry.adapter(identity)._sleep = no_sleep
+
+    async def admit_restarts(self) -> None:
+        """HAMCP-959: start again with the restarts, over the same store.
+
+        The gateway is the product's, with the product's own runtime values
+        over this store; the Supervisor and Home Assistant are synthetic. A
+        restart is accepted and nothing happens: the own add-on's is proven by
+        ``self.lifecycle.process_instance_id`` changing.
+        """
+
+        from tests.f3_operational_fixtures import ProductRuntimeSnapshot
+        from tests.test_hamcp809_addon_lifecycle import (
+            FakeSupervisor,
+            gateway,
+            self_record,
+        )
+
+        supervisor = FakeSupervisor()
+        supervisor.self_record = self_record()
+        self.lifecycle = gateway(supervisor)
+        self.lifecycle.runtime_snapshot = ProductRuntimeSnapshot(
+            self.root, service=self.service
+        )
+        self.lifecycle.rest = _RestartingHomeAssistant()
+        self.lifecycle.native = _RestartingHomeAssistant()
+
+        async def valid() -> dict[str, Any]:
+            return {"status": "valid"}
+
+        self.lifecycle.configuration_validation = valid
+        self.service.lifecycle_gateway = self.lifecycle
+        await self.start_runtime()
+
+    async def approved_restart(self, target: str = "") -> dict[str, Any]:
+        """A restart plan, ready to apply: an add-on's, or Home Assistant's."""
+
+        created = await (
+            self.service.create_addon_restart_plan(addon_slug=target)
+            if target
+            else self.service.create_home_assistant_restart_plan()
+        )
+        await self.approve(created["plan"])
+        self.tick()
+        return created["plan"]
 
     async def recovery_pass(self, trigger: str) -> None:
         """``application._run_f3_recovery_pass`` without the typed families.

@@ -17,23 +17,24 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current source version is **2.4.2-beta.26**, the 2.21.0 build. It is
-in progress: its items land through reviewed pull requests into the
-`release/2.21.0` integration branch (removal of the ha-mcp dependency,
-native add-on list, stats and restart, recovery of damaged records and held
-locks, secret screening, and small fixes). Read the
-[2.4.2-beta.26 release notes](docs/V2_4_2_BETA26_RELEASE_NOTES.md) and the
-[2.4.2-beta.26 acceptance contract](docs/V2_4_2_BETA26_ACCEPTANCE.md).
+The current source version is **2.4.2-beta.27**, the 2.21.1 build. While
+Engineering serves, sending and checking a restart no longer read the whole
+plan history, unless something else has changed the plan folders or a listing
+of them has failed. Two checks that could leave a good restart unproven are
+gone. After a governed change of its sources, the dependency index is read
+again before the next answer, unless dropping the old one failed. The version
+adds no tool and changes no reply.
+For the limits, read the
+[2.4.2-beta.27 release notes](docs/V2_4_2_BETA27_RELEASE_NOTES.md) and the
+[2.4.2-beta.27 acceptance contract](docs/V2_4_2_BETA27_ACCEPTANCE.md).
 
-The most recent published release is 2.4.2-beta.25, the 2.20.0 build.
-Release pull request #821 merged it to `main` as 5cbc80f9, and it was
-published on 2026-12-25 with tag `v2.4.2-beta.25`. Josh accepted it as
-installed with notes (D166b). Its source catalog is 118 tools (115
-registered by Engineering and 3 delegated reads). Read its
-[release notes](docs/V2_4_2_BETA25_RELEASE_NOTES.md) and
-[acceptance contract](docs/V2_4_2_BETA25_ACCEPTANCE.md). The final
-2.4.2-beta.26 release pull request states this version's catalog and
-rollback.
+The most recent published release is 2.4.2-beta.26, the 2.21.0 build.
+Release pull request #842 merged it to `main` as 4141908e, and it was
+published on 2026-12-30 with tag `v2.4.2-beta.26`. Its source catalog is 116
+tools, all registered by Engineering. Read its
+[release notes](docs/V2_4_2_BETA26_RELEASE_NOTES.md) and
+[acceptance contract](docs/V2_4_2_BETA26_ACCEPTANCE.md). The 2.4.2-beta.27
+release pull request states this version's catalog and rollback.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on

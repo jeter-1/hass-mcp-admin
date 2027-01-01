@@ -37,6 +37,10 @@ from ha_mcp_engineering.f3_runtime.registry import (  # noqa: E402
     SCENE_CREATE_REGISTRATION,
     CREATED_OBJECT_DELETE_REGISTRATIONS,
 )
+from ha_mcp_engineering.dependency.runtime import (  # noqa: E402
+    DependencyAnalysisRuntime,
+)
+from ha_mcp_engineering.f3_runtime import runtime as f3_runtime_module  # noqa: E402
 from ha_mcp_engineering.f3_runtime.repository import (  # noqa: E402
     CHILD_EXECUTION_NAMESPACE,
 )
@@ -46,6 +50,7 @@ from ha_mcp_engineering.f3_runtime.runtime import (  # noqa: E402
 )
 sys.path.insert(0, str(Path(__file__).parent))
 from approval_identity_support import admin_verifier  # noqa: E402
+from f3_operational_fixtures import SendsAndDrops  # noqa: E402
 from ha_mcp_engineering.approval_web import (  # noqa: E402
     create_approval_application,
 )
@@ -68,6 +73,7 @@ from ha_mcp_engineering.f3.models import (  # noqa: E402
 )
 from ha_mcp_engineering.clients.rest import ExpectedHttpStatus  # noqa: E402
 from ha_mcp_engineering.governance.resources import (  # noqa: E402
+    SUPPORTED_RESOURCE_TYPES,
     ConfigurationResourceGateway,
 )
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
@@ -2143,6 +2149,108 @@ class ReadinessLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runtime.children.get(declaration['child_id']).normalized_outcome, 'cancelled_pre_dispatch')
         self.assertFalse(self.runtime.reconciliation_items())
         self.assertEqual(self._writes(), 0)
+
+
+class _Answering:
+    """Every method answers, or ends with the given exception."""
+
+    provider_admitted = True
+
+    def __init__(self, steps, exc=None):
+        self.steps, self.exc = steps, exc
+
+    def __getattr__(self, name):
+        async def method(*_args, **_kwargs):
+            await asyncio.sleep(0)
+            self.steps.append(name)
+            if self.exc is not None:
+                raise self.exc
+            return SimpleNamespace()
+
+        return method
+
+
+class IndexDropAtTheSendTests(unittest.IsolatedAsyncioTestCase):
+    """2.21.1 test 8 (HAMCP-962): one drop after each send, whatever came back."""
+
+    @staticmethod
+    def configuration(delegate):
+        return f3_runtime_module._AuditedConfigurationGateway(
+            delegate, lambda _event: None, lambda: None
+        )
+
+    def sends(self):
+        def configuration(method, *args):
+            return method, lambda delegate: getattr(
+                self.configuration(delegate), method
+            )(*args)
+
+        async def boundary():
+            return None
+
+        def dashboard(delegate):
+            return f3_runtime_module._AuditedDashboardGateway(
+                delegate, lambda _event: None, lambda: None
+            ).write(url_path="synthetic")
+
+        def reload(delegate):
+            return f3_runtime_module._EvidenceCapturingLifecycleGateway(
+                delegate, lambda **_facts: None, lambda _event: None, lambda: None
+            ).dispatch_reload("automation", before_dispatch=boundary)
+
+        return [
+            *(configuration("write", "update", kind, "synthetic", {})
+              for kind in sorted(SUPPORTED_RESOURCE_TYPES)),
+            configuration("options_submit", "flow", {}),
+            configuration("scene_create_write", "synthetic", {}),
+            configuration("delete_configuration", "automation", "synthetic"),
+            configuration("created_delete", "automation", "synthetic"),
+            ("write", dashboard),
+            ("dispatch_reload", reload),
+        ]
+
+    async def test_each_send_is_followed_by_one_drop(self):
+        for position, (name, send) in enumerate(self.sends()):
+            for exc in (None, RuntimeError("lost"), asyncio.CancelledError()):
+                with self.subTest(send=name, position=position, ends=type(exc).__name__):
+                    steps = SendsAndDrops(self)
+                    if exc is None:
+                        await send(_Answering(steps))
+                    else:
+                        with self.assertRaises(type(exc)) as raised:
+                            await send(_Answering(steps, exc))
+                        self.assertIs(exc, raised.exception)
+                    self.assertEqual([name, "drop"], steps)
+
+    async def test_a_drop_that_fails_hides_neither_the_answer_nor_the_error(self):
+        def broken(_runtime, *_args, **_kwargs):
+            raise RuntimeError("no drop")
+
+        for name, send in self.sends():
+            with self.subTest(send=name), patch.object(
+                DependencyAnalysisRuntime, "invalidate", broken
+            ):
+                self.assertIsNotNone(await send(_Answering([])))
+                lost = ConnectionResetError("lost")
+                with self.assertRaises(ConnectionResetError) as raised:
+                    await send(_Answering([], lost))
+                self.assertIs(lost, raised.exception)
+
+    async def test_a_read_drops_nothing(self):
+        steps = SendsAndDrops(self)
+        gateway = self.configuration(_Answering(steps))
+        await gateway.read("automation", "synthetic")
+        await gateway.read_entity_state("input_text.synthetic")
+        await gateway.created_delete_read_config("automation", "synthetic")
+        await gateway.options_entry("synthetic")
+        await f3_runtime_module._AuditedDashboardGateway(
+            _Answering(steps), lambda _event: None, lambda: None
+        ).preread(url_path="synthetic")
+        self.assertEqual(
+            ["read", "read_entity_state", "created_delete_read_config",
+             "options_entry", "preread"],
+            steps,
+        )
 
 
 def tearDownModule():
