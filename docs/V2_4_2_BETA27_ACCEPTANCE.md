@@ -506,8 +506,8 @@ review counted 1 the whole time, a task from 2026-10-31.
    in part. Names built at run time, the text of blueprint files and everything outside Home
    Assistant were not searched. Since the removal no automation and no script is unavailable,
    and there is no new repair issue.
-4. Core 2026.12.4 is offered and not installed. CI tests this release on Core 2026.12.3 and
-   2026.12.2 only. Binding the newest Core is planned as the first pull request of 2.22.0.
+4. Core 2026.12.4 is offered and not installed. CI tests this release on Core 2026.12.3 as
+   current and 2026.12.2 as rollback, not on 2026.12.4. Binding the newest Core is planned as the first pull request of 2.22.0.
 5. The known limits of the release stay as they were accepted when it was made; see the
    [release notes](V2_4_2_BETA27_RELEASE_NOTES.md#known-limitations).
 6. What was found during this stage is filed for the 2.22.0 triage: HAMCP-981 to HAMCP-987,
