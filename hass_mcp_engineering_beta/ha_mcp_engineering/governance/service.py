@@ -219,6 +219,7 @@ from .storage import (
     PlanHealthSnapshotSuperseded,
     PlanRecordEvidence,
     fence_follows,
+    file_stamp,
     is_terminal_plan,
     plan_output_registry,
 )
@@ -1510,6 +1511,9 @@ class ChangeGovernanceService:
         self._on_store_checked: Callable[[], None] | None = None
         self._store_check_retry: asyncio.TimerHandle | None = None
         self._store_check_failures = {"moved": 0, "failed": 0}
+        # Background checks that a change overtook since the last one-piece run.
+        self._store_check_overtaken = 0
+        self._store_check_saved_expiry = False
         # HAMCP-253 R1-M3: finish an acknowledgement whose audit write was
         # interrupted, before the first health summary counts it.
         self._reconcile_acknowledgement_audits_at_start()
@@ -3782,7 +3786,8 @@ class ChangeGovernanceService:
         }
 
     def _require_v2_persisted_plan_safe(
-        self, plan: ChangePlan, values: tuple[str, ...] | None = None
+        self, plan: ChangePlan, values: tuple[str, ...] | None = None,
+        segment_memo: SegmentMemo | None = None,
     ) -> None:
         """Reject any unsafe contract-v2 record without echoing its contents.
 
@@ -3798,7 +3803,8 @@ class ChangeGovernanceService:
 
         try:
             _require_safe_persisted_plan(
-                plan, self.sensitive_values if values is None else values
+                plan, self.sensitive_values if values is None else values,
+                segment_memo=segment_memo,
             )
         except GovernanceError as exc:
             setattr(exc, UNSAFE_PERSISTED_PLAN_MARKER, True)
@@ -4461,6 +4467,14 @@ class ChangeGovernanceService:
             stamp_check()
         self._require_v2_persisted_plan_safe(plan, ctx.values)
         self._require_context(ctx)
+
+    def _before_one_piece_expiry(
+        self, plan: ChangePlan, ctx: ValidationContext
+    ) -> None:
+        """The same guard; then health can say that the start's check saves."""
+
+        self._before_lifecycle_write(plan, ctx)
+        self._store_check_saved_expiry = True
 
     def _project_effective_lifecycle(self, plan: ChangePlan) -> ChangePlan:
         """Project clock-effective lifecycle truth without persistence."""
@@ -11560,11 +11574,17 @@ class ChangeGovernanceService:
         *,
         validate_policy: bool = True,
         ctx: ValidationContext | None = None,
+        read: list[ChangePlan] | None = None,
     ) -> tuple[
         list[ChangePlan],
         list[tuple[ChangePlan, ErrorCode]],
     ]:
-        """Resolve readable records while isolating bounded plan failures."""
+        """Resolve readable records while isolating bounded plan failures.
+
+        ``read`` receives every plan that was read, whatever became of it.
+        Such a run also shares the scans of equal text between the plans, as
+        ``_validate_health_records`` does, to hold the event loop for less.
+        """
 
         try:
             plans = self.repository.list()
@@ -11572,11 +11592,15 @@ class ChangeGovernanceService:
             raise GovernanceError(
                 ErrorCode.CHANGE_PLAN_STORAGE_ERROR
             ) from exc
+        shared: dict[str, SegmentMemo] = {}
+        if read is not None:
+            read.extend(plans)
+            shared["segment_memo"] = SegmentMemo(self.sensitive_values)
         resolved: list[ChangePlan] = []
         failures: list[tuple[ChangePlan, ErrorCode]] = []
         for plan in plans:
             try:
-                self._require_v2_persisted_plan_safe(plan)
+                self._require_v2_persisted_plan_safe(plan, **shared)
                 if validate_policy and plan.policy_decision is not None:
                     self._require_projection_policy_snapshot(plan)
                 # HAMCP-768 D1h: sync health passes its context; load,
@@ -11585,9 +11609,10 @@ class ChangeGovernanceService:
                     plan,
                     before_persist=(
                         None if ctx is None
-                        else lambda plan=plan: self._before_lifecycle_write(
-                            plan, ctx
-                        )
+                        else lambda plan=plan: (
+                            self._before_lifecycle_write if read is None
+                            else self._before_one_piece_expiry
+                        )(plan, ctx)
                     ),
                 )
             except GovernanceError as exc:
@@ -20263,15 +20288,16 @@ class ChangeGovernanceService:
         """Launch the startup historical validation once, in the background.
 
         It performs the same snapshot and safety-detector pass as a health
-        call and prewarms only write-free terminal projections. It never
-        resolves a lifecycle transition that would persist, so it makes no
-        lifecycle write; such a plan is left to the next health call. Like
-        every health scan it still quarantines a corrupt record it meets,
-        and reports how many it quarantined.
+        call and prewarms only write-free terminal projections. It does not
+        resolve a lifecycle transition that would persist; such a plan is
+        left to the next health call. Only the one-piece run below saves an
+        expiry that is due. Like every health scan it still quarantines a
+        corrupt record it meets, and reports how many it quarantined.
 
         HAMCP-388: an attempt that does not succeed is repeated, with a
         growing wait, until one scan has succeeded: this one or a health
-        call's. ``on_checked`` then runs once.
+        call's. ``on_checked`` then runs once. After five attempts that a
+        change overtook, the next one is ``_check_store_in_one_piece``.
         """
         if self._historical_validation_job is None:
             if not self._store_checked:
@@ -20333,9 +20359,20 @@ class ChangeGovernanceService:
     async def _run_historical_validation(self) -> None:
         started = time.monotonic()
         state = self._historical_validation
+        one_piece = (
+            not self._store_checked
+            and self._store_check_overtaken >= _STORE_CHECK_OVERTAKEN_LIMIT
+        )
+        if one_piece:
+            # Normal attempts follow one that does not succeed: the loop is
+            # not held again after every wait.
+            self._store_check_overtaken = 0
         try:
-            outcome = await self._async_health_scan(
-                requested_at=started, warmup=True
+            outcome = (
+                self._check_store_in_one_piece() if one_piece
+                else await self._async_health_scan(
+                    requested_at=started, warmup=True
+                )
             )
         except asyncio.CancelledError:
             state.update(state="cancelled")
@@ -20346,6 +20383,8 @@ class ChangeGovernanceService:
                 state="failed",
                 failure_category="superseded" if moved else exc.code.value,
             )
+            # A failed attempt neither counts here nor sets the count back.
+            self._store_check_overtaken += moved and not one_piece
             self._repeat_store_check("moved" if moved else "failed")
         except Exception as exc:
             state.update(state="failed", failure_category=client_error_category(exc))
@@ -20357,6 +20396,105 @@ class ChangeGovernanceService:
         finally:
             state["elapsed_ms"] = round((time.monotonic() - started) * 1000.0, 3)
             state["quarantine_outcomes"] = self._historical_validation_quarantine()
+
+    def _check_store_in_one_piece(self) -> dict[str, Any]:
+        """HAMCP-388: the full check without an await, so no save overtakes it.
+
+        It is the synchronous health build that every start ran before 2.22.0,
+        and it holds the event loop while it runs. Unlike the other attempts
+        it saves an expiry that is due, behind ``_before_lifecycle_write``.
+
+        The build passes over some things that ``collect_health`` of the two
+        stores refuses, and answers a failed task store with a status. So the
+        files are compared here with the records that the build has read.
+        It takes no file stamps: a change that another program makes to a file
+        during the run is not seen.
+        """
+
+        try:
+            if self.f3_runtime is not None:
+                # Its folders can be looked at, as the other attempts ask.
+                HealthScanFence(self.f3_runtime._health_fence_sources()[2:])
+            plans: list[ChangePlan] = []
+            tasks: list[ExecutionTask] = []
+            summary = self._build_health_summary(
+                include_provider_health=False, read=(plans, tasks)
+            )
+            if summary["execution_tasks"]["storage_status"] == "error":
+                raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+            try:
+                self._require_plan_files_read(plans)
+                self._require_task_files_read(tasks)
+            except ChangePlanStorageError as exc:
+                raise GovernanceError(
+                    ErrorCode.CHANGE_PLAN_STORAGE_ERROR) from exc
+            except ExecutionTaskStorageError as exc:
+                raise GovernanceError(
+                    ErrorCode.EXECUTION_TASK_STORAGE_ERROR) from exc
+        except Exception as exc:
+            self._health_cache_key = None
+            # The lists must not call the index of this build complete.
+            self._projection_index_context = None
+            code = getattr(exc, "code", None)
+            if getattr(exc, "details", {}).get("reason") != (
+                "health_snapshot_superseded"
+            ):
+                self._safety_verdict_invalidate()
+                self._health_incremental_discard()
+                if (code == ErrorCode.EXECUTION_TASK_STORAGE_ERROR
+                        and self.f3_runtime is not None):
+                    self.f3_runtime._readiness_fault("health")
+            raise
+        self._health_cache = summary
+        self._health_cache_rebuild_count += 1
+        return {
+            "plans_validated": summary["total_plans"],
+            "tasks_collected": summary["execution_tasks"]["record_count"],
+            "deferred_lifecycle_plans": 0, "assembly_prewarmed": False,
+        }
+
+    def _require_plan_files_read(self, plans: list[ChangePlan]) -> None:
+        """Each plan lies where its contents ask for, and no file was missed.
+
+        A file without a plan is one that the store refused or could not read;
+        it is named in health. Any other was listed and then not there. One
+        that cannot even be looked at is refused, as in the other attempts.
+        """
+
+        store = self.repository
+        own = {store._path_for_plan(plan) for plan in plans}
+        listed = {
+            path for root in (store.root, store.operational_root)
+            for path in store._listed_records(root)
+            if not store._left_out(path)
+        }
+        # Not read this time: new to the index, or kept in it as it was.
+        unread = {*store._unread, *store._entries}.difference(
+            plan.plan_id for plan in plans)
+        if own - listed or any(
+            file_stamp(path) is None
+            or path not in store._refused and path.stem not in unread
+            for path in listed - own
+        ):
+            raise ChangePlanStorageError("Governance record is missing")
+
+    def _require_task_files_read(self, tasks: list[ExecutionTask]) -> None:
+        """No task file was missed, and no two own the same plan or key."""
+
+        store = self.task_repository
+        own = {store._record_name(task) for task in tasks}
+        listed = store._record_names()
+        other = listed - own
+        if other:
+            # Reads them for what they own, and refuses a second owner.
+            store.rebuild_navigation_index()
+        known = {*store._passed_over, *store._indexed_names.values()}
+        if own - listed or any(
+            store._record_stamp(store.root / name) is None
+            or name not in known or store._name_ids(name) is None
+            for name in other
+        ):
+            raise ExecutionTaskStorageError("Execution-task record is missing")
 
     def _historical_validation_quarantine(self) -> dict[str, dict[str, int]]:
         """Quarantine outcomes since validation started, by outcome and kind.
@@ -20381,7 +20519,9 @@ class ChangeGovernanceService:
     def _historical_validation_health(self) -> dict[str, Any]:
         """Bounded state and counts only; never paths or record content.
 
-        The validation never persists a lifecycle transition. ``writes`` is
+        ``lifecycle_writes`` is ``due_expiry`` once a one-piece run saved, or
+        tried to save, an expiry that was due; no other attempt does.
+        ``writes`` is
         ``corrupt_record_quarantine`` only when a quarantine move or removal
         completed, with those counts in ``quarantined_records``. A record
         whose move and removal both failed is not a write: it is counted in
@@ -20406,7 +20546,9 @@ class ChangeGovernanceService:
             "failed_writes": (
                 "corrupt_record_quarantine" if any(failed.values()) else "none"
             ),
-            "lifecycle_writes": "none",
+            "lifecycle_writes": (
+                "due_expiry" if self._store_check_saved_expiry else "none"
+            ),
             "quarantined_records": completed,
             "quarantine_failures": failed,
             "quarantine_outcomes": {
@@ -22148,6 +22290,7 @@ class ChangeGovernanceService:
         collected_tasks: list[ExecutionTask] | None = None,
         actionable_keys: dict[str, tuple[Any, ...]] | None = None,
         ctx: ValidationContext | None = None,
+        read: tuple[list[ChangePlan], list[ExecutionTask]] | None = None,
     ) -> dict[str, Any]:
         # Invalidate before rebuilding: an exception must never leave an old
         # ready aggregate reusable. There is no await/provider read in this
@@ -22172,7 +22315,8 @@ class ChangeGovernanceService:
                 listing_failure = exc
             try:
                 plans, projection_failures = (
-                    self._resolved_plans_with_projection_failures(ctx=ctx)
+                    self._resolved_plans_with_projection_failures(
+                        ctx=ctx, read=None if read is None else read[0])
                 )
             except ValidationContextSuperseded:
                 raise _validation_context_refusal() from None
@@ -22224,6 +22368,8 @@ class ChangeGovernanceService:
                 )
                 else listed_tasks
             )
+            if read is not None:
+                read[1].extend(tasks)
             # Bind to the captured task list before health/navigation can
             # observe a newer writer generation. The final check rejects it.
             task_generation = self.task_repository.generation
@@ -23489,6 +23635,8 @@ HISTORICAL_VALIDATION_WAIT_SECONDS = 3.0
 # HAMCP-388: the first and the longest wait before the start's check runs again,
 # after a scan that a write overtook and after one that failed.
 _STORE_CHECK_RETRY_SECONDS = {"moved": (2.0, 30.0), "failed": (30.0, 300.0)}
+# After so many overtaken attempts the next one runs in one piece.
+_STORE_CHECK_OVERTAKEN_LIMIT = 5
 # Fields the overlay adds to the cached aggregate.
 _HEALTH_OVERLAY_FIELDS = (
     "storage", "storage_status", "storage_corruption_count", "total_plans",

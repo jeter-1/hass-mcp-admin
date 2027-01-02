@@ -12,6 +12,7 @@ import asyncio
 from contextlib import contextmanager
 from datetime import timedelta
 import json
+import os
 from pathlib import Path
 import unittest
 from types import SimpleNamespace
@@ -33,6 +34,7 @@ from ha_mcp_engineering.governance.storage import (
     ChangePlanRepository,
     ChangePlanStorageError,
 )
+from ha_mcp_engineering.governance.task_storage import ExecutionTaskStorageError
 
 NOT_CHECKED = "not_checked"
 SOON = {"moved": (0.01, 0.02), "failed": (0.01, 0.02)}
@@ -180,6 +182,64 @@ class WindowTests(starts._Served):
         ):
             await self.served(probe)
 
+    async def test_health_names_changes_as_the_reason_while_they_go_on(self):
+        """Each check is overtaken: health says so, and names no damage."""
+
+        gate = asyncio.Event()
+
+        async def overtaken(number):
+            if number <= 3:
+                raise governance._validation_context_refusal()
+            await gate.wait()
+
+        async def probe():
+            service = application.GOVERNANCE.service
+            service.historical_validation_wait_seconds = 0.05
+            await until(lambda: len(seen) >= 4)
+            summary = (await self.health())["governance"]
+            self.assertEqual("pending", summary["status"])
+            check = summary["historical_validation"]
+            self.assertEqual(("in_progress", "superseded"),
+                             (check["state"], check["failure_category"]))
+            self.assertEqual(
+                {"storage_status": NOT_CHECKED, "total_plans": 4},
+                application.GOVERNANCE.plan_storage_summary())
+            self.assertFalse(service.store_checked)
+            gate.set()
+            await until(lambda: service.store_checked)
+            check = (await self.health())["governance"]["historical_validation"]
+            self.assertEqual(("complete", None),
+                             (check["state"], check["failure_category"]))
+
+        with scans(overtaken) as seen, patch.object(
+            governance, "_STORE_CHECK_RETRY_SECONDS", SOON
+        ):
+            await self.served(probe)
+
+    async def test_health_between_two_overtaken_checks_names_the_same_reason(self):
+        """Its own read is overtaken too: a refusal that can be tried again."""
+
+        async def overtaken(_number):
+            raise governance._validation_context_refusal()
+
+        async def probe():
+            service = application.GOVERNANCE.service
+            await until(lambda: service._store_check_retry is not None)
+            answer = await self.tool("get_server_health")
+            self.assertIs(False, answer["success"])
+            self.assertEqual({"reason": "health_snapshot_superseded"},
+                             answer["details"])
+            self.assertIs(True, answer["retryable"])
+            self.assertEqual(
+                {"storage_status": NOT_CHECKED, "total_plans": 4},
+                application.GOVERNANCE.plan_storage_summary())
+
+        with scans(overtaken), patch.object(
+            governance, "_STORE_CHECK_RETRY_SECONDS",
+            {"moved": (300, 300), "failed": (300, 300)},
+        ):
+            await self.served(probe)
+
     async def test_an_end_in_the_window_starts_no_further_check(self):
         async def fails(_number):
             raise OSError("made up")
@@ -200,7 +260,7 @@ class WindowTests(starts._Served):
         self.assert_old_records_kept()
 
 
-class ServiceWindowTests(writers._Parents):
+class _Window(writers._Parents):
     """The shipped service, with its check started as the server does."""
 
     @property
@@ -211,6 +271,32 @@ class ServiceWindowTests(writers._Parents):
         self.addAsyncCleanup(self.service.aclose_store_check)
         return self.service.start_historical_validation(on_checked)
 
+    async def applied(self):
+        plan = await self._grant(await self.reload())
+        return await self.service.apply(plan["plan_id"], plan["plan_hash"])
+
+    def other_folder(self, path):
+        plans = self.service.repository
+        roots = {plans.root, plans.operational_root}
+        (other,) = roots - {path.parent}
+        return other / path.name
+
+    @contextmanager
+    def unlisted(self, root):
+        """One folder that no reader can list."""
+
+        real = os.scandir
+
+        def scandir(path="."):
+            if Path(path) == root:
+                raise OSError("made up")
+            return real(path)
+
+        with patch.object(os, "scandir", scandir):
+            yield
+
+
+class ServiceWindowTests(_Window):
     async def test_a_restart_is_refused_before_anything_is_stored(self):
         """C2: the same approved plan is applied after the check."""
 
@@ -406,6 +492,565 @@ class ServiceWindowTests(writers._Parents):
             self.assertEqual(NOT_CHECKED, storage_status(self.service))
             self.assertFalse(self.service.store_checked)
             await self.service.aclose_store_check()
+
+
+class OnePieceTests(_Window):
+    """After five overtaken checks the next one runs without an await."""
+
+    def builds(self):
+        """Each one-piece run of this service, with its result."""
+
+        real, seen = self.service._check_store_in_one_piece, []
+
+        def run():
+            seen.append("started")
+            outcome = real()
+            seen[-1] = "finished"
+            return outcome
+
+        patched = patch.object(self.service, "_check_store_in_one_piece", run)
+        patched.start()
+        self.addCleanup(patched.stop)
+        return seen
+
+    @contextmanager
+    def overtaken(self, other=()):
+        """Each normal check is overtaken; those numbered in ``other`` fail."""
+
+        async def before(number):
+            if number in other:
+                raise OSError("made up")
+            raise governance._validation_context_refusal()
+
+        with scans(before) as seen, patch.object(
+            governance, "_STORE_CHECK_RETRY_SECONDS", SOON
+        ):
+            yield seen
+
+    async def assert_refused(self, builds, code, status=NOT_CHECKED):
+        """The run ends as a failed attempt, and normal attempts follow."""
+
+        state = self.service._historical_validation
+        with self.overtaken() as seen:
+            self.begin()
+            await until(lambda: builds == ["started"])
+            self.assertEqual(("failed", code.value),
+                             (state["state"], state["failure_category"]))
+            self.assertEqual({"moved": 5, "failed": 1},
+                             self.service._store_check_failures)
+            self.assertEqual(0, self.service._store_check_overtaken)
+            self.assertEqual(status, storage_status(self.service))
+            self.assertTrue(self.service._projection_index_rebuilding())
+            await until(lambda: len(seen) >= 8)
+            self.assertEqual(["started"], builds)
+            self.assertFalse(self.service.store_checked)
+            await self.service.aclose_store_check()
+
+    async def test_saves_without_an_end_do_not_hold_the_check_back(self):
+        """Each check meets a real save; the sixth attempt ends the wait."""
+
+        for _number in range(2):
+            await self.reload()
+        real = self.service._require_health_generations
+        plans = self.service.repository
+
+        def fence(*args):
+            plans.save(plans.get(plans.navigation_plan_ids()[0]))
+            return real(*args)
+
+        async def nothing(_number):
+            pass
+
+        builds, done = self.builds(), []
+        with patch.object(self.service, "_require_health_generations", fence), \
+                patch.object(governance, "_STORE_CHECK_RETRY_SECONDS", SOON), \
+                scans(nothing) as seen:
+            self.begin(lambda: done.append(self.service.store_checked))
+            await until(lambda: self.service.store_checked)
+            await asyncio.sleep(0.1)
+        self.assertEqual([True] * 5, seen)
+        self.assertEqual(["finished"], builds)
+        self.assertEqual([True], done)
+        self.assertEqual("healthy", storage_status(self.service))
+        check = self.service.health_summary()["historical_validation"]
+        self.assertEqual(
+            ("complete", None, 2, 0, 0, "none"),
+            tuple(check[name] for name in (
+                "state", "failure_category", "plans_validated",
+                "tasks_collected", "deferred_lifecycle_plans",
+                "lifecycle_writes")))
+
+    async def test_four_overtaken_checks_are_not_enough(self):
+        async def before(number):
+            if number <= 4:
+                raise governance._validation_context_refusal()
+
+        builds = self.builds()
+        with scans(before) as seen, patch.object(
+            governance, "_STORE_CHECK_RETRY_SECONDS", SOON
+        ):
+            self.begin()
+            await until(lambda: self.service.store_checked)
+        self.assertEqual(([True] * 5, []), (seen, builds))
+
+    async def test_a_failed_check_neither_counts_nor_sets_the_count_back(self):
+        builds = self.builds()
+        with self.overtaken(other=(2, 5)) as seen:
+            self.begin()
+            await until(lambda: self.service.store_checked)
+        self.assertEqual(7, len(seen))
+        self.assertEqual(["finished"], builds)
+        self.assertEqual({"moved": 5, "failed": 2},
+                         self.service._store_check_failures)
+
+    async def test_failed_checks_alone_bring_no_such_run(self):
+        builds = self.builds()
+        with self.overtaken(other=range(1, 1000)) as seen:
+            self.begin()
+            await until(lambda: len(seen) >= 12)
+            self.assertEqual([], builds)
+            self.assertFalse(self.service.store_checked)
+            await self.service.aclose_store_check()
+
+    async def test_after_a_failed_run_five_more_overtaken_checks_bring_the_next(self):
+        real, runs = self.service._build_health_summary, []
+
+        def build(**kwargs):
+            runs.append(True)
+            if len(runs) == 1:
+                raise OSError("made up")
+            return real(**kwargs)
+
+        with self.overtaken() as seen, patch.object(
+            self.service, "_build_health_summary", build
+        ):
+            self.begin()
+            await until(lambda: self.service.store_checked)
+        self.assertEqual((2, 10), (len(runs), len(seen)))
+        self.assertEqual({"moved": 10, "failed": 1},
+                         self.service._store_check_failures)
+
+    async def test_an_overtaken_run_waits_as_an_overtaken_check(self):
+        """It cannot lose to a save, but the secrets can be set anew."""
+
+        runs = []
+
+        def build(**_kwargs):
+            runs.append(True)
+            raise governance._validation_context_refusal()
+
+        with self.overtaken() as seen, patch.object(
+            self.service, "_build_health_summary", build
+        ):
+            self.begin()
+            await until(lambda: len(seen) >= 8)
+            self.assertEqual(1, len(runs))
+            self.assertEqual(0, self.service._store_check_failures["failed"])
+            self.assertFalse(self.service.store_checked)
+            await self.service.aclose_store_check()
+
+    async def test_a_health_call_does_not_start_it(self):
+        builds = self.builds()
+        with held() as gate:
+            self.begin()
+            await asyncio.sleep(0)
+            self.service._store_check_overtaken = 5
+            self.assertEqual("pending", self.service.health_summary()["status"])
+            self.assertEqual([], builds)
+            gate.set()
+            await until(lambda: self.service.store_checked)
+        self.assertEqual([], builds)
+
+    async def test_a_damaged_plan_is_named_as_in_the_normal_check(self):
+        await self.core_restart()
+        path = self.plan_path((await self.reload())["plan"]["plan_id"])
+        path.write_text("{", encoding="utf-8")
+        with self.overtaken():
+            self.begin()
+            await until(lambda: self.service.store_checked)
+        self.assertEqual("degraded", storage_status(self.service))
+        in_one_piece = self.service.health_summary()["damaged_records"]
+        self.assertEqual(1, len(in_one_piece))
+        normal = await self.service.async_health_summary()
+        self.assertEqual(normal["damaged_records"], in_one_piece)
+
+    async def test_a_damaged_task_is_never_called_healthy(self):
+        done = await self.applied()
+        (path,) = self.root.rglob(f"*.{done['task_id']}.json")
+        path.write_text("{", encoding="utf-8")
+        with self.overtaken():
+            self.begin()
+            await until(lambda: self.service.store_checked)
+        summary = self.service.health_summary()
+        self.assertEqual(
+            "degraded", summary["execution_tasks"]["storage_status"])
+        self.assertEqual(1, summary["plans_by_policy_class"]["projection_failed"])
+
+    async def test_a_wrong_type_is_a_failed_attempt(self):
+        """As in the normal check, which names the same kind of error."""
+
+        path = self.plan_path((await self.reload())["plan"]["plan_id"])
+        await self.core_restart()
+        stored = json.loads(path.read_bytes())
+        stored["created_at"] = 7
+        path.write_text(json.dumps(stored), encoding="utf-8")
+        builds = self.builds()
+        with self.overtaken() as seen:
+            self.begin()
+            await until(lambda: len(seen) >= 8)
+            self.assertEqual(["started"], builds)
+            self.assertEqual(1, self.service._store_check_failures["failed"])
+            self.assertEqual(NOT_CHECKED, storage_status(self.service))
+            await self.service.aclose_store_check()
+
+    async def test_a_folder_that_cannot_be_listed_is_a_failed_attempt(self):
+        await self.applied()
+        plans, tasks = self.service.repository, self.service.task_repository
+        for root, code in (
+            (plans.root, ErrorCode.CHANGE_PLAN_STORAGE_ERROR),
+            (plans.operational_root, ErrorCode.CHANGE_PLAN_STORAGE_ERROR),
+            (tasks.root, ErrorCode.EXECUTION_TASK_STORAGE_ERROR),
+        ):
+            with self.subTest(root.name), self.unlisted(root), \
+                    self.assertRaises(GovernanceError) as raised:
+                self.service._check_store_in_one_piece()
+            self.assertIs(code, raised.exception.code)
+            self.assertIsNone(self.service._health_cache_key)
+
+    async def test_a_plan_in_the_wrong_folder_is_a_failed_attempt(self):
+        path = self.plan_path((await self.reload())["plan"]["plan_id"])
+        await self.core_restart()
+        path.rename(self.other_folder(path))
+        await self.assert_refused(
+            self.builds(), ErrorCode.CHANGE_PLAN_STORAGE_ERROR)
+
+    async def test_a_plan_in_both_folders_is_a_failed_attempt(self):
+        path = self.plan_path((await self.reload())["plan"]["plan_id"])
+        self.other_folder(path).write_bytes(path.read_bytes())
+        await self.assert_refused(
+            self.builds(), ErrorCode.CHANGE_PLAN_STORAGE_ERROR, "error")
+
+    async def test_a_task_store_in_error_is_a_failed_attempt(self):
+        """The build answers it with a status and raises nothing."""
+
+        with patch.object(
+            self.service.task_repository, "health",
+            side_effect=ExecutionTaskStorageError("made up"),
+        ), patch.object(self.runtime, "_readiness_fault") as fault:
+            await self.assert_refused(
+                self.builds(), ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+        fault.assert_called_once_with("health")
+
+    async def test_an_expiry_that_is_due_is_saved_and_named(self):
+        path = self.plan_path((await self.reload())["plan"]["plan_id"])
+        self.clock.advance(minutes=125)
+        order, real = [], ChangePlanRepository.save
+        guard = self.service._before_lifecycle_write
+
+        def save(repository, plan, *args, **kwargs):
+            order.append("save")
+            return real(repository, plan, *args, **kwargs)
+
+        def guarded(*args):
+            order.append("guard")
+            return guard(*args)
+
+        with self.overtaken(), patch.object(
+            ChangePlanRepository, "save", save
+        ), patch.object(self.service, "_before_lifecycle_write", guarded):
+            self.begin()
+            await until(lambda: self.service.store_checked)
+        self.assertEqual("guard", order[0])
+        self.assertIn("save", order)
+        self.assertEqual(PlanStatus.EXPIRED.value,
+                         json.loads(path.read_bytes())["status"])
+        check = self.service._historical_validation_health()
+        self.assertEqual("due_expiry", check["lifecycle_writes"])
+
+    async def test_a_health_call_under_way_is_overtaken_by_it(self):
+        """It never answers with a mix of its own read and the other's."""
+
+        await self.applied()
+        real = self.service._safety_verdict_lookup
+        answers = []
+
+        def lookup(*args, **kwargs):
+            # The call has read every record and now waits for its worker.
+            asyncio.get_running_loop().call_soon(
+                lambda: answers.append(self.service._check_store_in_one_piece()))
+            return real(*args, **kwargs)
+
+        with patch.object(self.service, "_safety_verdict_lookup", lookup), \
+                self.assertRaises(GovernanceError) as raised:
+            await self.service.async_health_summary()
+        self.assertEqual({"reason": "health_snapshot_superseded"},
+                         raised.exception.details)
+        self.assertEqual(1, len(answers))
+        self.assertEqual(
+            1, (await self.service.async_health_summary())["total_plans"])
+
+    async def test_a_health_call_at_its_last_step_is_overtaken_by_it(self):
+        await self.applied()
+        real, answers = self.runtime.async_health, []
+
+        async def health(**kwargs):
+            answers.append(self.service._check_store_in_one_piece())
+            return await real(**kwargs)
+
+        with patch.object(self.runtime, "async_health", health), \
+                self.assertRaises(GovernanceError) as raised:
+            await self.service.async_health_summary()
+        self.assertEqual({"reason": "health_snapshot_superseded"},
+                         raised.exception.details)
+        self.assertEqual(1, len(answers))
+
+
+class SameRefusalTests(_Window):
+    """What ``collect_health`` of a store refuses, the one-piece run refuses.
+
+    Each case is one place where one of the two functions ends with an error,
+    or a neighbour that both pass over and name.
+    """
+
+    PLANS = ErrorCode.CHANGE_PLAN_STORAGE_ERROR.value
+    TASKS = ErrorCode.EXECUTION_TASK_STORAGE_ERROR.value
+
+    async def two_plans(self):
+        """An ordinary one and an operational one."""
+
+        made = await self.service.create_plan(
+            title="Made up", description="Made up", operation="create_automation",
+            automation_id="synthetic_one", proposed_config={
+                "alias": "Made up", "mode": "single", "conditions": [],
+                "triggers": [{"trigger": "time", "at": "12:00:00"}],
+                "actions": [{"delay": 1}]})
+        other = (await self.core_restart())["plan"]
+        paths = [self.plan_path(plan["plan_id"]) for plan in (made, other)]
+        plans = self.service.repository
+        self.assertEqual([plans.root, plans.operational_root],
+                         [path.parent for path in paths])
+        return paths
+
+    async def two_tasks(self):
+        paths = []
+        for _number in range(2):
+            done = await self.applied()
+            (path,) = self.root.rglob(f"*.{done['task_id']}.json")
+            paths.append(path)
+        return paths
+
+    @staticmethod
+    def changed(path, **changes):
+        path.write_text(json.dumps({**json.loads(path.read_bytes()), **changes}),
+                        encoding="utf-8")
+
+    async def assert_same(self, normal, one_piece=None):
+        """Both answer so, whichever comes first; ``None`` is a passed check."""
+
+        async def scan():
+            await self.service._async_health_scan(requested_at=0.0, warmup=True)
+
+        async def build():
+            self.service._check_store_in_one_piece()
+
+        for run, expected in ((build, one_piece or normal), (scan, normal),
+                              (build, one_piece or normal)):
+            code = None
+            try:
+                await run()
+            except Exception as exc:
+                code = governance.client_error_category(exc)
+            self.assertEqual(expected, code, run.__name__)
+
+    async def assert_named(self):
+        """Both pass over the file, and neither calls the store healthy."""
+
+        await self.assert_same(None)
+        summary = self.service._health_cache
+        self.assertEqual(1, summary["plans_by_policy_class"]["projection_failed"])
+        self.assertIn("degraded", (summary["storage"]["status"],
+                                   summary["execution_tasks"]["storage_status"]))
+
+    async def test_an_undamaged_store_passes_both(self):
+        await self.two_plans()
+        await self.two_tasks()
+        await self.assert_same(None)
+        self.assertEqual("healthy", self.service._health_cache["storage"]["status"])
+
+    async def test_a_contract_without_a_folder(self):
+        """Each with and without the policy part, in the ordinary folder."""
+
+        _ordinary, path = await self.two_plans()
+        stored = json.loads(path.read_bytes())
+        path.unlink()
+        path = self.other_folder(path)
+        for number, other in ((4, {}), (3, {"operational": None})):
+            for policy in (stored["policy_decision"], None):
+                with self.subTest(contract=number, policy=policy is not None):
+                    self.assertTrue(stored["policy_decision"])
+                    path.write_text(json.dumps({
+                        **stored, "contract_version": number,
+                        "policy_decision": policy, **other}), encoding="utf-8")
+                    await self.assert_same(self.PLANS)
+
+    async def test_a_plan_in_the_wrong_folder(self):
+        for path in await self.two_plans():
+            with self.subTest(path.parent.name):
+                other = path.rename(self.other_folder(path))
+                await self.assert_same(self.PLANS)
+                other.rename(path)
+        await self.assert_same(None)
+
+    async def test_a_plan_in_both_folders(self):
+        path, _operational = await self.two_plans()
+        self.other_folder(path).write_bytes(path.read_bytes())
+        await self.assert_same(self.PLANS)
+
+    async def test_a_plan_in_the_wrong_folder_with_a_damaged_task(self):
+        """Health counts it by its task, and its folder is looked at too."""
+
+        task, _other = await self.two_tasks()
+        path = self.plan_path(task.name.split(".")[0])
+        path.rename(self.other_folder(path))
+        task.write_text("{", encoding="utf-8")
+        with self.assertRaises(GovernanceError):
+            self.service._check_store_in_one_piece()
+        await self.assert_same(self.PLANS)
+
+    async def test_a_plan_file_that_leads_nowhere(self):
+        path, _operational = await self.two_plans()
+        path.with_name(f"{'0' * len(path.stem)}.json").symlink_to(
+            path.with_name("gone"))
+        await self.assert_same(self.PLANS)
+
+    async def test_a_plan_file_that_cannot_be_looked_at(self):
+        path, _operational = await self.two_plans()
+        path.unlink()
+        path.symlink_to(path.name)
+        await self.assert_same(self.PLANS)
+
+    async def test_a_plan_whose_id_is_none(self):
+        path, _operational = await self.two_plans()
+        self.changed(path, plan_id="strange")
+        path.rename(path.with_name("strange.json"))
+        await self.assert_same(self.PLANS, "invalid_request")
+
+    async def test_a_plan_file_with_another_plans_id(self):
+        path, operational = await self.two_plans()
+        path.write_bytes(operational.read_bytes())
+        await self.assert_named()
+
+    async def test_two_unsafe_plans_with_the_same_text(self):
+        """The shared scan of equal text names the second one as well."""
+
+        for _number in range(2):
+            plan_id = (await self.reload())["plan"]["plan_id"]
+        stored = json.loads(self.plan_path(plan_id).read_bytes())
+        self.service.sensitive_values = (stored["title"],)
+        await self.assert_same(None)
+        self.assertEqual(2, self.service._health_cache[
+            "plans_by_policy_class"]["projection_failed"])
+
+    async def test_a_task_file_that_leads_nowhere(self):
+        path, _other = await self.two_tasks()
+        path.with_name(f"{path.name[:-9]}0000.json").symlink_to(
+            path.with_name("gone"))
+        await self.assert_same(self.TASKS)
+
+    async def test_a_task_file_that_cannot_be_looked_at(self):
+        path, _other = await self.two_tasks()
+        path.unlink()
+        path.symlink_to(path.name)
+        await self.assert_same(self.TASKS)
+
+    async def test_a_task_file_name_without_ids(self):
+        path, _other = await self.two_tasks()
+        copy = path.with_name("strange.json")
+        copy.write_bytes(path.read_bytes())
+        await self.assert_same(self.TASKS)
+        path.unlink()
+        await self.assert_same(self.TASKS)
+
+    async def test_a_second_owner_of_a_plan(self):
+        """As a file of its own, and inside the file of another task."""
+
+        path, other = await self.two_tasks()
+        plan_id, task_id, _suffix = path.name.split(".")
+        second = task_id[:-4] + ("1111" if task_id.endswith("0000") else "0000")
+        text = path.read_text(encoding="utf-8").replace(task_id, second)
+        copy = path.with_name(f"{plan_id}.{second}.json")
+        copy.write_text(text, encoding="utf-8")
+        await self.assert_same(self.TASKS)
+        copy.unlink()
+        other.write_text(text, encoding="utf-8")
+        await self.assert_same(self.TASKS)
+
+    async def test_one_task_id_for_two_plans(self):
+        path, other = await self.two_tasks()
+        task_id, second = (item.name.split(".")[1] for item in (path, other))
+        other.with_name(other.name.replace(second, task_id)).write_text(
+            other.read_text(encoding="utf-8").replace(second, task_id),
+            encoding="utf-8")
+        other.unlink()
+        await self.assert_same(self.TASKS)
+
+    async def test_a_copy_inside_the_file_of_another_task(self):
+        path, other = await self.two_tasks()
+        path.write_bytes(other.read_bytes())
+        await self.assert_named()
+
+    async def test_a_listing_that_fails_half_way(self):
+        await self.two_plans()
+        await self.two_tasks()
+        real = os.scandir
+
+        class Half:
+            """The first entry, then an error."""
+
+            def __init__(self, entries):
+                self.entries = entries
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_error):
+                self.entries.close()
+
+            def __iter__(self):
+                yield next(self.entries)
+                raise OSError("made up")
+
+        plans, tasks = self.service.repository, self.service.task_repository
+        for root, code in ((plans.root, self.PLANS),
+                           (plans.operational_root, self.PLANS),
+                           (tasks.root, self.TASKS)):
+            def scandir(path=".", root=root):
+                entries = real(path)
+                return Half(entries) if Path(path) == root else entries
+
+            with self.subTest(root.name), patch.object(os, "scandir", scandir):
+                await self.assert_same(code)
+
+    async def test_a_folder_that_cannot_be_looked_at(self):
+        """The folders of the steps and of the locks too, as in the scan."""
+
+        await self.two_tasks()
+        real = Path.stat
+        plans, tasks = self.service.repository, self.service.task_repository
+        for root, code, one_piece in (
+            (plans.root, self.PLANS, None),
+            (plans.operational_root, self.PLANS, None),
+            (tasks.root, self.TASKS, "io_error"),
+            (self.runtime.children.root, self.TASKS, None),
+            (self.runtime.locks.root, self.TASKS, None),
+        ):
+            def stat(path, *args, root=root, **kwargs):
+                if path == root:
+                    raise PermissionError("made up")
+                return real(path, *args, **kwargs)
+
+            with self.subTest(root.name), patch.object(Path, "stat", stat):
+                await self.assert_same(code, one_piece)
 
 
 class ExpiryAtTheStartTests(writers._Parents):

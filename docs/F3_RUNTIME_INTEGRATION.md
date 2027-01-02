@@ -358,6 +358,11 @@ the port opens:
   that was sent waits for the check.
 - A check that a change overtakes runs again after 2 to 30 seconds. One that
   fails runs again after 30 to 300 seconds.
+- After five overtaken checks in a row, the next one runs in one piece. No
+  change of this server can come in between, and the server answers nothing
+  until that check ends. It happens at most once per start when the stored
+  records have no damage. If it fails, the count starts again at zero and normal
+  checks follow.
 - The removal of old ended plans runs once, after the first check that finished.
 - `not_checked` does not come back in the same process.
 
