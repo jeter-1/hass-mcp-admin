@@ -434,6 +434,32 @@ class ServiceWindowTests(_Window):
         self.assertIsNone(self.service._store_check_retry)
         self.assertEqual([True], done)
 
+    async def test_the_health_call_that_ends_it_counts_its_own_quarantine(self):
+        """The failed attempt's count is not kept as the final one."""
+
+        path = self.plan_path((await self.reload())["plan"]["plan_id"])
+
+        async def first_fails(number):
+            if number == 1:
+                raise OSError("made up")
+
+        with scans(first_fails), patch.object(
+            governance, "_STORE_CHECK_RETRY_SECONDS",
+            {"moved": (300, 300), "failed": (300, 300)},
+        ):
+            self.begin()
+            await until(lambda: self.service._store_check_retry is not None)
+            check = self.service._historical_validation_health()
+            self.assertEqual(0, check["quarantined_records"]["plans"])
+            path.write_text("{", encoding="utf-8")
+            summary = await self.service.async_health_summary()
+        self.assertTrue(self.service.store_checked)
+        check = summary["historical_validation"]
+        self.assertEqual(
+            ("complete", 1, "corrupt_record_quarantine"),
+            (check["state"], check["quarantined_records"]["plans"],
+             check["writes"]))
+
     async def assert_completed_result_stays(self, error):
         """A health call completes the check while an attempt still runs."""
 
@@ -511,6 +537,68 @@ class ServiceWindowTests(_Window):
                       [plan["plan_id"] for plan in answer["plans"]])
         self.assertIs(True, service.projection_index_status()["current"])
         self.assertEqual(1, answer["projection_failure_count"])
+
+    async def test_an_index_a_lost_health_call_left_is_not_complete(self):
+        """It published the index, then failed: nothing proved the store."""
+
+        open_plan = (await self.core_restart())["plan"]
+        service = self.service
+
+        async def first_fails(number):
+            if number == 1:
+                raise OSError("made up")
+
+        async def overtaken(*_args, **_kwargs):
+            raise governance._validation_context_refusal()
+
+        with scans(first_fails), patch.object(
+            governance, "_STORE_CHECK_RETRY_SECONDS",
+            {"moved": (300, 300), "failed": (300, 300)},
+        ):
+            self.begin()
+            await until(lambda: service._store_check_retry is not None)
+            with patch.object(service.f3_runtime, "async_health", overtaken), \
+                    self.assertRaises(GovernanceError):
+                await service.async_health_summary()
+            self.assertIs(True, service._projection_index_current())
+            self.assertIs(True, service.store_check_pending)
+            self.assertEqual(
+                {"current": False, "failure_plan_ids": None},
+                service.projection_index_status())
+            self.assertEqual(
+                "rebuilding",
+                service.stuck_governance_records()["projection_failed_plans_status"])
+            answer = await service.async_list_plans("awaiting_approval", 20)
+            self.assertEqual([open_plan["plan_id"]],
+                             [plan["plan_id"] for plan in answer["plans"]])
+            self.assertIs(True, answer["partial"])
+            self.assertEqual("rebuilding", answer["projection_index"]["status"])
+
+    async def test_a_list_under_way_when_the_check_starts_is_not_complete(self):
+        for _number in range(3):
+            await self.reload()
+        service = self.service
+        await service.async_health_summary()
+        # The same process before its start: nothing is checked yet.
+        service._store_checked = False
+        before = await service.async_list_plans("", 20)
+        self.assertEqual((False, "current"),
+                         (before["partial"], before["projection_index"]["status"]))
+        real, started = governance._yield_to_due_work, []
+
+        async def launched():
+            if not started:
+                started.append(True)
+                self.begin()
+            await real()
+
+        with held(), patch.object(governance, "_yield_to_due_work", launched):
+            answer = await service.async_list_plans("", 20)
+            self.assertEqual([True], started)
+            self.assertIs(True, service._projection_index_current())
+            self.assertEqual(3, answer["count"])
+            self.assertIs(True, answer["partial"])
+            self.assertEqual("rebuilding", answer["projection_index"]["status"])
 
     async def test_a_rebuild_under_way_publishes_nothing_in_the_window(self):
         for _number in range(3):
