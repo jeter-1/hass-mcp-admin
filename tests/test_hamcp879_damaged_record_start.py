@@ -1116,6 +1116,13 @@ class AddonRestartTests(_Served):
 
         async def sent():
             other, itself = plans
+            # HAMCP-388: no restart is proven before the check of the records.
+            service = application.GOVERNANCE.require()
+            for _ in range(600):
+                if service.store_checked:
+                    break
+                await asyncio.sleep(0.05)
+            self.assertTrue(service.store_checked)
             self.assertEqual("succeeded_verified", await apply(other))
             self.assertEqual([other_post], self.supervisor.posts)
             # A plan to restart Engineering itself ends with the process.

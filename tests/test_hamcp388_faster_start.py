@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager
+from datetime import timedelta
 import json
 from pathlib import Path
 import unittest
@@ -541,6 +542,40 @@ class OwnRestartTests(listing._OwnRestart):
         self.assertEqual("succeeded_verified", self.task_state(service, result))
         self.assertEqual([addon_restarts.SELF_POST], self.supervisor.posts)
         self.assertEqual(1, self.dispatch_count(service, result))
+
+
+class OtherAddonRestartTests(starts.AddonRestartTests):
+    """Another add-on's restart in the window is sent, and waits for its proof."""
+
+    SLUGS = ("core_vlc",)
+    test_no_restart_is_sent_until_the_store_is_repaired = None
+
+    async def test_it_is_sent_once_and_proven_only_after_the_check(self):
+        async def probe():
+            ((plan_id, plan_hash),) = await self.approved(self.SLUGS)
+            service = application.GOVERNANCE.require()
+            self.assertIs(False, service.store_checked)
+            answer = await self.tool(
+                "apply_change_plan",
+                {"plan_id": plan_id, "expected_plan_hash": plan_hash})
+            self.assertEqual("observing", answer["data"]["task_state"])
+
+            async def state():
+                await application._run_f3_recovery_pass("periodic")
+                task = service.task_repository.get_for_plan(plan_id)
+                return task.state.value
+
+            self.assertEqual("observing", await state())
+            gate.set()
+            await until(lambda: service.store_checked)
+            later = service.now() + timedelta(seconds=180)
+            with patch.object(service, "now", lambda: later):
+                self.assertEqual("succeeded_verified", await state())
+
+        with held() as gate:
+            await self.served(probe)
+        self.assertEqual(
+            [("/addons/{}/restart", ("core_vlc",))], self.supervisor.posts)
 
 
 class SweepBudgetTests(writers._Parents):

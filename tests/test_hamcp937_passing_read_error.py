@@ -154,6 +154,8 @@ class ServiceCase(unittest.IsolatedAsyncioTestCase):
 
         if scan == "start":
             self.service = self.again()
+            # HAMCP-388: the full check of the records follows the start.
+            self.service.health_summary()
         elif scan == "list":
             self.service.repository.list()
         else:
