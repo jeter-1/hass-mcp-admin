@@ -1928,7 +1928,7 @@ the stored records, and the file goes when nothing is owed. One sweep reads at
 most 16 of these files and acts on at most four, together with the changes that
 end in the same sweep; an action that fails counts too. The four-action limit
 covers obligation files only. Expired locks are checked separately and may also
-be released in the same sweep, while time remains within the sweep's five-second
+be released in the same sweep, while time remains within the sweep's time
 budget.
 **`terminal_obligations_pending`** (governance health `f3`, also in the compact
 answer) counts these children, and children that still hold a lock after their

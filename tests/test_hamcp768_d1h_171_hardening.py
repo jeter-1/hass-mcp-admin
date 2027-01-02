@@ -1411,6 +1411,8 @@ class _ListStore(unittest.IsolatedAsyncioTestCase):
             sensitive_values=self.VALUES,
         )
         self.addAsyncCleanup(service.aclose_projection_rebuild)
+        # HAMCP-388: the start's check has ended; it published the index.
+        service.health_summary()
         return service
 
     @contextmanager
@@ -1885,6 +1887,9 @@ def _self_calls(node: ast.AST) -> set[str]:
 
 class StaticPinTests(unittest.TestCase):
     CAPTURE_SITES = {
+        # HAMCP-388: both run in the constructor, before any reader.
+        "_settle_due_lifecycles_at_start": 1,
+        "_describe_health_summary": 1,
         "_rebuild_projection_failure_index": 1,
         "_projection_rebuild_pass": 1,
         "_plan_page_walk": 1,

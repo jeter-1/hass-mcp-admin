@@ -660,12 +660,7 @@ async def _run_f3_recovery_pass(trigger: str, *, strict: bool = False) -> None:
         await service.reconcile_operational_plans(trigger=trigger)
     except Exception as exc:
         if strict:
-            code = storage_refusal_code(exc)
-            if code is None:
-                raise
-            GOVERNANCE.restrict(code, exc)
-            await run_bulk(GOVERNANCE.find_damaged_records)
-            await _start_restricted(trigger)
+            await _restrict_start(trigger, exc)
             return
         # A failed readback pass remains represented by the persisted
         # verification-required plan and is retried on the next pass.
@@ -679,24 +674,52 @@ async def _run_f3_recovery_pass(trigger: str, *, strict: bool = False) -> None:
                 "error_type": type(exc).__name__,
             },
         )
+
+
+def _run_start_retention() -> None:
+    """Remove old ended records, once, after the start's full check.
+
+    HAMCP-879: only while governed changes are on. An error here keeps the
+    server and them running. HAMCP-388: the stored records were all read by
+    then; a check that is held back or fails removes nothing.
+    """
+
+    service = GOVERNANCE.service
+    if (
+        service is None
+        or not service.store_checked
+        or service.f3_runtime is None
+        or not service.f3_runtime.readiness_state()["execution_ready"]
+    ):
         return
-    # HAMCP-879: old ended records go only at the end of a start that left
-    # governed changes on. An error here keeps the server and them running.
-    if strict and service.f3_runtime.readiness_state()["execution_ready"]:
-        try:
-            service.run_retention_cleanup()
-        except Exception as exc:
-            log_event(
-                logger,
-                logging.WARNING,
-                "governance_retention_failed",
-                "Old ended records were not all removed. The next start "
-                "tries again.",
-                context={
-                    "trigger": trigger,
-                    "error_type": type(exc).__name__,
-                },
-            )
+    try:
+        service.run_retention_cleanup()
+    except Exception as exc:
+        log_event(
+            get_logger("operational_reconciliation"),
+            logging.WARNING,
+            "governance_retention_failed",
+            "Old ended records were not all removed. The next start "
+            "tries again.",
+            context={
+                "trigger": "startup",
+                "error_type": type(exc).__name__,
+            },
+        )
+
+
+async def _restrict_start(trigger: str, exc: Exception) -> None:
+    """Go on with governed changes off after a storage error at the start.
+
+    Any other error ends the start, as before.
+    """
+
+    code = storage_refusal_code(exc)
+    if code is None:
+        raise exc
+    GOVERNANCE.restrict(code, exc)
+    await run_bulk(GOVERNANCE.find_damaged_records)
+    await _start_restricted(trigger)
 
 
 async def _supervise_f3_recovery(*, perform_startup: bool = True) -> None:
@@ -750,14 +773,6 @@ async def _serve(settings: Settings) -> None:
                 await _run_f3_recovery_pass("startup", strict=True)
             else:
                 phase["outcome"] = "skipped"
-        # HAMCP-097: validate retained history in the background, after strict
-        # recovery; health reports it as in progress until it completes.
-        historical_validation_task = (
-            GOVERNANCE.start_historical_validation()
-            if isinstance(gateway, AuthenticatedMcpGateway)
-            else None
-        )
-
         notification_manager = (
             GOVERNANCE.service.approval_notifications
             if GOVERNANCE.service is not None
@@ -765,15 +780,28 @@ async def _serve(settings: Settings) -> None:
         )
         notification_task = None
         if notification_manager is not None and notification_manager.configured:
-            # HAMCP-610: the same configured service carries the trace watch push.
-            TRACE_SNAPSHOTS.attach_notifier(notification_manager)
-            notification_manager.reconcile_pending(
-                GOVERNANCE.require().pending_external_reviews()
-            )
-            notification_task = asyncio.create_task(
-                notification_manager.run(),
-                name="approval-notification-worker",
-            )
+            try:
+                notification_manager.reconcile_pending(
+                    GOVERNANCE.require().pending_external_reviews()
+                )
+            except Exception as exc:
+                # HAMCP-973: a plan folder that fails just after the recovery
+                # pass opens restricted, as one that fails during it does.
+                await _restrict_start("startup", exc)
+            else:
+                # HAMCP-610: the same configured service carries the trace
+                # watch push.
+                TRACE_SNAPSHOTS.attach_notifier(notification_manager)
+                notification_task = asyncio.create_task(
+                    notification_manager.run(),
+                    name="approval-notification-worker",
+                )
+        # HAMCP-097: validate retained history in the background, after strict
+        # recovery; health reports it as in progress until it completes.
+        # HAMCP-388: nothing else has checked it, so it is repeated until one
+        # check has succeeded, and the old ended records go only then.
+        if isinstance(gateway, AuthenticatedMcpGateway):
+            GOVERNANCE.start_historical_validation(_run_start_retention)
 
         mcp_server = create_mcp_listener(
             secret_paths.ResponseGuard(gateway),
@@ -848,8 +876,6 @@ async def _serve(settings: Settings) -> None:
                 if core_reconciliation_task is not None:
                     core_reconciliation_task.cancel()
                 operational_reconciliation_task.cancel()
-                if historical_validation_task is not None:
-                    historical_validation_task.cancel()
                 if notification_task is not None:
                     notification_task.cancel()
                 await asyncio.gather(mcp_task, approval_task, return_exceptions=True)
@@ -862,10 +888,8 @@ async def _serve(settings: Settings) -> None:
                 )
                 if notification_task is not None:
                     await asyncio.gather(notification_task, return_exceptions=True)
-                if historical_validation_task is not None:
-                    await asyncio.gather(
-                        historical_validation_task, return_exceptions=True
-                    )
+                if GOVERNANCE.service is not None:
+                    await GOVERNANCE.service.aclose_store_check()
                 if FAN_OPERATIONS.service is not None:
                     await FAN_OPERATIONS.service.close()
                 if POWER_OPERATIONS.service is not None:

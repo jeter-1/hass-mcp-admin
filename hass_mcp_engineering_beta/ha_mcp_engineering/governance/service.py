@@ -1503,17 +1503,113 @@ class ChangeGovernanceService:
             tuple[dict[str, int], dict[str, int]] | None
         ) = None
         self.historical_validation_wait_seconds = HISTORICAL_VALIDATION_WAIT_SECONDS
+        # HAMCP-388: whether one full check of the stored history has succeeded
+        # in this process. Once true it stays true.
+        self._store_checked = False
+        self._store_check_closed = False
+        self._on_store_checked: Callable[[], None] | None = None
+        self._store_check_retry: asyncio.TimerHandle | None = None
+        self._store_check_failures = {"moved": 0, "failed": 0}
         # HAMCP-253 R1-M3: finish an acknowledgement whose audit write was
         # interrupted, before the first health summary counts it.
         self._reconcile_acknowledgement_audits_at_start()
-        self._health_cache = self._build_health_summary(
-            include_provider_health=False
+        self._settle_due_lifecycles_at_start()
+        self._describe_health_summary()
+
+    def _settle_due_lifecycles_at_start(self) -> None:
+        """HAMCP-388: save each expiry that came due while the server was off.
+
+        Three kinds: an open plan past its time, an open plan whose challenge
+        ran out, and an ended plan that still has a pending challenge. The
+        navigation index lists the open ones. An ended plan is read only when
+        its file holds the pending mark. Each plan gets the safety scan and
+        the policy snapshot check before it is saved, and a save that fails
+        ends the start of governed changes, as the full scan did.
+        """
+
+        active = self.repository.active_plan_ids()
+        ended = set(self.repository.navigation_plan_ids()) - set(active)
+        marked = tuple(sorted(
+            plan_id for plan_id in ended if self._holds_pending_mark(plan_id)
+        ))
+        try:
+            self._resolved_plan_ids(
+                (*active, *marked), gaps=True,
+                ctx=self._capture_validation_context(),
+            )
+        except ValidationContextSuperseded:
+            raise _validation_context_refusal() from None
+
+    def _holds_pending_mark(self, plan_id: str) -> bool:
+        """Whether a stored plan may hold a pending challenge, by its bytes.
+
+        A file that cannot be read here is for the ordinary read to judge.
+        """
+
+        mark = ApprovalState.EXTERNAL_PENDING.value.encode("ascii")
+        for path in self.repository._read_paths(plan_id) or ():
+            try:
+                if mark in path.read_bytes():
+                    return True
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return True
+        return False
+
+    def _describe_health_summary(self) -> None:
+        """Learn the field names and the constants of a health summary.
+
+        HAMCP-388: built over no history, so the start does not wait for the
+        scan. Nothing of it is kept as health: the caches and the projection
+        index stay unset until a real scan fills them.
+        """
+
+        summary = self._build_health_summary(
+            include_provider_health=False,
+            resolved_history=([], []), collected_tasks=[],
+            ctx=self._capture_validation_context(),
         )
-        self._health_cache_rebuild_count += 1
         # Every field a complete governance health summary carries.
-        self._health_summary_fields = (
-            *self._health_cache, *_HEALTH_OVERLAY_FIELDS,
-        )
+        self._health_summary_fields = (*summary, *_HEALTH_OVERLAY_FIELDS)
+        self._health_static_values = {
+            field: summary[field] for field in (*_HEALTH_STATIC_FIELDS, "f3")
+        }
+        self._health_cache_key = None
+        self._health_cache_context = None
+        self._health_cache_built_at = None
+        self._projection_index_context = None
+        self._projection_index_rebuild_count = 0
+
+    @property
+    def store_checked(self) -> bool:
+        """HAMCP-388: one full check of the stored history has succeeded."""
+
+        return self._store_checked
+
+    @property
+    def store_check_pending(self) -> bool:
+        """The start's check was launched and none has succeeded yet."""
+
+        return not self._store_checked and self.store_check_was_started
+
+    def _complete_store_check(self, outcome: dict[str, Any] | None = None) -> None:
+        """Record the first full check that succeeded, whoever ran it."""
+
+        if self._store_checked:
+            return
+        self._store_checked = True
+        if self._store_check_retry is not None:
+            self._store_check_retry.cancel()
+            self._store_check_retry = None
+        if outcome is not None and self.store_check_was_started:
+            self._historical_validation.update(
+                state="complete", failure_category=None, **outcome
+            )
+        callback, self._on_store_checked = self._on_store_checked, None
+        if callback is not None and not self._store_check_closed:
+            # After the scan's own slice, never inside its fence.
+            asyncio.get_running_loop().call_soon(callback)
 
     def _timestamp(self) -> str:
         return self.now().isoformat()
@@ -1730,6 +1826,29 @@ class ChangeGovernanceService:
             and self._context_current(self._projection_index_context)
         )
 
+    def _projection_index_rebuilding(self) -> bool:
+        """Whether a list on the event loop is served from a stale index.
+
+        HAMCP-388: the constructor builds no index. The server's background
+        check does. A service that never started that check (a tool or a test
+        that uses it directly) builds its first index here, at first use.
+        """
+
+        if (
+            self._projection_index_context is None
+            and not self.store_check_was_started
+        ):
+            self._ensure_projection_index_current()
+        return not self._projection_index_current()
+
+    @property
+    def store_check_was_started(self) -> bool:
+        return self._historical_validation["state"] != "not_started"
+
+    def _store_check_running(self) -> bool:
+        job = self._historical_validation_job
+        return job is not None and not job.done()
+
     def projection_rebuild_job(self) -> asyncio.Task[None] | None:
         """HAMCP-738 D1a: the running background projection rebuild, if any."""
 
@@ -1737,9 +1856,15 @@ class ChangeGovernanceService:
         return job if job is not None and not job.done() else None
 
     def _start_projection_rebuild(self) -> None:
-        """Start the background rebuild unless one runs or a backoff holds."""
+        """Start the background rebuild unless one runs or a backoff holds.
 
-        if self.projection_rebuild_job() is not None:
+        HAMCP-388: the start's check publishes the same index when it ends.
+        """
+
+        if (
+            self.projection_rebuild_job() is not None
+            or self._store_check_running()
+        ):
             return
         retry_at = self._projection_rebuild_retry_at
         if retry_at is not None and self._projection_rebuild_clock() < retry_at:
@@ -11837,7 +11962,7 @@ class ChangeGovernanceService:
         rebuilding = False
         try:
             if on_loop:
-                rebuilding = not self._projection_index_current()
+                rebuilding = self._projection_index_rebuilding()
                 if rebuilding:
                     self._start_projection_rebuild()
                 plan_metrics = self.repository.navigation_metrics(
@@ -13672,6 +13797,34 @@ class ChangeGovernanceService:
             },
         }
 
+    def _refuse_restart_before_store_check(self, plan: ChangePlan) -> None:
+        """HAMCP-388: no Home Assistant restart before the start's check ends.
+
+        The restart's own preflight refuses it too, but by then the task is
+        stored and the approval is used. Here nothing is stored, so the same
+        approved plan can be applied a little later. An apply that was already
+        sent is not refused: it only reads its result.
+        """
+
+        if (
+            self.store_check_pending
+            and plan.operation == ChangeOperation.RESTART_HOME_ASSISTANT
+            and plan.status == PlanStatus.APPROVED
+            and plan.approval.state == ApprovalState.APPROVED
+        ):
+            raise GovernanceError(
+                ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
+                "The check of the stored change records that runs after a "
+                "start has not finished. Nothing was sent or stored. Apply "
+                "the same plan again in a moment.",
+                details={
+                    "reason": "stored_records_not_checked",
+                    "required_action": "retry_same_plan",
+                    "provider_dispatch_occurred": False,
+                },
+                retryable=True,
+            )
+
     async def apply(self, plan_id: str, expected_plan_hash: str = "") -> dict[str, Any]:
         plan_lock = self._plan_locks.setdefault(plan_id, asyncio.Lock())
         async with plan_lock:
@@ -13702,6 +13855,7 @@ class ChangeGovernanceService:
                     error_code=exc.code.value,
                 )
                 raise
+            self._refuse_restart_before_store_check(plan)
             if self.f3_runtime is not None and self.f3_runtime.should_route(plan):
                 return await self.f3_runtime.apply(plan, expected_plan_hash)
             if self.f3_runtime is not None and self.f3_runtime.is_covered_plan(plan):
@@ -19827,6 +19981,7 @@ class ChangeGovernanceService:
         if not current and _on_running_loop():
             status = (
                 "rebuilding" if self.projection_rebuild_job() is not None
+                or self._store_check_running()
                 else "stale"
             )
             records = self._acknowledgement_health(
@@ -20011,6 +20166,9 @@ class ChangeGovernanceService:
         """Return live health over a generation-bound persisted aggregate."""
 
         started = time.monotonic()
+        if self.store_check_pending:
+            # HAMCP-388: never the full scan in one slice of the event loop.
+            return self._historical_validation_pending_summary(started)
         plan_metrics = self.repository.navigation_metrics()
         task_metrics = self.task_repository.navigation_metrics()
         key = (
@@ -20024,6 +20182,7 @@ class ChangeGovernanceService:
             )
             self._health_cache_rebuild_count += 1
             cache_rebuilt = True
+            self._complete_store_check()
         else:
             self._health_cache_hit_count += 1
         return self._health_summary_overlay(
@@ -20098,7 +20257,9 @@ class ChangeGovernanceService:
         assert result is not None
         return result
 
-    def start_historical_validation(self) -> asyncio.Task[None]:
+    def start_historical_validation(
+        self, on_checked: Callable[[], None] | None = None
+    ) -> asyncio.Task[None]:
         """Launch the startup historical validation once, in the background.
 
         It performs the same snapshot and safety-detector pass as a health
@@ -20107,8 +20268,17 @@ class ChangeGovernanceService:
         lifecycle write; such a plan is left to the next health call. Like
         every health scan it still quarantines a corrupt record it meets,
         and reports how many it quarantined.
+
+        HAMCP-388: an attempt that does not succeed is repeated, with a
+        growing wait, until one scan has succeeded: this one or a health
+        call's. ``on_checked`` then runs once.
         """
         if self._historical_validation_job is None:
+            if not self._store_checked:
+                self._on_store_checked = on_checked
+            elif on_checked is not None:
+                # A health call was first; the job below still reports.
+                asyncio.get_running_loop().call_soon(on_checked)
             self._historical_validation_quarantine_baseline = (
                 dict(self.repository.quarantine_outcomes),
                 dict(self.task_repository.quarantine_outcomes),
@@ -20116,11 +20286,49 @@ class ChangeGovernanceService:
             self._historical_validation.update(
                 state="in_progress", trigger="startup"
             )
-            self._historical_validation_job = asyncio.create_task(
-                self._run_historical_validation(),
-                name="governance-historical-validation",
-            )
+            self._create_store_check_job()
         return self._historical_validation_job
+
+    def _launch_store_check(self) -> None:
+        self._store_check_retry = None
+        if self._store_checked or self._store_check_closed:
+            return
+        self._historical_validation.update(
+            state="in_progress", quarantine_outcomes=None
+        )
+        self._create_store_check_job()
+
+    def _create_store_check_job(self) -> None:
+        self._historical_validation_job = asyncio.get_running_loop().create_task(
+            self._run_historical_validation(),
+            name="governance-historical-validation",
+        )
+
+    def _repeat_store_check(self, kind: str) -> None:
+        """Plan the next attempt. A scan that only lost a race with a write
+        comes again soon: what it had proven makes the next one shorter."""
+
+        if self._store_checked or self._store_check_closed:
+            return
+        first, limit = _STORE_CHECK_RETRY_SECONDS[kind]
+        wait = min(limit, first * 2 ** min(self._store_check_failures[kind], 16))
+        self._store_check_failures[kind] += 1
+        self._store_check_retry = asyncio.get_running_loop().call_later(
+            wait, self._launch_store_check
+        )
+
+    async def aclose_store_check(self) -> None:
+        """HAMCP-388: no further attempt, and no callback, after this."""
+
+        self._store_check_closed = True
+        self._on_store_checked = None
+        if self._store_check_retry is not None:
+            self._store_check_retry.cancel()
+            self._store_check_retry = None
+        job = self._historical_validation_job
+        if job is not None and not job.done():
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
 
     async def _run_historical_validation(self) -> None:
         started = time.monotonic()
@@ -20133,19 +20341,19 @@ class ChangeGovernanceService:
             state.update(state="cancelled")
             raise
         except GovernanceError as exc:
+            moved = exc.details.get("reason") == "health_snapshot_superseded"
             state.update(
                 state="failed",
-                failure_category=(
-                    "superseded"
-                    if exc.details.get("reason") == "health_snapshot_superseded"
-                    else exc.code.value
-                ),
+                failure_category="superseded" if moved else exc.code.value,
             )
+            self._repeat_store_check("moved" if moved else "failed")
         except Exception as exc:
             state.update(state="failed", failure_category=client_error_category(exc))
+            self._repeat_store_check("failed")
         else:
             assert outcome is not None
-            state.update(state="complete", **outcome)
+            state.update(state="complete", failure_category=None, **outcome)
+            self._complete_store_check()
         finally:
             state["elapsed_ms"] = round((time.monotonic() - started) * 1000.0, 3)
             state["quarantine_outcomes"] = self._historical_validation_quarantine()
@@ -20228,7 +20436,7 @@ class ChangeGovernanceService:
         )
         summary: dict[str, Any] = {field: None for field in pending}
         for field in sorted(static):
-            summary[field] = deepcopy(self._health_cache[field])
+            summary[field] = deepcopy(self._health_static_values[field])
         summary["status"] = "pending"
         summary["pending_reason"] = "historical_validation_in_progress"
         summary["pending_fields"] = pending
@@ -20446,6 +20654,11 @@ class ChangeGovernanceService:
                         if warmup and self._health_lifecycle_would_persist(plan):
                             # The background run never persists; the next
                             # health call resolves (and may persist) it.
+                            # HAMCP-388: read without a write, so a completed
+                            # check has looked at this plan too.
+                            self._projection_failure_for_plan(
+                                plan, ctx.values, inspection=False
+                            )
                             deferred += 1
                             continue
                         incremental["projection_misses"] += 1
@@ -20567,6 +20780,15 @@ class ChangeGovernanceService:
                 self._require_health_generations(plan_generation, task_generation)
                 # D1h checkpoint (f): nothing leaves under a moved context.
                 self._require_context(ctx)
+                if not self._store_checked:
+                    self._complete_store_check({
+                        "plans_validated": len(plans),
+                        "tasks_collected": len(tasks),
+                        "deferred_lifecycle_plans": 0,
+                        "assembly_prewarmed": (
+                            self._health_assembly_memo is not None
+                        ),
+                    })
                 return result
             except ValidationContextSuperseded:
                 # Verdicts under the old digest can never hit again.
@@ -23264,6 +23486,9 @@ def _require_safe_persisted_plan(
 # HAMCP-097: bounded wait for the startup historical validation before a
 # health call answers with explicit pending markers (cold SLO is 5 s).
 HISTORICAL_VALIDATION_WAIT_SECONDS = 3.0
+# HAMCP-388: the first and the longest wait before the start's check runs again,
+# after a scan that a write overtook and after one that failed.
+_STORE_CHECK_RETRY_SECONDS = {"moved": (2.0, 30.0), "failed": (30.0, 300.0)}
 # Fields the overlay adds to the cached aggregate.
 _HEALTH_OVERLAY_FIELDS = (
     "storage", "storage_status", "storage_corruption_count", "total_plans",

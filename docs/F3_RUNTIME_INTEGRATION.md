@@ -148,7 +148,8 @@ permanently prohibited.
 One coordinator owns F3 recovery and historical Beta 19 read-only
 reconciliation. It performs a strict startup sweep before listener creation,
 then one 30-second loop. Sweeps use cross-process child claims, deterministic
-task/ordinal order, batch 16, a five-second budget, persisted eligibility, and
+task/ordinal order, batch 16, a time budget of five seconds (see below for a
+sweep that reads the whole store), persisted eligibility, and
 bounded 5-to-300 or 30-to-300 second exponential backoff. Active recovery
 selects at most one eligible child per nonterminal public task per sweep.
 Deadline-bearing post-intent children sort first by their immutable evidence
@@ -167,7 +168,7 @@ terminal, so children left in `preflight` or `not_started` were never
 revisited, their hold projections were never cleared, and
 `nonterminal_execution_count` never converged.
 
-Orphan work shares the coordinator's existing batch-16 and five-second budget.
+Orphan work shares the coordinator's existing batch-16 and time budget.
 Active recovery and historical orphan discovery are deliberately separate.
 Active discovery starts from an in-memory nonterminal navigation index already
 filtered to exact `f3_child_sequence` authority before applying the reviewed
@@ -181,7 +182,7 @@ restart-fair and advances past eligible work only after that work is processed
 or placed in the bounded durable checkpoint described below; a removed or
 terminal cursor target safely restarts from the bounded F3 set.
 
-Active discovery and recovery share the same five-second envelope. Discovery
+Active discovery and recovery share the same time budget. Discovery
 therefore persists up to the batch limit of 16 selected priority identities
 in `f3-active-recovery-checkpoint-v1` before attempting recovery. Priority
 identities comprise nonterminal post-intent readback and terminal child
@@ -296,10 +297,17 @@ cleared. A crash after cancellation, lock release, token cleanup, or audit
 delivery therefore converges on a later sweep without redispatch or releasing a
 different generation.
 
-The five-second value is a stopping boundary for starting further discovery or
+A sweep has five seconds. Governed changes stay off until one sweep has gone
+through the whole store, so a sweep of the start, and one that has to clear an
+unfinished pass, gets more on a larger store (HAMCP-793): five seconds for each
+150 stored execution tasks, never less than five and never more than 30. At 450
+tasks that is 15 seconds. This changes no order, no batch size and no evidence
+deadline.
+
+The time budget is a stopping boundary for starting further discovery or
 recovery work, not a claim that the operating system can interrupt one atomic
 fsync or that an already-authorized external observation can always be
-cancelled safely at exactly five seconds. Such an individual operation may
+cancelled safely at exactly that time. Such an individual operation may
 finish after the boundary; the coordinator starts no subsequent transition in
 that sweep, preserves the remaining checkpoint, and resumes on a later sweep.
 This limitation does not extend immutable evidence deadlines.
@@ -335,6 +343,26 @@ task, child, lock, and ownership state; recovers journals/holds; validates the
 registry and provider gateways; initializes services/coordinator; and completes
 the startup sweep before listening. MCP readiness requires both existing
 catalog readiness and F3 execution readiness. Failure provides no fallback.
+
+Since 2.22.0 the start does not build a full health summary before it listens
+(HAMCP-388). Before the port opens it saves each plan expiry that came due while
+the server was off, and it reads the store once more after the sweep only when
+something changed in between. The check of the whole stored history runs after
+the port opens:
+
+- Until it has finished once, health says `not_checked` for the plan store, and
+  governance health is `pending`. Lists show what is stored and do not say that
+  they are complete.
+- A Home Assistant restart is refused before anything is stored or its approval
+  is used. The refusal can be retried with the same plan. The proof of a restart
+  that was sent waits for the check.
+- A check that a change overtakes runs again after 2 to 30 seconds. One that
+  fails runs again after 30 to 300 seconds.
+- The removal of old ended plans runs once, after the first check that finished.
+- `not_checked` does not come back in the same process.
+
+A plan folder that fails just after the recovery pass opens the server with
+governed changes off, as one that fails during the pass does (HAMCP-973).
 
 Health uses `unavailable`, `degraded`, `recovering`, `ready`, and
 `manual_intervention_required`. It reports bounded registry/capability counts
@@ -505,6 +533,11 @@ application's existing periodic recovery task when it enters the runtime. The
 application still owns startup and shuts down if its supervised task exits;
 this correction adds no replacement supervisor or retry loop. Detection is
 operation-driven, not a continuous integrity scan of every dormant file.
+
+One step list (`*.manifest.json`) is stored for each applied plan, and 1,024 is
+the most that can be stored. Health shows how many there are, the limit, and the
+warning `step_list_limit_near` from 80% (820), in `stored_step_lists` of the F3
+readiness block (HAMCP-919). Nothing removes a step list yet.
 
 Persistence, the 1,024-manifest limit, locks, approval policy, historical format
 support, retention and all unresolved work are unchanged. Runtime reconstruction

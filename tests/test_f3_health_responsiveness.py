@@ -429,7 +429,8 @@ class ChildCollectionTests(unittest.IsolatedAsyncioTestCase):
         fence = self.fence()
         data = await self.children.collect_health(fence)
         await fence.verify_files()
-        self.assertEqual(data, {'envelopes': {}, 'records': {}, 'manifests': {}})
+        self.assertEqual(data, {'envelopes': {}, 'records': {}, 'manifests': {},
+                                'manifest_count': 0})
         self.assertEqual(self.children.health()['record_count'], 0)
 
     async def test_orphan_with_materialized_child_and_conflict_hold_matches_sync(self):

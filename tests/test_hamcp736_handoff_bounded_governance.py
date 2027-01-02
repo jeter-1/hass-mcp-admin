@@ -255,6 +255,8 @@ class BoundedGovernanceReadTests(unittest.TestCase):
         clock.value = self.clock_value
         repository = repository_class(self.root)
         service = service_class(repository, FakeGateway({}), now=clock)
+        # HAMCP-388: the start's check has ended; it published the index.
+        service.health_summary()
         return repository, service
 
     @staticmethod
@@ -1215,13 +1217,15 @@ class UnsafeStoredPlanTests(ConfigurationPlanTestCase):
     def fresh_service(self, service_class=ChangeGovernanceService):
         """A new repository and service over the files, as after a restart."""
 
-        return service_class(
+        service = service_class(
             ChangePlanRepository(self.root / "plans"),
             self.gateway,
             AuditLogger(str(self.audit_path), "dev14-test-access-secret"),
             now=lambda: datetime(2026, 7, 23, 12, 0, tzinfo=timezone.utc),
             sensitive_values=("dev14-test-access-secret", SECRET),
         )
+        service.health_summary()
+        return service
 
     def tamper(self):
         self.unsafe_path.write_bytes(

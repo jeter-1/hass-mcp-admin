@@ -86,6 +86,8 @@ class _BadRecord(steps._Reload):
         service = self.start(root)
         if when == "after a list":
             service.list_plans("", 20)
+        if when != "before the check":
+            # HAMCP-388: the start no longer reads every record by itself.
             service.health_summary()
         if damage == "another change's record":
             self.put_other_record(root, which)
@@ -171,6 +173,28 @@ class OneBadRecordTests(_BadRecord):
                     self.assert_page(service.list_plans("", 20), PLAN_ERROR)
                     self.assert_page(
                         await service.async_list_plans("", 20), PLAN_ERROR)
+
+    async def test_a_server_that_has_not_checked_its_records_names_it_too(self):
+        """HAMCP-388: the damage comes after the start, before the check."""
+
+        for other_first in (False, True):
+            await self.two_changes(other_first=other_first)
+            for which, damage, when in self.each_case():
+                if when != "before any read":
+                    continue
+                with self.subTest(
+                    record=which, damage=damage, other_first=other_first
+                ):
+                    code = PLAN_ERROR if which == "plan" else TASK_ERROR
+                    service = self.service_on(
+                        which, damage, when="before the check")
+                    self.assertIs(False, service.store_checked)
+                    self.assert_page(service.list_plans("", 20), code)
+                    service = self.service_on(
+                        which, damage, when="before the check")
+                    self.assert_health(
+                        await service.async_health_summary(), which)
+                    self.assertIs(True, service.store_checked)
 
     async def assert_lists(self, cases):
         for which, damage, when in cases:

@@ -37,7 +37,6 @@ from tests.support.core_signed_reference_required import signed_reference_requir
 from tests.test_hamcp809_addon_lifecycle import gateway
 
 from ha_mcp_engineering import application
-from ha_mcp_engineering.governance.runtime import storage_refusal_code
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError
 from ha_mcp_engineering.governance import storage
 from ha_mcp_engineering.governance.storage import (
@@ -909,6 +908,7 @@ class PlanFolderStartTests(StartTests):
             await real(*args, **kwargs)
             if not entered:
                 self.assertIsNotNone(application.GOVERNANCE.service)
+                self.after_pass = starts._files(self.root)
                 failed.__enter__()
                 entered.append(True)
 
@@ -919,47 +919,87 @@ class PlanFolderStartTests(StartTests):
             if entered:
                 failed.__exit__(None, None, None)
 
-    async def start_ends(self, failed):
-        """The error that ended the start; no listener was opened."""
+    async def opens_restricted(self, failed):
+        """A start whose plan folder fails just after the recovery pass.
 
-        with (
-            self.after_the_recovery_pass(failed),
-            patch.object(
-                application, "create_mcp_listener",
-                side_effect=AssertionError("a listener was opened"),
-            ) as listener,
-            self.assertRaises(ChangePlanStorageError) as raised,
-        ):
-            await self.served(**self.NOTIFY)
-        listener.assert_not_called()
+        HAMCP-973: it opens, with governed changes off. Health names the
+        storage error and the pages can be reached. Returns the error's code.
+        """
+
+        async def probe():
+            status, body = await self.ready()
+            self.assertEqual(200, status, body)
+            self.assertIs(True, body["accepting_mcp_requests"])
+            self.assertIs(False, body["f3_execution_ready"])
+            runtime = application.GOVERNANCE
+            self.assertIsNone(runtime.service)
+            health = await self.health()
+            self.assertEqual("unavailable", health["governance"]["status"])
+            fault = health["governance"]["f3"]["readiness"]["governance_storage"]
+            self.assertEqual(runtime.storage_error, fault["error_code"])
+            listed = await self.tool("list_change_plans")
+            self.assertIs(False, listed["success"])
+            self.assertEqual(runtime.storage_error, listed["error_code"])
+            status, body = await self.page("/")
+            self.assertEqual(503, status)
+            self.assertIn(runtime.storage_error, body)
+            self.assertEqual(200, (await self.page("/typed"))[0])
+            # The trace watch push belongs to the configured service.
+            attach.assert_not_called()
+            await asyncio.sleep(0.1)
+            return runtime.storage_error
+
+        with self.after_the_recovery_pass(failed), patch.object(
+            application.TRACE_SNAPSHOTS, "attach_notifier"
+        ) as attach:
+            code = await self.served(probe, **self.NOTIFY)
         self.assertEqual([], [item for item in self.ha_requests
                               if not item.startswith("GET ")])
-        return type(raised.exception), storage_refusal_code(raised.exception)
+        # The rest of the start wrote and removed nothing.
+        self.assertEqual(self.after_pass, starts._files(self.root))
+        self.assert_old_records_kept()
+        return code
 
-    async def test_a_folder_refused_before_the_notifications_ends_the_start(self):
-        """As for a failed stat; the next start opens in restricted mode."""
+    async def test_a_folder_refused_before_the_notifications_opens_restricted(self):
+        """As for a failed stat, and as when it fails during the pass."""
 
+        await self.old_records()
         await self.finished_and_sent()
         for name, how in cases():
             with self.subTest(folder=name or "plans", how=how):
                 folder = self.root / name
-                by_stat = await self.start_ends(without_stat(folder))
-                by_listing = await self.start_ends(unlisted(folder, how))
-                self.assertEqual((ChangePlanStorageError, starts.PLAN), by_stat)
-                self.assertEqual(by_stat, by_listing)
+                self.assertEqual(
+                    starts.PLAN, await self.opens_restricted(without_stat(folder)))
+                self.assertEqual(
+                    starts.PLAN,
+                    await self.opens_restricted(unlisted(folder, how)))
                 await self.restricted_start(
                     starts.TASK, None, self.NOTIFY, unlisted(folder, how))
+        await self.assert_the_next_good_start_removes_them()
 
-    async def test_an_empty_store_ends_the_start_the_same_way(self):
+    async def test_an_empty_store_opens_restricted_the_same_way(self):
         """No plan is stored, so a passing error is enough."""
 
         for name, how in cases(OPENING, MIDDLE):
             with self.subTest(folder=name or "plans", how=how):
                 folder = self.root / name
                 self.assertEqual(
-                    await self.start_ends(without_stat(folder)),
-                    await self.start_ends(unlisted(folder, how, moved=False)),
-                )
+                    starts.PLAN, await self.opens_restricted(without_stat(folder)))
+                self.assertEqual(
+                    starts.PLAN,
+                    await self.opens_restricted(unlisted(folder, how, moved=False)))
+
+    async def test_another_error_before_the_notifications_still_ends_the_start(self):
+        """Only a storage error opens restricted."""
+
+        with patch.object(
+            application.GOVERNANCE.__class__, "require",
+            side_effect=RuntimeError("made up"),
+        ), patch.object(
+            application, "create_mcp_listener",
+            side_effect=AssertionError("a listener was opened"),
+        ), self.assertRaisesRegex(RuntimeError, "made up"):
+            await self.served(**self.NOTIFY)
 
 
 def tearDownModule():

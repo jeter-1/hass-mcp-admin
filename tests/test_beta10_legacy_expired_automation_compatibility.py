@@ -253,6 +253,8 @@ class LegacyExpiredAutomationCompatibilityTests(
                 self._clear(plan_id)
 
     async def test_list_health_rehydration_and_ingress_are_read_only(self):
+        # HAMCP-388: the constructor no longer reads the history.
+        self.service.health_summary()
         paths = []
         before = {}
         event_evidence = {}

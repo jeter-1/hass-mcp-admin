@@ -102,6 +102,8 @@ class _Store(unittest.IsolatedAsyncioTestCase):
             now=Clock(),
         )
         self.addAsyncCleanup(service.aclose_projection_rebuild)
+        # HAMCP-388: the start's check has ended; it published the index.
+        service.health_summary()
         return service
 
     def stale_projection(self) -> None:
@@ -196,6 +198,7 @@ class OnLoopNeverRebuildsInCallTests(_Store):
             now=Clock(),
         )
         self.addAsyncCleanup(service.aclose_projection_rebuild)
+        service.health_summary()
         _write_record(empty, _plan_id(1))
         _bump_directory(empty)
         page = service.list_plans("", 5)

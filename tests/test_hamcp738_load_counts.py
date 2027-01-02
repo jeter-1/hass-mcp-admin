@@ -96,27 +96,38 @@ Step = Callable[["House", Any], Awaitable[Any]]
 # more, for children that hold locks and have no parent task: two checks.
 PINS: dict[str, dict[str, int]] = {
     "startup: service constructed": {
-        "plan_records_deserialized": 202,
-        "plan_terminal_records_deserialized": 136,
-        "plan_full_history_scans": 1,
-        "plan_index_rebuilds": 2,
-        "task_records_deserialized": 210,
-        "task_terminal_records_deserialized": 204,
-        "task_full_history_scans": 1,
+        "plan_records_deserialized": 134,
+        "plan_terminal_records_deserialized": 68,
+        "plan_index_rebuilds": 1,
+        "task_records_deserialized": 70,
+        "task_terminal_records_deserialized": 68,
         "task_index_rebuilds": 1,
-        "task_name_checks": 103,
     },
     # HAMCP-738 D2: the F3 runtime sites read the task index, not list();
     # what remains is each F3 parent's own read (ruling D2-3).
     # HAMCP-883: once per start the recovery looks for a verified task whose
     # plan was not saved: one read more of each F3 task, and of the plan of each
     # verified one.
+    # HAMCP-388: the first look at the task index now falls in this step and no
+    # longer in the constructor: one check more.
     "startup: runtime recovery and first pass": {
         "plan_records_deserialized": 72,
         "plan_terminal_records_deserialized": 64,
         "task_records_deserialized": 386,
         "task_terminal_records_deserialized": 356,
-        "task_name_checks": 265,
+        "task_name_checks": 266,
+    },
+    # HAMCP-388: the full read that the constructor did until 2.21.x. It runs
+    # after the listeners open.
+    "startup: background check of the stored records": {
+        "plan_records_deserialized": 90,
+        "plan_terminal_records_deserialized": 74,
+        "plan_full_history_scans": 1,
+        "plan_index_rebuilds": 1,
+        "task_records_deserialized": 288,
+        "task_terminal_records_deserialized": 280,
+        "task_full_history_scans": 1,
+        "task_name_checks": 191,
     },
     "list_change_plans cold": {
         "plan_records_deserialized": 20,
@@ -513,10 +524,11 @@ class HouseCompositionTests(_HouseCase):
 
 
 def startup_deltas(house: House) -> dict[str, dict[str, int]]:
-    """The two startup steps' counter deltas, from a freshly opened house."""
+    """The startup steps' counter deltas, from a freshly opened house."""
 
     constructed = house.startup_metrics["service_constructed"]
     recovered = house.startup_metrics["runtime_recovered"]
+    checked = house.startup_metrics["store_checked"]
     return {
         "startup: service constructed": {
             key: value for key, value in constructed.items() if value
@@ -525,6 +537,11 @@ def startup_deltas(house: House) -> dict[str, dict[str, int]]:
             key: recovered[key] - constructed[key]
             for key in recovered
             if recovered[key] != constructed[key]
+        },
+        "startup: background check of the stored records": {
+            key: checked[key] - recovered[key]
+            for key in checked
+            if checked[key] != recovered[key]
         },
     }
 
@@ -628,6 +645,7 @@ class RestartApplyCountTests(_HouseCase):
 MEASURED = (
     "startup: service constructed",
     "startup: runtime recovery and first pass",
+    "startup: background check of the stored records",
     *(name for name, _step in READ_SEQUENCE),
     "list_execution_tasks plan_id",
     "create plan",
