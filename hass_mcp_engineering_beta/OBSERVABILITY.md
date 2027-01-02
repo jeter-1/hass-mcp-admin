@@ -499,9 +499,9 @@ same snapshot, persisted-record safety detector and terminal projection
 as a health call. It persists no lifecycle transition: a plan whose
 transition would persist (for example a due expiry) is deferred to the
 next health call. The exception is the run in one piece, which follows
-five runs in a row that a change overtook: like the start before 2.22.0,
-it saves an expiry that is due. Like every scan, each run still
-quarantines a corrupt record it meets. `governance.historical_validation` reports:
+five runs that a change overtook: like the start before 2.22.0, it
+saves an expiry that is due. Like every scan, each run still quarantines
+a corrupt record it meets. `governance.historical_validation` reports:
 
 - `state`: `not_started`, `in_progress`, `complete`, `failed` or
   `cancelled`;

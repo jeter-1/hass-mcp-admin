@@ -916,7 +916,8 @@ class HistoricalValidationTests(
         self.assertEqual(state["failure_category"], "internal_server_error")
         self.assertIsNotNone(state["elapsed_ms"])
         summary = await self.service.async_health_summary()
-        self.assertEqual(summary["historical_validation"]["state"], "failed")
+        # HAMCP-388: this full scan is the check, so its own answer says so.
+        self.assertEqual(summary["historical_validation"]["state"], "complete")
         self.assertEqual(hot(summary)["terminal_plan_records_deserialized"], 2)
         self.assertEqual(governed(summary), governed(await self.full_projection()))
 
@@ -944,7 +945,8 @@ class HistoricalValidationTests(
             controlled.release.set()
         self.assertEqual(self.service._historical_validation["state"], "cancelled")
         summary = await self.service.async_health_summary()
-        self.assertEqual(summary["historical_validation"]["state"], "cancelled")
+        # HAMCP-388: this full scan is the check, so its own answer says so.
+        self.assertEqual(summary["historical_validation"]["state"], "complete")
         self.assertEqual(governed(summary), governed(await self.full_projection()))
 
     async def test_runtime_without_service_starts_nothing(self):

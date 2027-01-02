@@ -739,10 +739,10 @@ class BoundedGovernanceReadTests(unittest.TestCase):
     def test_mutant_rebuilding_projection_accessor_is_detected(self):
         mutant = _load_mutant(
             service_module,
-            "        current = self._projection_index_current()\n"
+            "        current = self._projection_index_complete()\n"
             "        return {",
             "        self._ensure_projection_index_current()\n"
-            "        current = self._projection_index_current()\n"
+            "        current = self._projection_index_complete()\n"
             "        return {",
         )
         with self.assertRaises(AssertionError):

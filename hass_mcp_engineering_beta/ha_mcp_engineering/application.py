@@ -796,13 +796,6 @@ async def _serve(settings: Settings) -> None:
                     notification_manager.run(),
                     name="approval-notification-worker",
                 )
-        # HAMCP-097: validate retained history in the background, after strict
-        # recovery; health reports it as in progress until it completes.
-        # HAMCP-388: nothing else has checked it, so it is repeated until one
-        # check has succeeded, and the old ended records go only then.
-        if isinstance(gateway, AuthenticatedMcpGateway):
-            GOVERNANCE.start_historical_validation(_run_start_retention)
-
         mcp_server = create_mcp_listener(
             secret_paths.ResponseGuard(gateway),
             port=settings.port,
@@ -852,6 +845,12 @@ async def _serve(settings: Settings) -> None:
                 else None
             )
             try:
+                # HAMCP-097: validate retained history in the background, after strict
+                # recovery; health reports it as in progress until it completes.
+                # HAMCP-388: nothing else has checked it, so it is repeated until one
+                # check has succeeded, and the old ended records go only then.
+                if isinstance(gateway, AuthenticatedMcpGateway):
+                    GOVERNANCE.start_historical_validation(_run_start_retention)
                 supervised_tasks = {
                     mcp_task,
                     approval_task,

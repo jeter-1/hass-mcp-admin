@@ -350,19 +350,22 @@ the server was off, and it reads the store once more after the sweep only when
 something changed in between. The check of the whole stored history runs after
 the port opens:
 
-- Until it has finished once, health says `not_checked` for the plan store, and
-  governance health is `pending`. Lists show what is stored and do not say that
-  they are complete.
+- Until it has finished once, the restart checks get `not_checked` for the plan
+  store, and plan lists show what is stored and do not say that they are
+  complete. While an attempt runs, `governance.status` in health is `pending`
+  and the fields that need the check are empty. A health request between two
+  attempts makes the full check itself: it ends the wait, or it is refused and
+  the next attempt follows.
 - A Home Assistant restart is refused before anything is stored or its approval
   is used. The refusal can be retried with the same plan. The proof of a restart
   that was sent waits for the check.
 - A check that a change overtakes runs again after 2 to 30 seconds. One that
   fails runs again after 30 to 300 seconds.
-- After five overtaken checks in a row, the next one runs in one piece. No
-  change of this server can come in between, and the server answers nothing
-  until that check ends. It happens at most once per start when the stored
-  records have no damage. If it fails, the count starts again at zero and normal
-  checks follow.
+- After five overtaken checks, the next one runs in one piece. A check that
+  failed in between neither counts nor sets the count back. No change of this
+  server can come in between, and the server answers nothing until that check
+  ends. It happens at most once per start when the stored records have no
+  damage. If it fails, the count starts again at zero and normal checks follow.
 - The removal of old ended plans runs once, after the first check that finished.
 - `not_checked` does not come back in the same process.
 

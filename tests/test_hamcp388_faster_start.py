@@ -260,6 +260,24 @@ class WindowTests(starts._Served):
         self.assert_old_records_kept()
 
 
+    async def test_a_start_that_ends_before_the_ports_starts_no_check(self):
+        """What starts the check also ends it, so none is left behind."""
+
+        async def nothing(_number):
+            pass
+
+        async def probe():
+            self.fail("the start was to end")
+
+        with scans(nothing) as seen, patch.object(
+            application, "create_mcp_listener", side_effect=OSError("made up")
+        ), self.assertRaises(OSError):
+            await self.served(probe)
+        await asyncio.sleep(0.05)
+        self.assertEqual([], seen)
+        self.assertFalse(application.GOVERNANCE.service.store_check_was_started)
+
+
 class _Window(writers._Parents):
     """The shipped service, with its check started as the server does."""
 
@@ -408,9 +426,137 @@ class ServiceWindowTests(_Window):
             summary = await self.service.async_health_summary()
             await asyncio.sleep(0)
         self.assertEqual("healthy", summary["storage_status"])
+        self.assertEqual(
+            ("complete", None),
+            tuple(summary["historical_validation"][name]
+                  for name in ("state", "failure_category")))
         self.assertTrue(self.service.store_checked)
         self.assertIsNone(self.service._store_check_retry)
         self.assertEqual([True], done)
+
+    async def assert_completed_result_stays(self, error):
+        """A health call completes the check while an attempt still runs."""
+
+        gate = asyncio.Event()
+
+        async def first_waits(number):
+            if number == 1:
+                await gate.wait()
+                raise error
+
+        with scans(first_waits) as seen:
+            job = self.begin()
+            await until(lambda: seen)
+            # Past the wait for the running attempt, as a deep call is.
+            await self.service._async_health_scan(requested_at=0.0)
+            self.assertTrue(self.service.store_checked)
+            gate.set()
+            await job
+        self.assertIsNone(self.service._store_check_retry)
+        check = self.service._historical_validation_health()
+        self.assertEqual(("complete", None),
+                         (check["state"], check["failure_category"]))
+
+    async def test_a_late_failure_does_not_hide_a_completed_check(self):
+        await self.assert_completed_result_stays(OSError("made up"))
+
+    async def test_a_late_overtaken_attempt_does_not_hide_it_either(self):
+        await self.assert_completed_result_stays(
+            governance._validation_context_refusal())
+
+    async def test_no_list_is_complete_between_two_attempts(self):
+        """No rebuild runs there either: it has not read the task files."""
+
+        done = await self.applied()
+        open_plan = (await self.core_restart())["plan"]
+        (path,) = self.root.rglob(f"*.{done['task_id']}.json")
+        path.write_text("{", encoding="utf-8")
+        service = self.service
+
+        for number, error in enumerate((
+            OSError("made up"), governance._validation_context_refusal())):
+            async def loses(_number):
+                raise error
+
+            with self.subTest(number), scans(loses), patch.object(
+                governance, "_STORE_CHECK_RETRY_SECONDS",
+                {"moved": (300, 300), "failed": (300, 300)},
+            ):
+                if number:
+                    service._store_check_retry.cancel()
+                    service._launch_store_check()
+                else:
+                    self.begin()
+                await until(lambda: service._historical_validation_job.done())
+                self.assertIsNotNone(service._store_check_retry)
+                for _round in range(2):
+                    for status in ("", "awaiting_approval"):
+                        answer = await service.async_list_plans(status, 20)
+                        self.assertIs(True, answer["partial"])
+                        self.assertEqual(
+                            "rebuilding", answer["projection_index"]["status"])
+                    stuck = service.stuck_governance_records()
+                    self.assertEqual(
+                        "rebuilding", stuck["projection_failed_plans_status"])
+                    self.assertIs(
+                        False, service.projection_index_status()["current"])
+                    self.assertIsNone(service.projection_rebuild_job())
+                    await asyncio.sleep(0.02)
+        service._store_check_retry.cancel()
+        service._launch_store_check()
+        await until(lambda: service.store_checked)
+        answer = await service.async_list_plans("", 20)
+        self.assertEqual("current", answer["projection_index"]["status"])
+        self.assertIn(open_plan["plan_id"],
+                      [plan["plan_id"] for plan in answer["plans"]])
+        self.assertIs(True, service.projection_index_status()["current"])
+        self.assertEqual(1, answer["projection_failure_count"])
+
+    async def test_a_rebuild_under_way_publishes_nothing_in_the_window(self):
+        for _number in range(3):
+            await self.reload()
+        service = self.service
+        service._start_projection_rebuild()
+        job = service.projection_rebuild_job()
+        self.assertIsNotNone(job)
+        real, started = governance._yield_to_due_work, []
+
+        async def launched():
+            if not started:
+                started.append(True)
+                self.begin()
+            await real()
+
+        with held() as gate, patch.object(
+            governance, "_yield_to_due_work", launched
+        ):
+            await job
+            self.assertEqual([True], started)
+            self.assertIsNone(service._projection_index_context)
+            self.assertIsNone(service._projection_rebuild_retry_at)
+            gate.set()
+            await until(lambda: service.store_checked)
+        self.assertIs(True, service.projection_index_status()["current"])
+
+    async def test_an_expiry_that_cannot_be_judged_ends_the_check(self):
+        """The check leaves the save to a health call, but not the question."""
+
+        path = self.plan_path((await self.reload())["plan"]["plan_id"])
+        self.clock.advance(minutes=125)
+        stored, asked = path.read_bytes(), []
+
+        def refused(_plan, **_kwargs):
+            asked.append(True)
+            raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+
+        with patch.object(
+            self.service, "_require_projection_policy_snapshot", refused
+        ):
+            await self.begin()
+        self.assertTrue(asked)
+        self.assertFalse(self.service.store_checked)
+        self.assertEqual(NOT_CHECKED, storage_status(self.service))
+        self.assertEqual(stored, path.read_bytes())
 
     async def test_a_health_call_before_the_check_is_launched(self):
         """The clean-up still follows, and the job still reports."""
@@ -541,6 +687,8 @@ class OnePieceTests(_Window):
             self.assertEqual(0, self.service._store_check_overtaken)
             self.assertEqual(status, storage_status(self.service))
             self.assertTrue(self.service._projection_index_rebuilding())
+            self.assertFalse(self.service._projection_index_current())
+            self.assertIsNone(self.service._health_cache_key)
             await until(lambda: len(seen) >= 8)
             self.assertEqual(["started"], builds)
             self.assertFalse(self.service.store_checked)
@@ -1037,12 +1185,12 @@ class SameRefusalTests(_Window):
         await self.two_tasks()
         real = Path.stat
         plans, tasks = self.service.repository, self.service.task_repository
-        for root, code, one_piece in (
-            (plans.root, self.PLANS, None),
-            (plans.operational_root, self.PLANS, None),
-            (tasks.root, self.TASKS, "io_error"),
-            (self.runtime.children.root, self.TASKS, None),
-            (self.runtime.locks.root, self.TASKS, None),
+        for root, code in (
+            (plans.root, self.PLANS),
+            (plans.operational_root, self.PLANS),
+            (tasks.root, self.TASKS),
+            (self.runtime.children.root, self.TASKS),
+            (self.runtime.locks.root, self.TASKS),
         ):
             def stat(path, *args, root=root, **kwargs):
                 if path == root:
@@ -1050,7 +1198,57 @@ class SameRefusalTests(_Window):
                 return real(path, *args, **kwargs)
 
             with self.subTest(root.name), patch.object(Path, "stat", stat):
-                await self.assert_same(code, one_piece)
+                await self.assert_same(code)
+
+    async def test_a_task_store_that_cannot_be_read_keeps_changes_off(self):
+        """The one-piece run alone closes the gate, as the normal scan does."""
+
+        await self.two_tasks()
+        real = Path.stat
+        tasks = self.service.task_repository
+
+        def unseen(root):
+            def stat(path, *args, **kwargs):
+                if path == root:
+                    raise PermissionError("made up")
+                return real(path, *args, **kwargs)
+
+            return patch.object(Path, "stat", stat)
+
+        for name, broken in (
+            ("tasks", unseen(tasks.root)),
+            ("steps", unseen(self.runtime.children.root)),
+            ("locks", unseen(self.runtime.locks.root)),
+            ("index", patch.object(
+                tasks, "navigation_metrics",
+                side_effect=ExecutionTaskStorageError("made up"))),
+        ):
+            await self.runtime.recover_once("periodic")
+            self.runtime._clear_readiness_fault(
+                "health", self.runtime._readiness_faults.get("health"))
+            self.assertNotIn("health", self.runtime.readiness_state()["faults"])
+            with self.subTest(name), broken:
+                with self.assertRaises(GovernanceError) as raised:
+                    self.service._check_store_in_one_piece()
+                self.assertEqual(self.TASKS, raised.exception.code.value)
+                state = self.runtime.readiness_state()
+                self.assertIs(False, state["execution_ready"])
+                self.assertIn("health", state["faults"])
+
+    async def test_a_service_without_the_step_runtime_names_it_too(self):
+        await self.two_tasks()
+        real, root = Path.stat, self.service.task_repository.root
+
+        def stat(path, *args, **kwargs):
+            if path == root:
+                raise PermissionError("made up")
+            return real(path, *args, **kwargs)
+
+        with patch.object(self.service, "f3_runtime", None), \
+                patch.object(Path, "stat", stat), \
+                self.assertRaises(GovernanceError) as raised:
+            self.service._check_store_in_one_piece()
+        self.assertEqual(self.TASKS, raised.exception.code.value)
 
 
 class ExpiryAtTheStartTests(writers._Parents):
@@ -1330,6 +1528,36 @@ class ReadinessReadTests(writers._Parents):
         with self.assertRaises(Exception):
             await self.reads(lambda: path.write_bytes(b"{"))
         self.assertIs(False, self.runtime.readiness_state()["execution_ready"])
+
+    async def test_a_cursor_that_breaks_during_the_pass_keeps_changes_off(self):
+        """The stamps leave the cursors out, so each is read again."""
+
+        plan = await self._grant(await self.reload())
+        await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        for name in ("active_recovery_checkpoint", "active_recovery_cursor",
+                     "recovery_cursor"):
+            broken = []
+
+            def during():
+                fails = patch.object(
+                    self.runtime.children, name, side_effect=OSError("made up"))
+                fails.start()
+                broken.append(fails)
+
+            with self.subTest(name):
+                with self.assertRaises(Exception):
+                    await self.reads(during)
+                self.assertEqual(1, len(broken))
+                self.assertIs(
+                    False, self.runtime.readiness_state()["execution_ready"])
+            for fails in broken:
+                fails.stop()
+
+    async def test_a_fault_during_the_pass_is_read_again(self):
+        plan = await self._grant(await self.reload())
+        await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(
+            2, await self.reads(lambda: self.runtime._readiness_fault("health")))
 
 
 class StepListLimitTests(writers._Parents):
