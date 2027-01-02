@@ -195,6 +195,8 @@ class Hamcp253Case(GovernanceTestCase):
 
         self.repository = ChangePlanRepository(self.repository.root)
         self.service = self.build_service(self.repository)
+        # HAMCP-388: the start's check has ended; it published the index.
+        self.service.health_summary()
         return self.service
 
     # -- fixtures -------------------------------------------------------

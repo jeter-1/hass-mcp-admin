@@ -288,7 +288,7 @@ RECOVERY_CADENCE_SECONDS = 30
 # drain and the children that end in the same sweep share both limits.
 # The four-action limit covers obligation files only. Expired locks are checked
 # separately and may also be released in the same sweep, while time remains
-# within the sweep's five-second budget.
+# within the sweep's time budget.
 TERMINAL_OBLIGATION_READS = 16
 TERMINAL_OBLIGATION_ACTIONS = 4
 TERMINAL_OBLIGATION_RETRY_SECONDS = 30
@@ -301,6 +301,14 @@ TERMINAL_OBLIGATION_RETRY_LIMIT_SECONDS = 3_600
 PROMPT_OBSERVATION_WINDOW_SECONDS = 600
 RECOVERY_BATCH_SIZE = ACTIVE_RECOVERY_CHECKPOINT_LIMIT
 RECOVERY_SWEEP_TIME_BUDGET_SECONDS = 5.0
+# HAMCP-793: governed changes stay off until one sweep has gone through the
+# whole store, so such a sweep gets the budget above once for every this many
+# stored tasks. At most six times, which is the sweep cadence. Every other
+# sweep keeps the plain budget.
+RECOVERY_SWEEP_TASKS_PER_BUDGET = 150
+RECOVERY_SWEEP_BUDGET_MAX_SCALE = 6.0
+# HAMCP-919: from this share of the step-list limit health carries a warning.
+STEP_LIST_WARNING_PERCENT = 80
 # An idle historical-cursor write may wait for an active deep-health fence at
 # most this many consecutive fenced sweeps; the next sweep advances it
 # regardless. Any unfenced sweep restores the full allowance.
@@ -453,6 +461,24 @@ class _TerminalDuties:
     @property
     def open(self) -> bool:
         return self.audit or self.lock_step is not None
+
+
+def _step_list_usage(count: int) -> dict[str, Any]:
+    """HAMCP-919: how much of the step-list limit is used.
+
+    One step list is stored for each applied plan. At the limit no further
+    plan can be applied; nothing removes one.
+    """
+
+    return {
+        "count": count,
+        "limit": MAX_F3_PUBLIC_TASKS,
+        "warning": (
+            "step_list_limit_near"
+            if count * 100 >= MAX_F3_PUBLIC_TASKS * STEP_LIST_WARNING_PERCENT
+            else None
+        ),
+    }
 
 
 def _obligation_progress() -> dict[str, Any]:
@@ -3610,6 +3636,7 @@ class F3RuntimeIntegration:
         self._approval_consumption_failures = 0
         self._fallback_count = 0
         self._recovery_monotonic = time.monotonic
+        self._sweep_budget_scale = 1.0
 
     def readiness_state(self) -> dict[str, Any]:
         """Bounded lifecycle observation: no repositories, providers or scheduling."""
@@ -3670,6 +3697,94 @@ class F3RuntimeIntegration:
                 # still decide dispatch. This never admits a new apply request.
                 return
         raise GovernanceError(ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+
+    def _measure_sweep_budget(self) -> None:
+        """HAMCP-793: the budget of the sweep that starts now, by store size.
+
+        Only a sweep that has to go through the whole store gets more: one of
+        the start, or one that has to clear an unfinished recovery pass.
+        """
+
+        with self._readiness_lock:
+            whole = (
+                not self._startup_complete
+                or "recovery_pass" in self._readiness_faults
+            )
+        self._sweep_budget_scale = 1.0
+        if whole:
+            tasks = self.service.task_repository.navigation_metrics()
+            self._sweep_budget_scale = min(
+                RECOVERY_SWEEP_BUDGET_MAX_SCALE,
+                max(1.0, tasks["record_count"] / RECOVERY_SWEEP_TASKS_PER_BUDGET),
+            )
+
+    def _sweep_time_budget(self) -> float:
+        return RECOVERY_SWEEP_TIME_BUDGET_SECONDS * self._sweep_budget_scale
+
+    def _readiness_stamps(self) -> tuple[Any, ...]:
+        """HAMCP-388: what the full readiness read depends on.
+
+        Every file of the plans, the tasks, the children and the locks, by
+        name, inode, size and change time, and the readiness faults. The
+        recovery cursors are navigation only and move on every sweep; they are
+        left out, and ``_revalidate_readiness_storage`` reads them again.
+        """
+
+        cursors = {
+            str(self.children.recovery_cursor_path),
+            str(self.children.active_recovery_cursor_path),
+            str(self.children.active_recovery_checkpoint_path),
+        }
+        files: list[tuple[Any, ...]] = []
+        pending = {
+            str(self.service.repository.root),
+            str(self.service.task_repository.root),
+            str(self.children.root),
+            str(self.children.terminal_obligation_directory),
+            str(self.locks.root),
+        }
+        seen: set[str] = set()
+        while pending:
+            folder = pending.pop()
+            if folder in seen:
+                continue
+            seen.add(folder)
+            files.append((folder,))
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.add(entry.path)
+                        elif entry.path not in cursors:
+                            facts = entry.stat(follow_symlinks=False)
+                            files.append((
+                                entry.path, facts.st_ino, facts.st_size,
+                                facts.st_mtime_ns, facts.st_ctime_ns,
+                            ))
+            except FileNotFoundError:
+                files.append((folder, "missing"))
+        with self._readiness_lock:
+            return (self._readiness_revision, *sorted(files, key=repr))
+
+    def _revalidate_readiness_storage(self, proven: tuple[Any, ...] | None) -> None:
+        """Read the store again after a pass, unless nothing in it moved.
+
+        ``proven`` is what ``_readiness_stamps`` said before the first full
+        read of the same pass, or ``None`` without one. Stamps that cannot be
+        taken prove nothing.
+        """
+
+        if proven is not None:
+            try:
+                unmoved = self._readiness_stamps() == proven
+            except OSError:
+                unmoved = False
+            if unmoved:
+                self.children.active_recovery_checkpoint()
+                self.children.active_recovery_cursor()
+                self.children.recovery_cursor()
+                return
+        self._validate_readiness_storage()
 
     def _validate_readiness_storage(self) -> None:
         """Recovery-only audit, including history beyond the scheduler's page.
@@ -11358,6 +11473,7 @@ class F3RuntimeIntegration:
                 "materialized_execution_count": len(records),
                 "nonterminal_execution_count": sum(not record.terminal for record in records),
                 "manual_review_count": sum(record.normalized_outcome == "manual_review_required" for record in records),
+                "step_list_count": data["manifest_count"],
             }
             now = datetime.now(timezone.utc)
             locks = data["lock_records"]
@@ -11610,7 +11726,10 @@ class F3RuntimeIntegration:
             "f3_model": F3_RUNTIME_MODEL,
             "status": status,
             "execution_ready": readiness["execution_ready"],
-            "readiness": readiness,
+            "readiness": {
+                **readiness,
+                "stored_step_lists": _step_list_usage(child["step_list_count"]),
+            },
             "adapter_registry_status": registry["status"],
             "registered_adapter_count": registry["registered_adapter_count"],
             "activated_capability_count": registry["activated_capability_count"],
@@ -11976,7 +12095,7 @@ class F3RuntimeIntegration:
         for public_task_id in task_ids:
             if (
                 clock() - sweep_started
-                >= RECOVERY_SWEEP_TIME_BUDGET_SECONDS
+                >= self._sweep_time_budget()
             ):
                 break
             tasks_examined += 1
@@ -12258,7 +12377,7 @@ class F3RuntimeIntegration:
         for reference in references:
             if (
                 clock() - sweep_started
-                >= RECOVERY_SWEEP_TIME_BUDGET_SECONDS
+                >= self._sweep_time_budget()
             ):
                 break
             examined += 1
@@ -13032,7 +13151,7 @@ class F3RuntimeIntegration:
                 or waiting_for_core >= CORE_WAITER_LIMIT
                 or (
                     clock() - sweep_started
-                    >= RECOVERY_SWEEP_TIME_BUDGET_SECONDS
+                    >= self._sweep_time_budget()
                 )
             ):
                 break
@@ -14068,7 +14187,7 @@ class F3RuntimeIntegration:
                 or len(waiting_for_core) >= CORE_WAITER_LIMIT
                 or (
                     clock() - sweep_started
-                    >= RECOVERY_SWEEP_TIME_BUDGET_SECONDS
+                    >= self._sweep_time_budget()
                 )
             ):
                 if waiting_for_core:
@@ -14594,7 +14713,14 @@ class F3RuntimeIntegration:
             # A scheduler page cannot clear corruption outside that page.
             with self._readiness_lock:
                 revision = self._readiness_revision
+            proven = None
             if initial or faults:
+                if initial and not faults:
+                    try:
+                        proven = self._readiness_stamps()
+                    except OSError:
+                        # The read below says what is wrong with the store.
+                        proven = None
                 self._validate_readiness_storage()
             if trigger == "startup" and initial:
                 # HAMCP-542: remove plan records written before the helper
@@ -14642,7 +14768,7 @@ class F3RuntimeIntegration:
                 or key.startswith("task_projection:")
             }
             if initial or diagnostic_faults:
-                self._validate_readiness_storage()
+                self._revalidate_readiness_storage(proven)
                 for key, revision in diagnostic_faults.items():
                     # A pass that skipped a locked task did not read it.
                     if key != "recovery_pass" or (
@@ -14667,11 +14793,12 @@ class F3RuntimeIntegration:
         now = self.service.now()
         self._last_sweep_at = now.isoformat()
         self._next_sweep_at = (now + timedelta(seconds=RECOVERY_CADENCE_SECONDS)).isoformat()
+        self._measure_sweep_budget()
         clock = self._recovery_monotonic
         sweep_started = clock()
         deadline_reached = lambda: (
             clock() - sweep_started
-            >= RECOVERY_SWEEP_TIME_BUDGET_SECONDS
+            >= self._sweep_time_budget()
         )
 
         # A priority candidate durably checkpointed by a prior bounded

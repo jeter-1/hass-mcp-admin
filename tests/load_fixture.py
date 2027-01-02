@@ -316,6 +316,10 @@ class House:
         house.startup_metrics["service_constructed"] = house.counters()
         await house.start_runtime()
         house.startup_metrics["runtime_recovered"] = house.counters()
+        # HAMCP-388: the full check of the stored records, which the server
+        # runs in the background once its listeners are open.
+        service.health_summary()
+        house.startup_metrics["store_checked"] = house.counters()
         telemetry, house.context = begin_request("hamcp738-request")
         telemetry.caller_id = CALLER
         return house

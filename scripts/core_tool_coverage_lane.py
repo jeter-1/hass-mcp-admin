@@ -281,6 +281,9 @@ def governance_runtime(configured: Any, core_runtime: Any, directory: Path):
         core_runtime=core_runtime,
     )
     service = runtime.require()
+    # HAMCP-388: the server checks its stored records in the background after
+    # it starts. The lane has no server, so it runs the same check here.
+    service.health_summary()
     with patch.object(governance_tools, "GOVERNANCE", runtime), \
             patch.object(dependency_package, "DEPENDENCY_ANALYSIS", dependency):
         yield service

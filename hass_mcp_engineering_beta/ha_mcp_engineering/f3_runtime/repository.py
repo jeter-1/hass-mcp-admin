@@ -1849,10 +1849,14 @@ class ChildExecutionRepository(DurableExecutionRepository):
         envelopes: dict[str, Any] = {}
         records: dict[str, ExecutionRecord | None] = {}
         manifests: dict[str, Any] = {}
+        # HAMCP-919: the limit counts every step list, set aside or not.
+        stored_step_lists = 0
         with os.scandir(self.root) as entries:
             for entry in entries:
                 await yield_to_due_work()
                 fence.check()
+                if entry.name.endswith(".manifest.json"):
+                    stored_step_lists += 1
                 if entry.name in self._unlisted:
                     continue
                 path = Path(entry.path)
@@ -1894,12 +1898,17 @@ class ChildExecutionRepository(DurableExecutionRepository):
                 envelope = envelopes.get(declaration["child_id"])
                 if envelope is None or envelope["declaration"] != declaration:
                     raise ExecutionRecordCorrupt("F3 manifest child authority changed")
-        return {"envelopes": envelopes, "records": records, "manifests": manifests}
+        return {
+            "envelopes": envelopes, "records": records, "manifests": manifests,
+            "manifest_count": stored_step_lists,
+        }
 
     def health(self) -> dict[str, Any]:
         records = self.list()
-        manifest_paths = self._listed_paths(
-            "*.manifest.json", MAX_F3_PUBLIC_TASKS
+        # HAMCP-919: the limit counts every step list, set aside or not.
+        stored = self._bounded_paths("*.manifest.json", MAX_F3_PUBLIC_TASKS)
+        manifest_paths = tuple(
+            path for path in stored if path.name not in self._unlisted
         )
         declarations = sum(
             len(
@@ -1917,6 +1926,7 @@ class ChildExecutionRepository(DurableExecutionRepository):
             "manual_review_count": sum(
                 item.normalized_outcome == "manual_review_required" for item in records
             ),
+            "step_list_count": len(stored),
         }
 
     def cleanup(self, *, now: object | None = None) -> int:

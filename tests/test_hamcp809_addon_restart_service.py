@@ -589,6 +589,7 @@ class PlanStorageSummaryTests(_ServiceHarness):
         self.assertEqual(0, values["governance_plan_count"])
 
     async def test_an_unreadable_store_is_an_error_not_a_crash(self):
+        self.current.health_summary()  # The start's check, before the fault.
         failure = ChangePlanStorageError("synthetic")
         with patch.object(self.repository, "health", side_effect=failure):
             self.assertEqual(("error", 0), self.small())
@@ -1078,7 +1079,10 @@ class F3SelfAddonRestartTests(_RestartReads, GovernedSelfAddonRestartTests):
         return self.service(self.lifecycle(name))
 
     async def product_pass(self, service, trigger):
-        """The product's own recovery pass; a start also removes old plans."""
+        """The product's own recovery pass.
+
+        A start also checks the stored records, and then removes old plans.
+        """
 
         with (
             patch.object(
@@ -1093,6 +1097,9 @@ class F3SelfAddonRestartTests(_RestartReads, GovernedSelfAddonRestartTests):
             await application._run_f3_recovery_pass(
                 trigger, strict=trigger == "startup"
             )
+            if trigger == "startup":
+                service.health_summary()
+                application._run_start_retention()
 
     def lapse(self, service):
         """The old process's lock lease outlives it (HAMCP-752)."""

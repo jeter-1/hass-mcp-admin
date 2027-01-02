@@ -186,7 +186,9 @@ class CompactHealthTests(unittest.TestCase):
                 self.assertEqual(at(compact, path), at(full, path))
         self.assertEqual(
             set(at(compact, ("governance", "f3", "readiness"))),
-            {"request_ready", "execution_ready", "status", "faults"},
+            {"request_ready", "execution_ready", "status", "faults",
+             # HAMCP-919: the step lists that count towards the limit.
+             "stored_step_lists"},
         )
 
     def test_compact_leaves_out_the_detail_sections(self):

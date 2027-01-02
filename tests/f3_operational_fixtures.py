@@ -180,10 +180,15 @@ class ProductRuntimeSnapshot:
         from ha_mcp_engineering.governance.runtime import GovernanceRuntime
         from ha_mcp_engineering.governance.storage import ChangePlanRepository
 
+        if not getattr(service, "store_checked", True):
+            # HAMCP-388: these values are of a server whose start check of the
+            # stored records has ended. Before that they are "not_checked".
+            service.health_summary()
         self.audit = AuditLogger(str(Path(root) / "runtime-audit.jsonl"), "synthetic")
         self.governance = GovernanceRuntime()
         self.governance.service = service or SimpleNamespace(
-            repository=ChangePlanRepository(Path(root) / "runtime-plans")
+            repository=ChangePlanRepository(Path(root) / "runtime-plans"),
+            store_checked=True,
         )
         if dependency is None:
             dependency = DependencyAnalysisRuntime()

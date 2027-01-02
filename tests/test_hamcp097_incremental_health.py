@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -915,7 +916,8 @@ class HistoricalValidationTests(
         self.assertEqual(state["failure_category"], "internal_server_error")
         self.assertIsNotNone(state["elapsed_ms"])
         summary = await self.service.async_health_summary()
-        self.assertEqual(summary["historical_validation"]["state"], "failed")
+        # HAMCP-388: this full scan is the check, so its own answer says so.
+        self.assertEqual(summary["historical_validation"]["state"], "complete")
         self.assertEqual(hot(summary)["terminal_plan_records_deserialized"], 2)
         self.assertEqual(governed(summary), governed(await self.full_projection()))
 
@@ -943,7 +945,8 @@ class HistoricalValidationTests(
             controlled.release.set()
         self.assertEqual(self.service._historical_validation["state"], "cancelled")
         summary = await self.service.async_health_summary()
-        self.assertEqual(summary["historical_validation"]["state"], "cancelled")
+        # HAMCP-388: this full scan is the check, so its own answer says so.
+        self.assertEqual(summary["historical_validation"]["state"], "complete")
         self.assertEqual(governed(summary), governed(await self.full_projection()))
 
     async def test_runtime_without_service_starts_nothing(self):
@@ -1514,6 +1517,7 @@ class ServeLaunchTests(unittest.IsolatedAsyncioTestCase):
         from ha_mcp_engineering import application
 
         events = []
+        jobs = []
         started = asyncio.Event()
 
         async def validation():
@@ -1524,9 +1528,16 @@ class ServeLaunchTests(unittest.IsolatedAsyncioTestCase):
                 events.append("validation_cancelled")
                 raise
 
-        def start():
+        def start(on_checked):
+            self.assertIs(application._run_start_retention, on_checked)
             events.append("validation_started")
-            return asyncio.create_task(validation())
+            jobs.append(asyncio.create_task(validation()))
+            return jobs[0]
+
+        async def close():
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
 
         async def recovery(trigger, *, strict=False):
             events.append(f"recovery:{trigger}:{strict}")
@@ -1558,6 +1569,11 @@ class ServeLaunchTests(unittest.IsolatedAsyncioTestCase):
             application.TRACE_SNAPSHOTS, "start_poller", return_value=None
         ), patch.object(
             application.GOVERNANCE, "start_historical_validation", side_effect=start
+        ), patch.object(
+            # HAMCP-388: the service ends its own check at stop.
+            application.GOVERNANCE, "service",
+            SimpleNamespace(
+                aclose_store_check=close, approval_notifications=None),
         ):
             # HAMCP-801: _serve closes the shared bulk pool at stop; reopen it for later tests.
             self.addCleanup(BULK_EXECUTOR.start)

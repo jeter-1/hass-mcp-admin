@@ -496,10 +496,12 @@ no record change reports 0 for both.
 **Startup historical validation.** After strict startup recovery, the
 add-on starts the historical validation in the background. It runs the
 same snapshot, persisted-record safety detector and terminal projection
-as a health call. It never persists a lifecycle transition: a plan whose
+as a health call. It persists no lifecycle transition: a plan whose
 transition would persist (for example a due expiry) is deferred to the
-next health call. Like every scan, it still quarantines a corrupt record
-it meets. `governance.historical_validation` reports:
+next health call. The exception is the run in one piece, which follows
+five runs that a change overtook: like the start before 2.22.0, it
+saves an expiry that is due. Like every scan, each run still quarantines
+a corrupt record it meets. `governance.historical_validation` reports:
 
 - `state`: `not_started`, `in_progress`, `complete`, `failed` or
   `cancelled`;
@@ -514,7 +516,8 @@ it meets. `governance.historical_validation` reports:
   the removal of a corrupt record failed, otherwise `none`. Such a
   record stays in place, is not counted as a write, and health keeps
   failing closed on it;
-- `lifecycle_writes`: always `none`;
+- `lifecycle_writes`: `due_expiry` once a run in one piece has saved, or
+  tried to save, an expiry that was due, otherwise `none`;
 - `quarantined_records`: `{plans, tasks}`, the records actually moved
   or removed; `quarantine_failures`: `{plans, tasks}`, the records whose
   move and removal both failed; `quarantine_outcomes`: the same counts
@@ -1928,7 +1931,7 @@ the stored records, and the file goes when nothing is owed. One sweep reads at
 most 16 of these files and acts on at most four, together with the changes that
 end in the same sweep; an action that fails counts too. The four-action limit
 covers obligation files only. Expired locks are checked separately and may also
-be released in the same sweep, while time remains within the sweep's five-second
+be released in the same sweep, while time remains within the sweep's time
 budget.
 **`terminal_obligations_pending`** (governance health `f3`, also in the compact
 answer) counts these children, and children that still hold a lock after their

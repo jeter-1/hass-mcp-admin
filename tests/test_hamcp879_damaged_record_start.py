@@ -266,7 +266,17 @@ class _Served(writers._Parents):
     async def assert_the_next_good_start_removes_them(self, probe=None):
         self.assert_old_records_kept()
         self.assertEqual(4, len(self.old))
-        await self.served(probe)
+        async def until_removed():
+            result = await probe() if probe is not None else None
+            # HAMCP-388: the cleanup follows the check that runs after the
+            # listeners open.
+            for _attempt in range(500):
+                if not any(path.exists() for path in self.old):
+                    break
+                await asyncio.sleep(0.02)
+            return result
+
+        await self.served(until_removed)
         self.assertEqual([], [path for path in self.old if path.exists()])
 
     def lose_manifest(self, task_id):
@@ -743,11 +753,17 @@ class CleanUpAtTheStartTests(_Served):
                     call.kwargs["context"])
         await self.assert_the_next_good_start_removes_them(probe)
 
-    async def test_the_lists_and_health_are_right_when_the_server_opens(self):
+    async def test_the_lists_and_health_are_right_after_the_clean_up(self):
         kept = {self.finished_plan, self.sent_plan}
 
         async def probe():
             service = application.GOVERNANCE.service
+            # HAMCP-388: the cleanup follows the check, after the port opens.
+            for _attempt in range(500):
+                if service.store_checked and not any(
+                        path.exists() for path in self.old):
+                    break
+                await asyncio.sleep(0.02)
             self.assertEqual(kept, {
                 plan["plan_id"] for plan in
                 (await self.tool("list_change_plans"))["data"]["plans"]})
@@ -838,6 +854,7 @@ class CleanUpIndexTests(unittest.TestCase):
 
     def test_the_indexes_are_right_when_the_plan_clean_up_stops_half_way(self):
         service = self.service()
+        service.health_summary()  # The check that comes before every clean-up.
         real = service.repository.cleanup
 
         def removes_then_fails(**arguments):
@@ -854,6 +871,7 @@ class CleanUpIndexTests(unittest.TestCase):
 
     def test_the_indexes_are_right_when_the_tasks_cannot_be_cleaned(self):
         service = self.service()
+        service.health_summary()
         with patch.object(service.task_repository, "cleanup",
                           side_effect=OSError("made up")), self.assertRaises(OSError):
             self.clean(service)
@@ -1098,6 +1116,13 @@ class AddonRestartTests(_Served):
 
         async def sent():
             other, itself = plans
+            # HAMCP-388: no restart is proven before the check of the records.
+            service = application.GOVERNANCE.require()
+            for _ in range(600):
+                if service.store_checked:
+                    break
+                await asyncio.sleep(0.05)
+            self.assertTrue(service.store_checked)
             self.assertEqual("succeeded_verified", await apply(other))
             self.assertEqual([other_post], self.supervisor.posts)
             # A plan to restart Engineering itself ends with the process.
@@ -1484,6 +1509,7 @@ class DirectControlRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.runtime.close_retired()
         await self.runtime.close_retired()
         first.aclose_projection_rebuild.assert_awaited_once_with()
+        first.aclose_store_check.assert_awaited_once_with()
 
     async def test_the_start_logs_the_reason_once(self):
         self.runtime.restrict(TASK, ExecutionStorageError("made up"))
@@ -1502,6 +1528,7 @@ class DirectControlRecoveryTests(unittest.IsolatedAsyncioTestCase):
         return SimpleNamespace(
             f3_runtime=SimpleNamespace(recover_once=AsyncMock(side_effect=error)),
             aclose_projection_rebuild=AsyncMock(),
+            aclose_store_check=AsyncMock(),
         )
 
     async def test_only_the_start_enters_the_mode(self):
@@ -1533,16 +1560,31 @@ class DirectControlRecoveryTests(unittest.IsolatedAsyncioTestCase):
         service.reconcile_execution_tasks = step("tasks")
         service.reconcile_operational_plans = step("plans")
         service.run_retention_cleanup = lambda: self.calls.append("clean-up")
+        service.store_checked = True
         return service
 
     async def test_the_start_recovers_the_direct_controls_first(self):
         self.runtime.service = self.service_in_order()
         await application._run_f3_recovery_pass("startup", strict=True)
-        self.assertEqual([0, 1, 2, 3, "governed", "tasks", "plans", "clean-up"],
-                         self.calls)
+        self.assertEqual([0, 1, 2, 3, "governed", "tasks", "plans"], self.calls)
         self.calls.clear()
         await application._run_f3_recovery_pass("periodic")
         self.assertEqual(["governed", 0, 1, 2, 3, "tasks", "plans"], self.calls)
+
+    def test_the_clean_up_needs_the_check_and_the_changes(self):
+        """HAMCP-388: it follows the check of the stored records."""
+
+        application._run_start_retention()
+        self.runtime.service = service = self.service_in_order()
+        service.store_checked = False
+        application._run_start_retention()
+        service.store_checked = True
+        service.f3_runtime.readiness_state = lambda: {"execution_ready": False}
+        application._run_start_retention()
+        self.assertEqual([], self.calls)
+        service.f3_runtime.readiness_state = lambda: {"execution_ready": True}
+        application._run_start_retention()
+        self.assertEqual(["clean-up"], self.calls)
 
     async def test_no_governed_recovery_after_a_damaged_direct_control(self):
         for number in range(4):
@@ -1576,6 +1618,7 @@ class DirectControlRecoveryTests(unittest.IsolatedAsyncioTestCase):
             ):
                 await application._run_f3_recovery_pass("startup", strict=True)
                 self.assertTrue(runtime.restricted)
+                application._run_start_retention()
                 self.assertNotIn("clean-up", self.calls)
 
 

@@ -796,8 +796,13 @@ class NoHaMcpCallTests(unittest.IsolatedAsyncioTestCase):
         """
 
         async def body(_client):
-            await asyncio.sleep(0.05)  # the background start-up tasks run
             service = GOVERNANCE.require()
+            # HAMCP-388: no restart is proven before the check of the records.
+            for _ in range(600):
+                if service.store_checked:
+                    break
+                await asyncio.sleep(0.05)
+            self.assertTrue(service.store_checked)
             snapshot = service.lifecycle_gateway.runtime_snapshot
             runtime = snapshot()
             for key in ("upstream_version", "upstream_protocol",

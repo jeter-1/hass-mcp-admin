@@ -328,6 +328,8 @@ class Beta26PlanStoreCorrectnessTests(unittest.IsolatedAsyncioTestCase):
             self.gateway,
             now=self.clock,
         )
+        # HAMCP-388: the constructor no longer reads the history.
+        self.service.health_summary()
         self.telemetry, self.context = begin_request(
             "beta26-plan-store-scaling"
         )

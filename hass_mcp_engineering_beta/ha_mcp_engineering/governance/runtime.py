@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 import json
 import logging
@@ -338,6 +338,7 @@ class GovernanceRuntime:
     async def close_retired(self) -> None:
         service, self._retired = self._retired, None
         if service is not None:
+            await service.aclose_store_check()
             await service.aclose_projection_rebuild()
 
     def log_restricted(self) -> None:
@@ -646,11 +647,13 @@ class GovernanceRuntime:
             deep_storage_audit=deep_storage_audit,
         )
 
-    def start_historical_validation(self) -> asyncio.Task[None] | None:
+    def start_historical_validation(
+        self, on_checked: Callable[[], None] | None = None
+    ) -> asyncio.Task[None] | None:
         """HAMCP-097: launch the background startup historical validation."""
         if self.service is None:
             return None
-        return self.service.start_historical_validation()
+        return self.service.start_historical_validation(on_checked)
 
     def plan_storage_summary(self) -> dict[str, Any]:
         """Plan storage status and plan count, without the history scan.
@@ -658,6 +661,8 @@ class GovernanceRuntime:
         HAMCP-959: a restart takes these two values on the event loop, so they
         come from the plan store's own index. ``health_summary`` stays the full
         read. A store that cannot be read is ``error``, never healthy.
+        HAMCP-388: until one full check of the stored records has succeeded in
+        this process the store is ``not_checked``, which proves no restart.
         """
 
         if self.service is None:
@@ -667,7 +672,10 @@ class GovernanceRuntime:
         except ChangePlanStorageError:
             return {"storage_status": "error", "total_plans": 0}
         return {
-            "storage_status": health["status"],
+            "storage_status": (
+                health["status"] if self.service.store_checked
+                or health["status"] != "healthy" else "not_checked"
+            ),
             "total_plans": health["total_plans"],
         }
 
