@@ -17,23 +17,22 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current source version is **2.4.2-beta.27**, the 2.21.1 build. While
-Engineering serves, sending and checking a restart no longer read the whole
-plan history, unless something else has changed the plan folders or a listing
-of them has failed. Two checks that could leave a good restart unproven are
-gone. After a governed change of its sources, the dependency index is read
-again before the next answer, unless dropping the old one failed. The version
-adds no tool and changes no reply.
-For the limits, read the
-[2.4.2-beta.27 release notes](docs/V2_4_2_BETA27_RELEASE_NOTES.md) and the
-[2.4.2-beta.27 acceptance contract](docs/V2_4_2_BETA27_ACCEPTANCE.md).
+The current source version is **2.4.2-beta.28**, the 2.22.0 build. It is in
+progress: its items land through reviewed pull requests into the
+`release/2.22.0` integration branch (a faster start, recovery when a stored
+record is damaged or missing, truthful answers about restarts, and the release
+of a held lock). Read the
+[2.4.2-beta.28 release notes](docs/V2_4_2_BETA28_RELEASE_NOTES.md) and the
+[2.4.2-beta.28 acceptance contract](docs/V2_4_2_BETA28_ACCEPTANCE.md).
 
-Release pull request #844 merged it to `main` as 283a4f96, and it was
-published on 2026-12-31 CST (2027-01-01 UTC) with tag `v2.4.2-beta.27`. It is the
-most recent published release. The owner accepted it as installed, with notes, on
-2027-01-01. Its source catalog is 116 tools, all registered by
-Engineering. The supported way back is 2.4.2-beta.26 only, under the
-conditions in the release notes.
+The most recent published release is 2.4.2-beta.27, the 2.21.1 build. Release
+pull request #844 merged it to `main` as 283a4f96, and it was published on
+2026-12-31 CST (2027-01-01 UTC) with tag `v2.4.2-beta.27`. The owner accepted it
+as installed, with notes, on 2027-01-01. Its source catalog is 116 tools, all
+registered by Engineering. Its supported way back is 2.4.2-beta.26 only, under
+the conditions in its [release notes](docs/V2_4_2_BETA27_RELEASE_NOTES.md); see
+also its [acceptance contract](docs/V2_4_2_BETA27_ACCEPTANCE.md). The final
+2.4.2-beta.28 release pull request states this version's catalog and rollback.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on

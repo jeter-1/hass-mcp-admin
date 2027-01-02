@@ -89,6 +89,10 @@ REVIEWED_CORE_BINDINGS = {
     # config store or storage module, so the 2026.12.2 semantics carry over (docs/evidence/hamcp867).
     "2026.12.3": CoreBinding("sha256:fa89e5dd48140095bf5294949a4c8fdf5fd1bcf25bd2ef5b94638a68a140bbae",
                              CHILD_DEVICE_NAME_PARTS, True, "9.2.0", http_storage_version=3),
+    # HAMCP-950: O3 against 2026.12.3 differs in one contract-read file, const.py (PATCH_VERSION), so
+    # the 2026.12.3 semantics carry over (docs/evidence/hamcp950).
+    "2026.12.4": CoreBinding("sha256:c3df3045f5b54ba0d889fe0f584284fb0c0feb249e2cfd93c1908e831d6cbfea",
+                             CHILD_DEVICE_NAME_PARTS, True, "9.2.0", http_storage_version=3),
 }
 
 

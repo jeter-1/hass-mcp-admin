@@ -47,6 +47,7 @@ ANCHOR_SOURCE_HASHES = {
     "2026.12.1": ROOT / "docs/evidence/hamcp315/core-sources/2026.12.1.json",
     "2026.12.2": ROOT / "docs/evidence/hamcp315/core-sources/2026.12.2.json",
     "2026.12.3": ROOT / "docs/evidence/hamcp315/core-sources/2026.12.3.json",
+    "2026.12.4": ROOT / "docs/evidence/hamcp315/core-sources/2026.12.4.json",
 }
 REVIEWED_ANCHORS = frozenset({VERSION, *ANCHOR_SOURCE_HASHES})
 # group -> (capability, the reviewed compiled fingerprint this lane proves, lane name).

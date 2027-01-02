@@ -797,11 +797,12 @@ CI blocks only on signed revocations, and runtime still enforces `surface_denied
 The handoff job only pushes `registry-candidates/<version>` as a record and
 dispatches no signing. The `LANE_CORES` and `PREDECESSORS` tables in the
 `scripts/core_*_local.py` lanes do not name a Core until it is signed, so local mode
-does not cover a rotated-but-unsigned current such as 2026.12.3.
+does not cover a rotated-but-unsigned current such as 2026.12.4.
 
-Window as of HAMCP-901 (release 2.21.0): Core current 2026.12.3, rollback 2026.12.2, no
-candidate; 2026.12.1 left the window. HAMCP-867 (release 2.20.0) had added 2026.12.3 as
-candidate with the reviewed binding and lane fixture only (no per-Core signing). A
+Window as of HAMCP-950 (release 2.22.0): Core current 2026.12.4, rollback 2026.12.3, no
+candidate; 2026.12.2 left the window. HAMCP-950 added 2026.12.4 straight to current, with
+the reviewed binding and lane fixture (no per-Core signing); the pull-request run of the
+Core evidence workflow follows the current slot, so its groups run there. A
 scheduled run on `main` refuses a Core release without a reviewed binding with
 `core-release-refused`; a later schedule that skips it warns about it.
 

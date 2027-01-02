@@ -1,0 +1,13 @@
+{
+  "entry_id": "disposable-core-2026.12.4-c3df3045",
+  "server_name": "home-assistant-core",
+  "version": "2026.12.4",
+  "source_commit": "cd52891c1d391d0dcb625381e3a9462a06baab25",
+  "source_tree": "c0f264d03234e35c0fa0f3c9fde90ad38c567d27",
+  "source_archive_sha256": "0f69cebfdb0fedd120753a12e88d878ce6a16b67bbdbfb14e4ac887bb6562e3e",
+  "image_index_digest": "sha256:c3df3045f5b54ba0d889fe0f584284fb0c0feb249e2cfd93c1908e831d6cbfea",
+  "architecture_manifests": {
+    "linux/amd64": "sha256:5501371073e240d0577c82c5558e1020849de6b9d33547cdffd06983b68d5bdc",
+    "linux/arm64": "sha256:f69e2ed497d2b2254c7646ee985d04c1761a290b6224b03d41bdd62f48490276"
+  }
+}

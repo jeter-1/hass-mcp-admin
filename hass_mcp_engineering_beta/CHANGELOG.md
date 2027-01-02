@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.4.2-beta.28 - 2.22.0 build: recovery (HAMCP-950)
+
+Builds on 2.4.2-beta.27 (2.21.1 build, HAMCP-902, #844). In progress: its
+items land in `release/2.22.0`; the final release pull request completes
+this entry with its Evidence, release CI, catalog and rollback.
+
+- Version materialized on `release/2.22.0`, created from `main` at
+  d42a80bc, so item pull requests carry no version change (owner decision
+  D317b).
+- New in-progress `V2_4_2_BETA28` release notes and acceptance contract.
+- CI support window: Core 2026.12.4 current, 2026.12.3 rollback, no candidate;
+  2026.12.2 left the window. No runtime change (HAMCP-950).
+
 ## 2.4.2-beta.27 - 2.21.1 build: restarts without the full history read, two wrong restart checks removed, a new index after a governed change (HAMCP-902)
 
 Builds on 2.4.2-beta.26 (2.21.0 build, HAMCP-896, #842). The release pull

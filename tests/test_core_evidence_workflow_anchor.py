@@ -47,7 +47,8 @@ NEXT = "2026.12.0"  # HAMCP-653: the candidate anchor over the signed 2026.11.3
 LATEST = "2026.12.1"  # HAMCP-663: the production Core after 2026.12.0, reviewed over the same signed 2026.11.3
 NEWEST = "2026.12.2"  # HAMCP-698: the production Core after 2026.12.1, reviewed over the same signed 2026.11.3
 CANDIDATE = "2026.12.3"  # HAMCP-867: the candidate after 2026.12.2, reviewed over the same signed 2026.11.3
-UNREVIEWED = "2026.12.4"  # a Core with no reviewed binding, lane record or fixture
+CURRENT = "2026.12.4"  # HAMCP-950: the production Core after 2026.12.3, reviewed over the same signed 2026.11.3
+UNREVIEWED = "2026.12.5"  # a Core with no reviewed binding, lane record or fixture
 RUN = {"GITHUB_RUN_ID": "489", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": "a" * 40}
 JOURNAL = ROOT / "upstream-trust/ha-core-release-registry.json"
 # HAMCP-549: the exact sequence-19 journal (registry@a6c1606e), the tip these assembly cases were
@@ -119,6 +120,17 @@ RECORDS_CANDIDATE = {
         "3b2f188306e1320d00a40db1b2628641b07fccc87e255f225b33b8a2495afbd9", {"homeassistant/const.py", "homeassistant/core.py"}),
     device: ("docs/evidence/hamcp297/lane/core-device-configuration-source-hashes-2026.12.3.json",
         "57cd7f93d2a8ff18d391697ef8b7c558f6f7db504bb3234633d8271660dc1348", {"homeassistant/const.py", "homeassistant/core.py"}),
+}
+# HAMCP-950: the committed 2026.12.4 records, and the files that differ from the 2026.12.3 sibling.
+RECORDS_CURRENT = {
+    marketplace: ("docs/evidence/hamcp290/lane/core-marketplace-source-hashes-2026.12.4.json",
+                  "95456da88b220cc91b3bdabe1dfc18a1bb864e6450dd5b0831c02e7ab34f697e", {"homeassistant/const.py"}),
+    security: ("docs/evidence/hamcp134/lane/core-security-metadata-source-hashes-2026.12.4.json",
+               "e8e6fff62cc1c54d81bf8cdea9b52e0882e27694cd21aef29944cf67de259359", set()),
+    a1: ("docs/evidence/hamcp231/lane/core-thread-matter-source-hashes-2026.12.4.json",
+         "91283d7605c678fc1b345fc720082b48bc5c1a8506883eece028d2b26a386ce6", {"homeassistant/const.py"}),
+    device: ("docs/evidence/hamcp297/lane/core-device-configuration-source-hashes-2026.12.4.json",
+             "2452e2d93d78f1ce372ebcdd8d7ba1aaf245ce5293ebaa85460d94dec3f49719", {"homeassistant/const.py"}),
 }
 PREFIX = {marketplace: "marketplace", security: "security_metadata", a1: "thread_matter",
           device: "device_configuration", created_object: "created_object"}
@@ -296,7 +308,7 @@ class LaneContext(unittest.TestCase):
     def test_every_lane_admits_the_2026_11_3_anchor(self):
         for module in LANES:
             with self.subTest(module=module.__name__):
-                self.assertEqual(module.REVIEWED_ANCHORS, frozenset({PREDECESSOR, ANCHOR, NEXT, LATEST, NEWEST, CANDIDATE}))
+                self.assertEqual(module.REVIEWED_ANCHORS, frozenset({PREDECESSOR, ANCHOR, NEXT, LATEST, NEWEST, CANDIDATE, CURRENT}))
                 self.assertEqual(self.ci(module, main_ctx()), (main_ctx(), RUN["GITHUB_SHA"]))
 
     def test_an_anchor_without_the_lane_s_reviewed_data_refuses(self):
@@ -450,7 +462,7 @@ class Inputs(unittest.TestCase):
     def test_device_and_helper_lanes_list_the_reviewed_anchors(self):
         for module in (device, helper):
             with self.subTest(module=module.__name__):
-                self.assertEqual(module.REVIEWED_ANCHORS, frozenset({PREDECESSOR, ANCHOR, NEXT, LATEST, NEWEST, CANDIDATE}))
+                self.assertEqual(module.REVIEWED_ANCHORS, frozenset({PREDECESSOR, ANCHOR, NEXT, LATEST, NEWEST, CANDIDATE, CURRENT}))
 
     def test_a2_matter_identifier_is_reviewed_for_the_anchor(self):
         devices = [{"id": "dev-1", "identifiers": [["matter", "deviceid_" + "0" * 16 + "-" + "00000000000000A1"
@@ -472,7 +484,8 @@ class CommittedRecords(unittest.TestCase):
                 self.assertEqual(module.ANCHOR_SOURCE_HASHES,
                                  {ANCHOR: ROOT / path, NEXT: ROOT / RECORDS_NEXT[module][0],
                                   LATEST: ROOT / RECORDS_LATEST[module][0], NEWEST: ROOT / RECORDS_NEWEST[module][0],
-                                  CANDIDATE: ROOT / RECORDS_CANDIDATE[module][0]})
+                                  CANDIDATE: ROOT / RECORDS_CANDIDATE[module][0],
+                                  CURRENT: ROOT / RECORDS_CURRENT[module][0]})
                 self.assertEqual(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), digest)
                 record = e.read_json(ROOT / path)
                 self.assertEqual((record["core_version"], record["source_commit"], record["source_archive_sha256"]),
@@ -486,7 +499,7 @@ class CommittedRecords(unittest.TestCase):
         self.assertEqual(created_object.ANCHOR_SOURCE_HASHES,
                          {ANCHOR: CORE_SOURCES / "2026.11.3.json", NEXT: CORE_SOURCES / "2026.12.0.json",
                           LATEST: CORE_SOURCES / "2026.12.1.json", NEWEST: CORE_SOURCES / "2026.12.2.json",
-                          CANDIDATE: CORE_SOURCES / "2026.12.3.json"})
+                          CANDIDATE: CORE_SOURCES / "2026.12.3.json", CURRENT: CORE_SOURCES / "2026.12.4.json"})
         self.assertEqual((record["version"], record["commit"], record["tree"], record["archive_sha256"]),
                          (ANCHOR, fixture()["source_commit"], fixture()["source_tree"], fixture()["source_archive_sha256"]))
         for group in created_object.LANES:
@@ -1143,6 +1156,15 @@ class Reviewed_2026_12_3(Reviewed_2026_12_2):
              "homeassistant/components/zwave_js/helpers.py",
              "homeassistant/const.py",
              "homeassistant/core.py"}
+
+
+class Reviewed_2026_12_4(Reviewed_2026_12_2):
+    """HAMCP-950: Core 2026.12.4 as the current anchor, checked exactly as 2026.12.2 is."""
+
+    VERSION, PREVIOUS = CURRENT, CANDIDATE
+    COMPARISON = "docs/evidence/hamcp950/source-comparison.json"
+    RECORDS, PREVIOUS_RECORDS = RECORDS_CURRENT, RECORDS_CANDIDATE
+    MOVED = {"homeassistant/const.py"}
 
 
 class LocalModeUnchanged(unittest.TestCase):
