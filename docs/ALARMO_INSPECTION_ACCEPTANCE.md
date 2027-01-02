@@ -55,9 +55,9 @@ Required pairing (HAMCP-159): every non-empty Core slot in
 `core.rollback`. Each slot is its own parallel Real HA matrix job, flagged by
 `alarmo: true` from `scripts/support_window.py`. An explicitly empty candidate
 (`candidate: null`) creates and requires no candidate job. The current window
-(HAMCP-901, release 2.21.0) runs Alarmo on Core 2026.12.3 (current) in pull
-requests and adds 2026.12.2 (rollback) in the full tier; there is no Core
-candidate, and 2026.12.1 has left the window. Since 2.21.0 no ha-mcp takes part
+(HAMCP-950, release 2.22.0) runs Alarmo on Core 2026.12.4 (current) in pull
+requests and adds 2026.12.3 (rollback) in the full tier; there is no Core
+candidate, and 2026.12.2 has left the window. Since 2.21.0 no ha-mcp takes part
 (HAMCP-652). Each slot binds, by exact string with no prefix, family or wildcard:
 
 - the Core version and image index digest from the window, which must equal

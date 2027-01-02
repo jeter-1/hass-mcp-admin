@@ -79,13 +79,12 @@ class CommittedWindowTests(SupportWindowFixture):
         # Neither the ha-mcp slots nor the admission key is left.
         self.assertEqual(set(self.window), {"schema_version", "core"})
 
-    def test_committed_window_is_2026_12_3_with_2026_12_2_rollback(self):
-        # HAMCP-901 (release 2.21.0): Core 2026.12.3 (HAMCP-867's candidate) is current, with its reviewed
-        # binding and no owner signature; 2026.12.2 (HAMCP-698's current) is the rollback and
-        # no Core is a candidate.
-        self.assertEqual(self.window["core"]["current"]["version"], "2026.12.3")
+    def test_committed_window_is_2026_12_4_with_2026_12_3_rollback(self):
+        # HAMCP-950 (release 2.22.0): Core 2026.12.4 is current, with its reviewed binding and no
+        # owner signature; 2026.12.3 (HAMCP-901's current) is the rollback and no Core is a candidate.
+        self.assertEqual(self.window["core"]["current"]["version"], "2026.12.4")
         self.assertIsNone(self.window["core"]["candidate"])
-        self.assertEqual(self.window["core"]["rollback"]["version"], "2026.12.2")
+        self.assertEqual(self.window["core"]["rollback"]["version"], "2026.12.3")
 
     def test_window_header_documents_rotation(self):
         header = WINDOW.read_text(encoding="utf-8").split("schema_version:", 1)[0]
@@ -114,12 +113,12 @@ class CommittedWindowTests(SupportWindowFixture):
                          [("91_only", arch, self.sw.RUNNERS[arch], "current", "active") for arch in ("amd64", "arm64")])
 
     def test_full_tier_adds_exactly_the_rollback_slot(self):
-        # The committed Core rollback (2026.12.2, HAMCP-901) adds its real-HA row
+        # The committed Core rollback (2026.12.3, HAMCP-950) adds its real-HA row
         # only.
         pr, full = self.derive("pr"), self.derive("full")
         self.assertEqual(full["real_ha"][: len(pr["real_ha"])], pr["real_ha"])
         self.assertEqual([(r["support_slot"], r["ha_version"]) for r in full["real_ha"][len(pr["real_ha"]):]],
-                         [("rollback", "2026.12.2")])
+                         [("rollback", "2026.12.3")])
         self.assertEqual(full["strict_full"], pr["strict_full"])
         # A populated rollback adds exactly its real-HA row.
         window = copy.deepcopy(self.window)

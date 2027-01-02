@@ -54,7 +54,7 @@ typed = _load("exact_image_admission_91_typed")
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 JOB = "exact-image-admission-lanes"
 RUNNER_CONFIGURATIONS = ("91_only",)
-LANE_VERSION = "2.4.2-beta.27"
+LANE_VERSION = "2.4.2-beta.28"
 # A read that ha-mcp served before 2.21.0; a fixed name, no lane constant.
 FORMER_READ = "ha_get_blueprint"
 COMMIT = "a" * 40
