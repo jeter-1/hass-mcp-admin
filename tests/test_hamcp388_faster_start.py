@@ -523,12 +523,19 @@ class ExpiryAtTheStartTests(writers._Parents):
 class OwnRestartTests(listing._OwnRestart):
     """Answer 1: Engineering's own restart waits for the check."""
 
+    def new_process(self, name="synthetic-process-two"):
+        """One that has not checked its store; the fixture's own has."""
+
+        with patch.object(ChangeGovernanceService, "health_summary"):
+            return super().new_process(name)
+
     async def test_it_is_proven_only_after_the_check(self):
         service, result = await self.restarted()
         self.addAsyncCleanup(service.aclose_store_check)
         with held() as gate:
             service.start_historical_validation()
-            await self.product_pass(service, "startup")
+            # Not "startup": there the helper also runs the check.
+            await self.product_pass(service, "periodic")
             self.lapse(service)
             self.assertEqual(NOT_CHECKED,
                              self.snapshot()["governance_storage_status"])
